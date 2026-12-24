@@ -1,6 +1,6 @@
 package com.stock.api.common;
 
-import java.util.Map;
+import io.swagger.v3.oas.annotations.Operation;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -8,7 +8,10 @@ import org.springframework.web.bind.annotation.RestController;
 public class HealthController {
 
     @GetMapping("/api/health")
-    public Map<String, String> health() {
-        return Map.of("status", "ok");
+    @Operation(summary = "서버 상태 확인", tags = "공통")
+    public HealthResponse health() {
+        return new HealthResponse("ok");
     }
+
+    public record HealthResponse(String status) {}
 }
