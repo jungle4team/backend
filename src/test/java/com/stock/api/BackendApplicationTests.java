@@ -2,11 +2,10 @@ package com.stock.api;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.NotBlank;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -20,14 +19,6 @@ class BackendApplicationTests {
 
     @Autowired
     MockMvc mvc;
-
-    @Test
-    void 비밀번호를_해시하고_검증한다(@Autowired PasswordEncoder encoder) {
-        String hash = encoder.encode("sample-password");
-        assertNotEquals("sample-password", hash);
-        assertTrue(encoder.matches("sample-password", hash));
-        assertFalse(encoder.matches("wrong-password", hash));
-    }
 
     @Test
     void 빈_입력값을_거부한다(@Autowired Validator validator) {

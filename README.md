@@ -51,13 +51,12 @@ docker run --rm --network infra_default -p 127.0.0.1:8080:8080 \
   eclipse-temurin:21-jdk ./gradlew --no-daemon bootRun
 ```
 
-## 로그인 개발 시작
+## 구글 로그인과 회원 등록
 
 - `GET /api/health`로 기동을 확인한다. 프론트에서는 Vite 프록시를 통해 상대 경로 `/api/...`를 호출한다.
 - `auth`에서 요청 DTO에 Jakarta Validation 제약을 지정하고 컨트롤러에 `@Valid @RequestBody`를 사용한다.
-- 공통 `PasswordEncoder`를 주입한다. 가입 시 `encode(raw)` 결과를 접두사까지 그대로 저장하고 로그인 시 `matches(raw, stored)`로 검증한다. 비밀번호 원문과 해시는 응답이나 로그에 남기지 않는다.
-- 회원 테이블은 `src/main/resources/db/migration`에 다음 빈 버전으로 추가한다. 로컬 기본 DB는 `localhost:5432/stock`이며 계정과 비밀번호는 모두 `stock`이다.
-- 현재는 비밀번호 해시만 제공한다. 로그인 API, 세션 또는 토큰 발급, 보호 경로에 대한 접근 제어는 auth 작업에서 추가한다.
+- `auth`의 `SocialUserService.findOrCreateGoogleUserId`는 검증된 구글 ID 토큰의 `sub`로 회원을 찾는다. 처음이면 회원을 등록하고 이후에는 같은 내부 회원 ID를 반환한다. 클라이언트가 보낸 식별자를 직접 전달하지 않는다.
+- 현재는 회원 저장까지 구현했다. 구글 인증과 세션 연결은 아직 지원하지 않는다.
 
 ## 담당 범위
 
@@ -102,7 +101,7 @@ docker run --rm --network infra_default -p 127.0.0.1:8080:8080 \
 
 | 버전 | 담당 | 용도 |
 | --- | --- | --- |
-| `V1` | 동연 · `auth` | `V1__create_users.sql` 예약. 로그인 PR에서 회원 테이블 생성 |
+| `V1` | 동연 · `auth` | `V1__create_users.sql` 회원 테이블 생성 |
 | `V2`부터 | 각 기능 담당자 | 병합 순서에 맞춰 다음 번호 사용 |
 
 1. **작업 시작** — 최신 `develop`과 열린 PR에서 사용 중인 번호를 확인한다. PR 설명에 버전, 파일명, 선행 PR을 적는다. 예를 들어 `V2__create_orders.sql`은 파일명 예시이며 주문 기능에 예약된 번호는 아니다.

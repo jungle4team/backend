@@ -1,6 +1,6 @@
 # 데이터베이스 설계 초안
 
-이 문서는 기능별 SQL을 작성하기 전에 맞출 기준이다. 현재 브랜치에서는 테이블을 생성하지 않는다. `V1__create_users.sql`은 로그인 작업에서 관리한다. 이후 번호는 [Flyway 병합 순서](../README.md#flyway-마이그레이션-순서)에 맞춘다.
+회원 테이블은 [V1__create_users.sql](../src/main/resources/db/migration/V1__create_users.sql)에서 생성한다. 이후 번호는 [Flyway 병합 순서](../README.md#flyway-마이그레이션-순서)에 맞춘다.
 
 ```mermaid
 erDiagram
