@@ -1,0 +1,14 @@
+spring:
+  application:
+    name: backend
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/stock}
+    username: ${DB_USER:stock}
+    password: ${DB_PASSWORD:stock} # 로컬 개발용 기본값. 배포할 때는 환경 변수로 넣는다
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate # 테이블은 Flyway로만 바꾼다
+
+server:
+  port: 8080
