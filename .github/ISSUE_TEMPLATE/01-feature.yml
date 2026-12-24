@@ -1,0 +1,47 @@
+name: "기능 추가·개선"
+description: "Spring Boot · PostgreSQL · 한투 API"
+body:
+  - type: dropdown
+    id: repositories
+    attributes:
+      label: "관련 레포 (복수 선택 가능)"
+      multiple: true
+      options:
+        - Backend
+        - Frontend
+        - AI
+        - Infra
+  - type: textarea
+    id: goal
+    attributes:
+      label: "기능 설명"
+      placeholder: |
+        미체결 주문 취소 API 추가
+    validations:
+      required: true
+  - type: textarea
+    id: tasks
+    attributes:
+      label: "할 일"
+      placeholder: |
+        - [ ] 취소 전 계좌 소유권과 잔량 확인
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: "완료 조건"
+      placeholder: |
+        - [ ] 이미 체결된 수량은 취소 대상에서 제외
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: "관련 이슈"
+      placeholder: |
+        선행 작업 · 다른 레포 이슈 링크
+  - type: textarea
+    id: references
+    attributes:
+      label: "API 경로 · 요청과 응답 예시 (선택)"
+      placeholder: |
+        요청 경로 · 입력값 · 응답 예시

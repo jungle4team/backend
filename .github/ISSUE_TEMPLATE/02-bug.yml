@@ -1,0 +1,45 @@
+name: "버그 수정"
+description: "오류 · Spring Boot · PostgreSQL · 한투 API"
+body:
+  - type: dropdown
+    id: repositories
+    attributes:
+      label: "관련 레포 (복수 선택 가능)"
+      multiple: true
+      options:
+        - Backend
+        - Frontend
+        - AI
+        - Infra
+  - type: markdown
+    attributes:
+      value: "로그·캡처에서 키, 토큰, 계좌번호 제외 · 재현을 위한 실주문 금지"
+  - type: textarea
+    id: actual
+    attributes:
+      label: "문제 내용"
+      placeholder: |
+        주문 취소 요청이 두 번 접수됨
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "재현 방법"
+      placeholder: |
+        1. 모의투자에서 미체결 주문 선택
+        2. 취소 버튼 연속 클릭
+
+        재현이 어려우면 발생 시각과 당시 상황
+  - type: textarea
+    id: context
+    attributes:
+      label: "실행 환경 · 계좌 구분"
+      placeholder: |
+        로컬/배포 · Spring 프로필 · 모의투자/실계좌 여부
+  - type: textarea
+    id: references
+    attributes:
+      label: "참고 자료 (선택)"
+      placeholder: |
+        HTTP 상태 코드 · 요청 ID · 민감 정보 제거한 로그
