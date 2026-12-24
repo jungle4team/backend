@@ -58,10 +58,14 @@ public ApiResponse<HealthResponse> health() {
 | --- | --- | --- |
 | 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류 |
 | 400 | VALIDATION_FAILED | 요청 DTO 검증 실패 시 MethodArgumentNotValidException |
+| 401 | UNAUTHORIZED | MVC에서 로그인이 필요한 요청을 거부한 경우 |
+| 403 | FORBIDDEN | MVC에서 접근 권한이 없는 요청을 거부한 경우 |
 | 404 | NOT_FOUND | 리소스 없음 |
 | 405 | METHOD_NOT_ALLOWED | 허용되지 않은 HTTP 메서드 |
 | 409 | CONFLICT | 같은 주문 요청 ID로 다른 주문 제출 |
 | 415 | UNSUPPORTED_MEDIA_TYPE | 요청 Content-Type 오류 |
 | 500 | INTERNAL_SERVER_ERROR | 처리하지 못한 서버 오류 |
+
+오류 코드를 추가하거나 변경할 때는 같은 PR에서 위 표에 HTTP 상태, 코드, 발생 조건을 반영하고 해당 API의 Swagger 응답과 테스트를 함께 갱신한다.
 
 컨트롤러에서 예상한 실패는 `throw new ResponseStatusException(HttpStatus.NOT_FOUND);`처럼 상태를 지정한다. 예외 메시지, SQL, 사용자 입력값은 응답에 포함하지 않는다. 이 형식은 Spring MVC에서 처리한 예외에 적용된다. 인증 필터에서 발생하는 401·403은 본문 없이 올 수 있으므로 HTTP 상태를 먼저 확인한다.
