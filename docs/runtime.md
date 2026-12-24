@@ -20,6 +20,28 @@ cp -n .env.example .env
 
 배포 시 `SPRING_PROFILES_ACTIVE=prod`를 지정하고 DB 변수 세 개를 모두 배포 환경에서 주입한다. 로컬 프로필을 함께 켜지 않는다. HTTPS에서 Secure 세션 쿠키를 사용한다. 구글 로그인 병합 후에는 필요에 따라 `local,google` 또는 `prod,google`을 사용하고 OAuth 자격 증명은 백엔드에만 주입한다.
 
+## REST 응답
+
+브라우저가 Spring `/api/**`에서 받는 JSON에 적용한다. HTTP 상태 코드로 성공과 실패를 구분한다. WebSocket 프레임, FastAPI 내부 응답, OAuth 리디렉션, 파일 다운로드에는 이 형식을 적용하지 않는다.
+
+| HTTP | 응답 본문 예시 | 프론트 처리 |
+| --- | --- | --- |
+| 200 조회 | `{"data":{"status":"ok"}}` | `GET /api/health`는 기존 `status`에서 `data.status`로 변경 |
+| 200 목록 | `{"data":[]}` | 결과가 없으면 빈 배열 |
+| 201 생성 | `{"data":{"id":42}}` | 생성된 리소스 정보 사용 |
+| 204 완료 | 본문 없음 | JSON 파싱 생략 |
+| 4xx, 5xx | `{"status":400,"code":"BAD_REQUEST","message":"요청 형식을 확인해 주세요."}` | HTTP 상태와 code로 분기 |
+
+컨트롤러에서 구체적인 타입을 선언하면 Swagger도 같은 형식으로 표시한다. 공통 타입은 자동으로 덧씌워지지 않는다. 새 컨트롤러와 로그인 등 기존 작업 브랜치도 병합 전 반환 타입을 맞춘다.
+
+```java
+public ApiResponse<HealthResponse> health() {
+    return new ApiResponse<>(new HealthResponse("ok"));
+}
+```
+
+생성은 `ResponseEntity.status(201).body(new ApiResponse<>(dto))`, 본문 없는 성공은 `ResponseEntity.noContent().build()`로 반환한다. 목록은 `ApiResponse<List<Item>>`을 사용한다. 성공 본문에 null을 넣거나 오류를 HTTP 200으로 반환하지 않는다.
+
 ## MVC 오류 응답
 
 프론트는 HTTP 상태와 `code`로 분기한다. `message`는 화면 표시용이다.

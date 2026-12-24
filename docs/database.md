@@ -1,6 +1,6 @@
 # 데이터베이스 설계 초안
 
-이 문서는 기능별 SQL을 작성하기 전에 맞출 기준이다. 현재 브랜치에서는 테이블을 생성하지 않는다. `V1__create_users.sql`은 로그인 작업에서 관리한다. 이후 번호는 [Flyway 병합 순서](../README.md#flyway-마이그레이션-순서)에 맞춘다.
+이 문서는 패키지 간 데이터 소유권과 참조 관계를 맞추는 설계안이다. 화면 흐름과 세부 정책은 [팀 기능명세서](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b)에서 관리한다. 실제 DB 스키마의 기준은 병합된 Flyway SQL이다. 현재 브랜치에서는 테이블을 생성하지 않는다. `V1__create_users.sql`은 로그인 작업에서 관리한다. 이후 번호는 [Flyway 병합 순서](../README.md#flyway-마이그레이션-순서)에 맞춘다.
 
 ```mermaid
 erDiagram
@@ -17,6 +17,24 @@ erDiagram
     price_alerts o|--o{ notifications : triggers
     users ||--o{ workspaces : owns
     users ||--o{ activity_logs : generates
+    users ||--o| user_settings : configures
+    users ||--o{ user_consents : records
+    broker_accounts ||--o{ order_limits : limits
+    broker_accounts ||--o{ order_drafts : prepares
+    stocks ||--o{ order_drafts : identifies
+    order_drafts o|--o| orders : submits
+    broker_accounts ||--o{ conditional_orders : monitors
+    stocks ||--o{ conditional_orders : targets
+    conditional_orders o|--o| orders : triggers
+    orders o|--o{ order_events : tracks
+    order_drafts o|--o{ order_events : validates
+    orders o|--o{ notifications : rejects
+    broker_accounts ||--o{ asset_snapshots : closes
+    broker_accounts ||--o{ holding_snapshots : holds
+    stocks ||--o{ holding_snapshots : contains
+    users ||--o{ notification_channels : connects
+    users ||--o{ ai_usage_logs : consumes
+    orders ||--o| trade_reasons : explains
 ```
 
 ## 테이블과 제약 조건
@@ -29,12 +47,35 @@ erDiagram
 | broker_accounts | 동연 | user_id, broker, is_mock, account_ref, disconnected_at? | UNIQUE(user_id, broker, is_mock, account_ref). account_ref는 원문과 무관한 내부 식별자 |
 | stocks | 동연 | market, symbol, name, currency | UNIQUE(market, symbol). 종목 코드의 앞자리 0을 보존한다 |
 | watchlists | 동연 | user_id, stock_id | 관심 종목 한 건당 한 행. UNIQUE(user_id, stock_id) |
-| orders | 민희 | broker_account_id, stock_id, client_order_id, side, order_type, quantity, limit_price?, status, broker_order_no?, scheduled_at? | UNIQUE(broker_account_id, client_order_id). 계좌와 생성 시각으로 조회 |
-| executions | 민희 | order_id, broker_execution_id, quantity, price, executed_at | UNIQUE(order_id, broker_execution_id). 부분 체결마다 한 행. 증권사 체결 식별자 범위는 연동 시 검증 |
-| price_alerts | 민희 | user_id, stock_id, direction, target_price, enabled | 방향은 ABOVE 또는 BELOW. 활성 조건은 stock_id로 조회 |
-| notifications | 민희 | user_id, execution_id?, price_alert_id?, message, read_at? | 체결 또는 가격 조건 중 하나만 연결. 수신자와 원본 소유자가 같은지 검증. (user_id, created_at) 인덱스 |
+| orders | 민희 | broker_account_id, stock_id, client_order_id, side, order_type, quantity, limit_price?, status, broker_order_no?, draft_id?, conditional_order_id?, source, fee?, tax? | UNIQUE(broker_account_id, client_order_id). 계좌와 생성 시각으로 조회 |
+| executions | 민희 | order_id, broker_execution_id, quantity, price, executed_at, fee?, tax? | UNIQUE(order_id, broker_execution_id). 부분 체결마다 한 행. 증권사 체결 식별자 범위는 연동 시 검증 |
+| price_alerts | 민희 | user_id, stock_id?, scope, direction, target_price?, drop_percent?, enabled | 가격 또는 하락률 중 하나를 지정. 보유 전체 조건은 stock_id 없이 신규 매수도 포함한다. 활성 조건은 stock_id로 조회 |
+| notifications | 민희 | user_id, order_id?, execution_id?, price_alert_id?, type, message, read_at? | 주문 거부·체결·가격 중 유형에 맞는 원본 하나만 연결. 수신자와 원본 소유자가 같은지 검증. (user_id, created_at) 인덱스 |
 | workspaces | 명준 | user_id, name, layout JSONB | 사용자별 복수 탭 허용. layout의 형식과 크기를 저장 전에 검증 |
 | activity_logs | 동연 | user_id, event_type, metadata JSONB | (user_id, created_at) 인덱스. 허용한 필드만 기록 |
+
+## 추가 설계 대상
+
+아래는 구현 후보이며 Flyway 번호를 선점하지 않는다. 담당은 기존 도메인 기준 제안이다.
+
+| 테이블 | 담당 | 주요 컬럼 | 제약과 동작 |
+| --- | --- | --- | --- |
+| user_settings | 동연 | user_id, onboarding_step, automation_paused, trading_locked_at? | UNIQUE(user_id). 마지막 완료 단계와 잠금 상태를 복원한다 |
+| user_consents | 동연 | user_id, kind, version, accepted, decided_at | 약관·위험·행동 기록별 변경 이력. 선택 동의는 기본 거부 |
+| order_limits | 동연·민희 | broker_account_id, kind, limit_value, effective_at | 계좌·항목·적용 시각으로 현재 한도와 변경 예정값을 구분한다 |
+| order_drafts | 민희 | broker_account_id, stock_id, side, quantity, order_type, limit_price?, expires_at, version | 수정 시 버전을 증가시키고 제출 시 현재 버전과 만료 확인 |
+| conditional_orders | 민희 | broker_account_id, stock_id, side, direction, trigger_price, limit_price, quantity, expires_at, status, confirmed_at | 사용자 확인 후 지정가만 저장. 조건과 주문값은 변경 불가. 만료 후 재개 금지 |
+| order_events | 민희 | order_id?, draft_id?, event_type, result_code, occurred_at | 주문 또는 초안 참조 필수. 제출 전 검사·접수 불명·정정·취소·체결을 시간순으로 기록 |
+| asset_snapshots | 동연 | broker_account_id, trading_date, cash, equity_value, realized_pnl, fee, tax | UNIQUE(broker_account_id, trading_date). 장 마감 후 저장 |
+| holding_snapshots | 동연 | broker_account_id, stock_id, quantity, average_price, as_of | UNIQUE(broker_account_id, stock_id). 최신 감시용 잔고이며 주문 직전에는 다시 조회 |
+| notification_channels | 동연 | user_id, channel_type, destination_ref, verified_at?, revoked_at? | 발송 대상은 보호된 저장소의 참조값으로 관리. 해제된 대상은 전송 제외 |
+| ai_usage_logs | 공통 | user_id, request_id, model, cost, currency, latency_ms, outcome | UNIQUE(user_id, request_id). 사용량만 기록하고 질문·도구 결과 원문은 제외 |
+| trade_reasons | 동연 | order_id, reason, updated_at | UNIQUE(order_id). 선택 입력 |
+
+- 앱 주문에는 draft_id, 조건 주문에는 conditional_order_id를 각각 UNIQUE로 두고 외부 주문은 두 값 모두 비운다. 주문 출처를 APP, CONDITIONAL, EXTERNAL로 구분한다. 주문의 최종 수수료·세금은 체결 합계와 중복 집계하지 않는다.
+- 예약은 한 트랜잭션에서 상태를 조건부로 바꾸고 주문을 생성한다. 한도, 계좌 활성 상태, 시세 신선도, 자동 실행 중지를 전송 전에 재검사한다. 접수 불명 주문은 자동 재전송하지 않는다.
+- AI 요청 원문 등 선택 로그는 동의 상태를 확인한 뒤 activity_logs에 최소한으로 남긴다. 기능 실행에 필요한 주문 이력과 분리한다.
+- 계좌를 해제하면 그 계좌의 예약과 감시를 중단한다. 감시용 잔고는 더 이상 사용하지 않는다. 회원 전체와 개별 계좌의 범위가 섞이지 않도록 한다.
 
 ## 기능 구현 시 지킬 사항
 

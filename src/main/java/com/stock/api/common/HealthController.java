@@ -9,8 +9,8 @@ public class HealthController {
 
     @GetMapping("/api/health")
     @Operation(summary = "서버 상태 확인", tags = "공통")
-    public HealthResponse health() {
-        return new HealthResponse("ok");
+    public ApiResponse<HealthResponse> health() {
+        return new ApiResponse<>(new HealthResponse("ok"));
     }
 
     public record HealthResponse(String status) {}
