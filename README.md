@@ -1,5 +1,7 @@
 # backend
 
+[DB 설계와 ERD](docs/database.md) · [환경변수와 오류 응답](docs/runtime.md)
+
 Java 21, Spring Boot 4.2, PostgreSQL
 
 ```bash
