@@ -1,0 +1,57 @@
+name: PR title
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, ready_for_review]
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+
+jobs:
+  title:
+    runs-on: ubuntu-latest
+    steps:
+      # 쓰기 권한이 있으므로 PR 코드를 체크아웃하거나 실행하지 않는다.
+      - name: 브랜치명으로 제목 태그 추가 및 검사
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          tags = "feat fix refactor docs test style perf ci chore".split()
+          aliases = {"feature": "feat", "bugfix": "fix", "hotfix": "fix"}
+          endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/pulls/{os.environ['PR_NUMBER']}"
+          # 대기 중 작성자가 바꾼 제목을 보존하기 위해 최신 상태를 읽는다.
+          pr = json.loads(subprocess.check_output(["gh", "api", endpoint]))
+          if pr["state"] != "open":
+              sys.exit(0)
+
+          title = pr["title"]
+          prefix, _, suffix = pr["head"]["ref"].partition("/")
+          tag = aliases.get(prefix.lower(), prefix.lower())
+          updated = title
+          if not title.lstrip().startswith("[") and suffix and tag in tags:
+              updated = f"[{tag}] {title.strip()}"
+
+          match = re.fullmatch(r"\[([a-z]+)\] \S.*", updated)
+          if not match or match[1] not in tags:
+              print("::error::제목에 [태그] 작업 내용을 입력해 주세요. 예시 → [feat] 종목 검색 추가")
+              print("허용 태그 → " + ", ".join(tags))
+              sys.exit(1)
+
+          if updated != title:
+              subprocess.run(
+                  ["gh", "api", endpoint, "--method", "PATCH", "--input", "-", "--silent"],
+                  input=json.dumps({"title": updated}).encode(),
+                  check=True,
+              )
+              print(f"[{tag}] 태그 추가 완료")

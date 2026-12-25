@@ -1,3 +1,12 @@
+<!-- PR 제목 형식: [태그] 작업 내용
+PR 생성 후 브랜치 접두사로 태그 자동 추가 (feat/login → [feat])
+feature → feat · bugfix/hotfix → fix · 기존 태그 유지
+접두사가 목록에 없으면 제목에 태그 직접 입력
+예시: [feat] 구글 로그인 API 추가
+feat 기능 · fix 버그 · refactor 구조 개선 · docs 문서 · test 테스트
+style 코드 형식 · perf 성능 · ci 자동화 · chore 설정 및 기타
+-->
+
 ## 관련 이슈
 <!-- Closes #123 / Refs jungle4team/backend#123 -->
 
