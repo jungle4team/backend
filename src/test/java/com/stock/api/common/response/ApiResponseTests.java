@@ -1,9 +1,11 @@
-package com.stock.api.common;
+package com.stock.api.common.response;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+import com.stock.api.common.controller.HealthController;
+import com.stock.api.common.exception.ApiExceptionHandler;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
