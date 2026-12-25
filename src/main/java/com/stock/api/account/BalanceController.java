@@ -1,0 +1,26 @@
+package com.stock.api.account;
+
+import com.stock.api.auth.AccountSession;
+import com.stock.api.common.ApiResponse;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import org.springframework.context.annotation.Profile;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@Profile("local & !prod")
+class BalanceController {
+    private final BalanceService balances;
+
+    BalanceController(BalanceService balances) {
+        this.balances = balances;
+    }
+
+    @GetMapping("/api/accounts/{accountId}/balance")
+    @Operation(summary = "내 모의 계좌 예수금과 보유 종목 조회", tags = "계좌")
+    ApiResponse<BalanceService.BalanceResponse> balance(
+            @Parameter(hidden = true) @RequestAttribute(AccountSession.ATTRIBUTE) AccountSession session,
+            @PathVariable("accountId") long accountId) {
+        return new ApiResponse<>(balances.get(session.userId(), accountId));
+    }
+}

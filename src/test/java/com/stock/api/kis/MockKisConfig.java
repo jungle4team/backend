@@ -1,0 +1,86 @@
+package com.stock.api.kis;
+
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Base64;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.LinkedBlockingQueue;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import tools.jackson.databind.ObjectMapper;
+
+@TestConfiguration(proxyBeanMethods = false)
+public class MockKisConfig {
+    public static final String TOKEN = """
+            {"access_token":"sample-token","access_token_token_expired":"2099-01-01 00:00:00"}
+            """;
+    public static final String EMPTY = """
+            {"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"123456"}]}
+            """;
+
+    public static class Stub implements AutoCloseable {
+        private record Reply(int status, String body, String continuation) {}
+        private final LinkedBlockingQueue<Reply> replies = new LinkedBlockingQueue<>();
+        public final List<String> requests = new CopyOnWriteArrayList<>();
+        private final HttpServer server;
+
+        Stub() throws IOException {
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/", exchange -> {
+                try (exchange) {
+                    var headers = exchange.getRequestHeaders();
+                    requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI()
+                            + " " + headers.getFirst("tr_id") + " " + headers.getFirst("tr_cont")
+                            + " " + headers.getFirst("authorization")
+                            + " " + new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                    var reply = replies.poll();
+                    if (reply == null) reply = new Reply(500, "{}", "");
+                    if (!reply.continuation.isEmpty()) {
+                        exchange.getResponseHeaders().set("tr_cont", reply.continuation);
+                    }
+                    byte[] body = reply.body.getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(reply.status, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            });
+            server.start();
+        }
+
+        public void reply(String body) { reply(200, body, ""); }
+        public void reply(int status, String body, String continuation) {
+            replies.add(new Reply(status, body, continuation));
+        }
+        public void reset() { requests.clear(); replies.clear(); }
+        @Override public void close() { server.stop(0); }
+    }
+
+    @Bean Stub stub() throws IOException { return new Stub(); }
+
+    @Bean @Primary
+    KisGateway localGateway(ObjectMapper json, Stub stub) {
+        return new KisGateway(json, URI.create("http://127.0.0.1:" + stub.server.getAddress().getPort()));
+    }
+
+    static String key(int n) {
+        byte[] bytes = new byte[32];
+        java.util.Arrays.fill(bytes, (byte) n);
+        return Base64.getEncoder().encodeToString(bytes);
+    }
+
+    @Bean @Primary
+    KisVault testVault(ObjectMapper json) throws IOException {
+        var file = Files.createTempFile("kis-test-", ".properties");
+        try {
+            Files.writeString(file, "activeVersion=1\naes.1=" + key(1) + "\nfingerprint=" + key(2));
+            return new KisVault(json, file.toString());
+        } finally {
+            Files.delete(file);
+        }
+    }
+}

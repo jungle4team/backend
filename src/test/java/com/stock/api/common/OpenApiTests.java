@@ -15,6 +15,20 @@ import org.springframework.test.web.servlet.MockMvc;
 @ActiveProfiles("local")
 class OpenApiTests {
     @Test
+    void accountDocumentation(@Autowired MockMvc mvc) throws Exception {
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths['/api/accounts'].post.responses['201'].content").exists())
+                .andExpect(jsonPath("$.paths['/api/accounts'].post.responses['200'].content").exists())
+                .andExpect(jsonPath("$.paths['/api/accounts'].post.responses['403'].content['application/json'].schema['$ref']")
+                        .value("#/components/schemas/ApiError"))
+                .andExpect(jsonPath("$.paths['/api/accounts'].get.responses['401']").exists())
+                .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['404']").exists())
+                .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['502']").exists())
+                .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['503']").exists())
+                .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['504']").exists());
+    }
+
+    @Test
     void localDocumentation(@Autowired MockMvc mvc) throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths['/api/health'].get.summary").value("서버 상태 확인"))
