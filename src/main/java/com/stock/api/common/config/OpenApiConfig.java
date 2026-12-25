@@ -1,5 +1,6 @@
-package com.stock.api.common;
+package com.stock.api.common.config;
 
+import com.stock.api.common.response.ApiError;
 import io.swagger.v3.core.converter.ModelConverters;
 import io.swagger.v3.oas.models.media.Content;
 import io.swagger.v3.oas.models.media.MediaType;
