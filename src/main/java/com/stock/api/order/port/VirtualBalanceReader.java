@@ -1,5 +1,6 @@
 package com.stock.api.order.port;
 
+import com.stock.api.market.model.StockSymbol;
 import com.stock.api.order.port.OrderGateway.VirtualAccount;
 import java.math.BigDecimal;
 import java.util.Map;
@@ -16,7 +17,7 @@ public interface VirtualBalanceReader {
             Objects.requireNonNull(account);
             positions = Map.copyOf(positions);
             if (reservedCash < 0 || cash < reservedCash
-                    || positions.keySet().stream().anyMatch(s -> !s.matches("[0-9]{6}")))
+                    || positions.keySet().stream().anyMatch(s -> !StockSymbol.valid(s)))
                 throw new IllegalArgumentException("Invalid virtual balance");
         }
 

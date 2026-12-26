@@ -40,6 +40,7 @@ class KisMarketPhaseTest implements KisFrames.Receiver {
             cells[2] = hour;
             cells[3] = ask;
             cells[13] = "99";
+            cells[23] = cells[33] = "1";
         }
         KisFrames.read((trade ? "0|H0STCNT0|001|" : "0|H0STASP0|001|")
                 + String.join("^", cells), "005930", this);

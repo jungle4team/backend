@@ -6,10 +6,14 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.stock.api.market.model.MarketPhase;
 import com.stock.api.market.model.OrderBook;
 import com.stock.api.market.model.TradeTick;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.Collections;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class MarketRecoveryTest {
     private static final LocalDate DAY = LocalDate.of(2026, 12, 24);
@@ -17,13 +21,26 @@ class MarketRecoveryTest {
     MarketRecovery feed = new MarketRecovery(new Policy(5000, 10000, 30000, 5000), () -> now, DAY);
 
     private TradeTick tick(long cumulative, long size) {
-        return new TradeTick("005930", DAY, LocalTime.NOON, 100, size, cumulative,
+        return tickAt(LocalTime.NOON, cumulative, size);
+    }
+
+    private TradeTick tickAt(LocalTime time, long cumulative, long size) {
+        return new TradeTick("005930", DAY, time, 100, size, cumulative,
                 100, "20", "N", "0", "2", MarketPhase.REGULAR);
     }
 
     private OrderBook book() {
-        var side = Collections.nCopies(10, new OrderBook.Level(100, 1));
-        return new OrderBook("005930", LocalTime.NOON, side, side, 10, 10, 0, 0, 100,
+        return book(101, 99, 1, 1);
+    }
+
+    private OrderBook book(long ask, long bid, long askSize, long bidSize) {
+        return bookAt(LocalTime.NOON, ask, bid, askSize, bidSize);
+    }
+
+    private OrderBook bookAt(LocalTime time, long ask, long bid, long askSize, long bidSize) {
+        var asks = Collections.nCopies(10, new OrderBook.Level(ask, askSize));
+        var bids = Collections.nCopies(10, new OrderBook.Level(bid, bidSize));
+        return new OrderBook("005930", time, asks, bids, 10, 10, 0, 0, 100,
                 "0", "2", MarketPhase.REGULAR);
     }
 
@@ -47,6 +64,66 @@ class MarketRecoveryTest {
         assertTrue(feed.book(1, book()));
         assertFalse(feed.canEvaluate(1));
         assertTrue(feed.trade(1, tick(105, 5)));
+        assertTrue(feed.canEvaluate(1));
+    }
+
+    @Test void publishedPricesCanExistWithoutExecutableSize() {
+        var quote = book(101, 99, 0, 0);
+        assertTrue(quote.hasBothSides());
+        assertFalse(quote.hasExecutableTop());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"99,101,1,1", "100,100,1,1", "101,99,0,1", "101,99,1,0", "101,99,1,-1", "101,0,1,1"})
+    void invalidTopOfBookBlocksEvaluationUntilAValidQuoteArrives(long ask, long bid, long askSize, long bidSize) {
+        live();
+        assertTrue(feed.book(1, book(ask, bid, askSize, bidSize)));
+        assertEquals(Freshness.FRESH, feed.status().freshness());
+        assertFalse(feed.canEvaluate(1));
+        assertTrue(feed.trade(1, tick(106, 1)));
+        assertFalse(feed.canEvaluate(1));
+        assertTrue(feed.book(1, book()));
+        assertTrue(feed.canEvaluate(1));
+        assertNull(feed.poll());
+    }
+
+    private void atExchangeTime(LocalTime time) {
+        var kst = ZoneId.of("Asia/Seoul");
+        var receipt = Clock.fixed(DAY.atTime(time).atZone(kst).toInstant(), kst);
+        feed = new MarketRecovery(new Policy(5000, 10000, 30000, 5000), () -> now, DAY, receipt);
+        feed.snapshot(subscribe(), 100);
+    }
+
+    @Test void delayedDeliveryConsumesTheRemainingFreshnessBudget() {
+        atExchangeTime(LocalTime.NOON.plusSeconds(4));
+        assertTrue(feed.trade(1, tick(101, 1)));
+        assertTrue(feed.book(1, book()));
+        now = 999;
+        assertTrue(feed.canEvaluate(1));
+        now++;
+        assertFalse(feed.canEvaluate(1));
+        assertEquals(Connection.CONNECTED, feed.status().connection());
+    }
+
+    @Test void onTimeBookCannotHideAnExpiredTradeAndViceVersa() {
+        var at = LocalTime.NOON.plusSeconds(10);
+        atExchangeTime(at);
+        assertTrue(feed.book(1, bookAt(at, 101, 99, 1, 1)));
+        feed.trade(1, tick(101, 1));
+        assertFalse(feed.canEvaluate(1));
+        atExchangeTime(at);
+        assertTrue(feed.trade(1, tickAt(at, 101, 1)));
+        feed.book(1, book());
+        assertFalse(feed.canEvaluate(1));
+    }
+
+    @Test void futureFramesCannotAdvanceEitherTimeFence() {
+        atExchangeTime(LocalTime.NOON);
+        var future = LocalTime.NOON.plusSeconds(1);
+        assertFalse(feed.trade(1, tickAt(future, 101, 1)));
+        assertFalse(feed.book(1, bookAt(future, 101, 99, 1, 1)));
+        assertTrue(feed.trade(1, tick(101, 1)));
+        assertTrue(feed.book(1, book()));
         assertTrue(feed.canEvaluate(1));
     }
 
@@ -121,6 +198,27 @@ class MarketRecoveryTest {
         assertFalse(feed.trade(1, tick(104, 1)));
         now++;
         assertFalse(feed.canEvaluate(1));
+    }
+
+    @Test void rejectedTradesDoNotAdvanceTheExchangeTimeFence() {
+        live();
+        var later = LocalTime.NOON.plusSeconds(2);
+        assertFalse(feed.trade(1, tickAt(later, 105, 5))); // duplicate
+        assertFalse(feed.trade(1, tickAt(later, 106, 0))); // invalid size
+        assertTrue(feed.trade(1, tickAt(LocalTime.NOON.plusSeconds(1), 106, 1)));
+        assertFalse(feed.trade(1, tickAt(LocalTime.NOON, 107, 1))); // true reversal
+        assertTrue(feed.trade(1, tickAt(later, 107, 1)));
+        assertTrue(feed.canEvaluate(1));
+    }
+
+    @Test void volumeGapDoesNotPoisonTimeAfterSnapshotRepair() {
+        live();
+        assertFalse(feed.trade(1, tickAt(LocalTime.NOON.plusSeconds(2), 120, 1)));
+        assertFalse(feed.canEvaluate(1));
+        feed.snapshot(feed.poll(), 120);
+        assertTrue(feed.book(1, book()));
+        assertTrue(feed.trade(1, tickAt(LocalTime.NOON.plusSeconds(1), 121, 1)));
+        assertTrue(feed.canEvaluate(1));
     }
 
     @Test void stoppedSessionCannotReconnect() {

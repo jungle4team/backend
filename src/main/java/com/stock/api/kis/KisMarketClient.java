@@ -67,7 +67,7 @@ public final class KisMarketClient implements AutoCloseable {
         if (closed) throw new IllegalStateException("Client closed");
         if (appKey.isBlank() || secret.isBlank()) throw new IllegalArgumentException("Missing KIS credentials");
         Objects.requireNonNull(policy);
-        var recovery = new MarketRecovery(policy, () -> System.nanoTime() / 1_000_000, day);
+        var recovery = new MarketRecovery(policy, () -> System.nanoTime() / 1_000_000, day, KOREA);
         var session = new KisMarketSession(http, SOCKET, symbol, () -> approval(appKey, secret),
                 recovery, snapshot, events.apply(recovery), sessions::remove);
         sessions.add(session);

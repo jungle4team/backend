@@ -1,5 +1,6 @@
 package com.stock.api.kis;
 
+import com.stock.api.market.model.StockSymbol;
 import com.stock.api.market.recovery.MarketRecovery;
 import com.stock.api.market.recovery.MarketRecovery.Channel;
 import com.stock.api.market.recovery.MarketRecovery.State;
@@ -43,7 +44,7 @@ public final class KisMarketSession implements AutoCloseable {
             Supplier<CompletableFuture<String>> approval, MarketRecovery recovery,
             Supplier<CompletableFuture<Long>> snapshot, Events events,
             Consumer<KisMarketSession> release) {
-        if (!symbol.matches("[0-9]{6}")) throw new IllegalArgumentException("Invalid symbol");
+        if (!StockSymbol.valid(symbol)) throw new IllegalArgumentException("Invalid symbol");
         this.release = release;
         this.http = http;
         this.endpoint = endpoint;
