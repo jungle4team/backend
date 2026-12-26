@@ -13,6 +13,7 @@ final class KisFrames {
     interface Receiver {
         void pong(String payload);
         void ack(Channel channel, boolean success);
+        default void released(Channel channel) {}
         void trade(TradeTick tick);
         void book(OrderBook book);
     }
@@ -50,7 +51,10 @@ final class KisFrames {
                     && "OPSP0000".equals(body.path("msg_cd").asString(""));
             String key = header.path("tr_key").asString("");
             var receiver = key.isEmpty() && !success ? connection : lookup.apply(key);
-            if (receiver != null) receiver.ack(channel, success);
+            if (receiver == null) return;
+            if ("0".equals(body.path("rt_cd").asString("")) && "OPSP0001".equals(body.path("msg_cd").asString("")))
+                receiver.released(channel);
+            else receiver.ack(channel, success);
             return;
         }
         String[] parts = message.split("\\|", 4);

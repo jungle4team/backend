@@ -31,7 +31,26 @@ public final class KisMarketClient implements AutoCloseable {
     private final ObjectMapper json = new ObjectMapper();
 
     private final Set<KisMarketSession> sessions = ConcurrentHashMap.newKeySet();
+    private final Set<KisMarketProvider> providers = ConcurrentHashMap.newKeySet();
     private boolean closed;
+
+    synchronized void track(KisMarketProvider provider) {
+        if (closed) throw new IllegalStateException("Client closed");
+        if (providers.stream().anyMatch(p -> p.accountId() == provider.accountId()))
+            throw new IllegalStateException("Account already has an active provider");
+        providers.add(provider);
+    }
+
+    void release(KisMarketProvider provider) { providers.remove(provider); }
+
+    CompletableFuture<java.net.http.WebSocket> connect(java.net.http.WebSocket.Listener listener) {
+        return http.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(5)).buildAsync(SOCKET, listener);
+    }
+
+    CompletableFuture<Long> snapshot(MarketKey market, String appKey, String secret,
+                                     Supplier<CompletableFuture<String>> token) {
+        return new KisSnapshots(http, json, KOREA, market.tradingDay(), market.symbol(), appKey, secret, token).fetch();
+    }
 
     private static final Clock KOREA = Clock.system(ZoneId.of("Asia/Seoul"));
 
@@ -74,7 +93,7 @@ public final class KisMarketClient implements AutoCloseable {
         return session;
     }
 
-    private CompletableFuture<String> approval(String key, String secret) {
+    CompletableFuture<String> approval(String key, String secret) {
         var body = json.writeValueAsString(Map.of("grant_type", "client_credentials",
                 "appkey", key, "secretkey", secret));
         var request = HttpRequest.newBuilder(APPROVAL).timeout(Duration.ofSeconds(5))
@@ -91,6 +110,7 @@ public final class KisMarketClient implements AutoCloseable {
     @Override public void close() {
         synchronized (this) { closed = true; }
         Set.copyOf(sessions).forEach(KisMarketSession::close);
+        Set.copyOf(providers).forEach(KisMarketProvider::close);
         http.shutdownNow();
     }
 }

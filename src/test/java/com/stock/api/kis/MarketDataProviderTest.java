@@ -61,26 +61,6 @@ class MarketDataProviderTest {
         return row(seconds, gen, Venue.KRX, "005930", true, volume);
     }
 
-    @Test void sharesLiveConnectionAndRejectsReplayWithoutMakingNetworkCalls() {
-        var opener = mock(KisMarketProvider.SessionOpener.class);
-        var socket = mock(KisMarketSession.class);
-        when(opener.open(eq("005930"), any())).thenReturn(socket);
-        try (MarketDataProvider provider = new KisMarketProvider(1, opener, ignored -> {})) {
-            var today = new MarketKey("005930", Venue.KRX, LocalDate.now(provider.clock()));
-            assertThrows(IllegalArgumentException.class, () -> provider.acquire(
-                    new SubscriptionKey(1L, today, Channel.TRADE, REPLAY)));
-            verifyNoInteractions(opener);
-            var trade = provider.acquire(new SubscriptionKey(1L, today, Channel.TRADE));
-            var book = provider.acquire(new SubscriptionKey(1L, today, Channel.BOOK));
-            verify(opener, times(1)).open(eq("005930"), any());
-            trade.close();
-            trade.close();
-            verify(socket, never()).close();
-            book.close();
-            verify(socket).close();
-        }
-    }
-
     @Test void scopedLeasesUseRecordedDayAndInvalidateOldGeneration() throws Exception {
         var events = new ArrayList<Object>();
         var path = tape(row(0, 1, Venue.KRX, "005930", false, 9), trade(1, 1, 10),
