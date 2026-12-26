@@ -56,6 +56,10 @@ class KisMarketSessionTest {
     }
 
     private KisMarketSession open(Function<MarketRecovery, KisMarketSession.Events> events) {
+        return open(SYMBOL, events);
+    }
+
+    private KisMarketSession open(String symbol, Function<MarketRecovery, KisMarketSession.Events> events) {
         HttpClient http = mock(HttpClient.class);
         WebSocket.Builder builder = mock(WebSocket.Builder.class);
         when(http.newWebSocketBuilder()).thenReturn(builder);
@@ -74,7 +78,7 @@ class KisMarketSessionTest {
         });
         var recovery = new MarketRecovery(new MarketRecovery.Policy(5000, 10000, 90000, 12000),
                 now::get, DAY, receiptClock);
-        return new KisMarketSession(http, SERVER, SYMBOL,
+        return new KisMarketSession(http, SERVER, symbol,
                 () -> CompletableFuture.completedFuture("test"),
                 recovery,
                 () -> {
@@ -82,6 +86,18 @@ class KisMarketSessionTest {
                     snapshots.add(response);
                     return response;
                 }, events.apply(recovery), ignored -> {});
+    }
+
+    @Test void alphanumericShortCodeIsSentUnchangedToBothChannels() throws Exception {
+        try (var feed = open("0001A0", r -> new KisMarketSession.Events() {})) {
+            for (int i = 0; i < 2; i++) {
+                var request = requests.poll(4, TimeUnit.SECONDS);
+                assertNotNull(request);
+                assertEquals("0001A0", new ObjectMapper().readTree(request).at("/body/input/tr_key").asString());
+            }
+        }
+        for (var invalid : new String[]{"0001A", "0001AA0", "0001a0", "0001#0"})
+            assertThrows(IllegalArgumentException.class, () -> open(invalid, r -> new KisMarketSession.Events() {}));
     }
 
     private Peer subscribe() throws Exception {

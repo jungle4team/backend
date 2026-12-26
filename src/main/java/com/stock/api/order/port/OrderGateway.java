@@ -1,5 +1,6 @@
 package com.stock.api.order.port;
 
+import com.stock.api.market.model.StockSymbol;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.HashSet;
@@ -7,7 +8,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /**
  * Application port for KRX limit orders. Bind one adapter on the server.
@@ -64,12 +64,11 @@ public interface OrderGateway {
     }
 
     record LimitOrder(Key key, String symbol, LocalDate tradingDay, Side side, long limitPrice, long quantity) {
-        private static final Pattern SYMBOL = Pattern.compile("[0-9]{6}");
         public LimitOrder {
             Objects.requireNonNull(key);
             Objects.requireNonNull(tradingDay);
             Objects.requireNonNull(side);
-            if (!SYMBOL.matcher(symbol).matches() || limitPrice <= 0 || quantity <= 0)
+            if (!StockSymbol.valid(symbol) || limitPrice <= 0 || quantity <= 0)
                 throw new IllegalArgumentException("Invalid limit order");
         }
     }
