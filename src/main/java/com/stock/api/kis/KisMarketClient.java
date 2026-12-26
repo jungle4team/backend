@@ -49,7 +49,8 @@ public final class KisMarketClient implements AutoCloseable {
 
     CompletableFuture<Long> snapshot(MarketKey market, String appKey, String secret,
                                      Supplier<CompletableFuture<String>> token) {
-        return new KisSnapshots(http, json, KOREA, market.tradingDay(), market.symbol(), appKey, secret, token).fetch();
+        return new KisSnapshots(http, json, KOREA, market.tradingDay(), market.symbol(), appKey, secret, token)
+                .tradeVolume(market.venue());
     }
 
     private static final Clock KOREA = Clock.system(ZoneId.of("Asia/Seoul"));

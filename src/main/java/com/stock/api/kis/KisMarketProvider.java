@@ -16,7 +16,7 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.springframework.context.ApplicationEventPublisher;
 
-/** One authenticated KRX feed. All socket callbacks and subscription mutations share one monitor. */
+/** One authenticated domestic market feed. All socket callbacks and subscription mutations share one monitor. */
 public final class KisMarketProvider implements MarketDataProvider {
     private final KisMarketClient client;
     private final long accountId;
@@ -28,9 +28,9 @@ public final class KisMarketProvider implements MarketDataProvider {
     private final LongSupplier millis;
     private final int capacity;
     private final ScheduledExecutorService timer;
-    private final Map<String, Slot> slots = new LinkedHashMap<>();
+    private final Map<KisFrames.Route, Slot> slots = new LinkedHashMap<>();
     private final Deque<Request> queue = new ArrayDeque<>();
-    private record Request(Slot slot, Channel channel, boolean register) {}
+    private record Request(Slot slot, boolean register) {}
     private Request pending;
     private Connection active;
     private long sequence, deadline, retryAt, sendAt;
@@ -43,7 +43,7 @@ public final class KisMarketProvider implements MarketDataProvider {
         this(client, accountId, appKey, secret, policy, token, publisher, 41);
     }
 
-    /** Capacity counts channels. The KRX recovery policy requires two upstream channels per symbol. */
+    /** Each distinct symbol, venue and channel consumes one upstream registration. */
     public KisMarketProvider(KisMarketClient client, long accountId, String appKey, String secret,
                              Policy policy, Supplier<CompletableFuture<String>> token,
                              ApplicationEventPublisher publisher, int capacity) {
@@ -55,7 +55,7 @@ public final class KisMarketProvider implements MarketDataProvider {
                       Policy policy, Supplier<CompletableFuture<String>> token,
                       ApplicationEventPublisher publisher, int capacity, Clock clock, LongSupplier millis,
                       boolean scheduled) {
-        if (accountId <= 0 || capacity < 2 || appKey.isBlank() || secret.isBlank())
+        if (accountId <= 0 || capacity < 1 || appKey.isBlank() || secret.isBlank())
             throw new IllegalArgumentException("Invalid feed configuration");
         this.client = client;
         this.accountId = accountId;
@@ -80,17 +80,18 @@ public final class KisMarketProvider implements MarketDataProvider {
     @Override public synchronized Lease acquire(SubscriptionKey key) {
         if (closed) throw new IllegalStateException("Closed provider");
         var market = key.market();
-        if (key.source() != source() || accountId != key.accountId() || market.venue() != MarketKey.Venue.KRX
+        if (key.source() != source() || accountId != key.accountId()
                 || !LocalDate.now(clock).equals(market.tradingDay()))
             throw new IllegalArgumentException("Unsupported live subscription");
-        var owned = slots.computeIfAbsent(market.symbol(), symbol -> {
-            if (slots.size() >= capacity / 2) throw new IllegalStateException("Insufficient KRX channel capacity");
-            var slot = new Slot(market);
-            if (active != null) enqueue(slot, true);
+        var route = new KisFrames.Route(market.symbol(), market.venue(), key.channel());
+        var owned = slots.computeIfAbsent(route, r -> {
+            if (slots.size() >= capacity) throw new IllegalStateException("Insufficient subscription capacity");
+            var slot = new Slot(r, key);
+            if (active != null) queue.addLast(new Request(slot, true));
             return slot;
         });
-        if (!owned.market.equals(market)) throw new IllegalStateException("Previous trading day still active");
-        owned.users.merge(key.channel(), 1, Integer::sum);
+        if (!owned.key.equals(key)) throw new IllegalStateException("Previous trading day still active");
+        owned.users++;
         return new Lease() {
             private boolean released;
             public SubscriptionKey key() { return key; }
@@ -102,33 +103,33 @@ public final class KisMarketProvider implements MarketDataProvider {
             }
             public boolean canEvaluate(long generation) {
                 synchronized (KisMarketProvider.this) {
-                    return isCurrent(generation) && owned.recovery.canEvaluate(owned.local);
+                    return isCurrent(generation) && eligible(owned.key.market());
                 }
             }
             public void close() {
                 synchronized (KisMarketProvider.this) {
                     if (released || closed) return;
                     released = true;
-                    owned.users.computeIfPresent(key.channel(), (k, n) -> n == 1 ? null : n - 1);
-                    if (!owned.users.isEmpty()) return;
-                    slots.remove(market.symbol(), owned);
+                    if (--owned.users > 0) return;
+                    slots.remove(route, owned);
                     owned.recovery.stop();
                     if (slots.isEmpty()) detach();
                     else if (active != null) {
                         queue.removeIf(r -> r.slot == owned);
-                        for (var c : Channel.values()) {
-                            if (owned.registered.contains(c) || pending != null && pending.slot == owned
-                                    && pending.channel == c && pending.register)
-                                queue.addFirst(new Request(owned, c, false));
-                        }
+                        if (owned.registered || pending != null && pending.slot == owned && pending.register)
+                            queue.addFirst(new Request(owned, false));
                     }
                 }
             }
         };
     }
 
-    private void enqueue(Slot slot, boolean register) {
-        for (var c : Channel.values()) queue.addLast(new Request(slot, c, register));
+    private boolean eligible(MarketKey market) {
+        if (market.venue() != MarketKey.Venue.KRX) return false;
+        var trades = slots.get(new KisFrames.Route(market.symbol(), market.venue(), Channel.TRADE));
+        var books = slots.get(new KisFrames.Route(market.symbol(), market.venue(), Channel.BOOK));
+        return trades != null && books != null && trades.regular() && books.regular() && books.twoSided
+                && millis.getAsLong() - Math.max(trades.updated, books.updated) < policy.quietMs();
     }
 
     synchronized void tick() {
@@ -139,7 +140,7 @@ public final class KisMarketProvider implements MarketDataProvider {
                 if (now < retryAt) return;
                 active = new Connection();
                 deadline = now + policy.responseMs();
-                slots.values().forEach(slot -> enqueue(slot, true));
+                slots.values().forEach(slot -> queue.addLast(new Request(slot, true)));
                 active.connect();
                 return;
             }
@@ -153,7 +154,11 @@ public final class KisMarketProvider implements MarketDataProvider {
                 active.send(pending);
             }
             for (var slot : List.copyOf(slots.values())) {
-                if (slot.registered.size() == 2 && slot.current()) slot.poll();
+                if (slot.registered && slot.current()) slot.poll();
+                else if (slot.retry && now >= slot.retryAfter) {
+                    slot.retry = false;
+                    queue.addLast(new Request(slot, true));
+                }
             }
         } catch (RuntimeException failure) { disconnect(); }
     }
@@ -172,7 +177,7 @@ public final class KisMarketProvider implements MarketDataProvider {
         retryAt = millis.getAsLong() + Math.min(30_000L, 1000L << Math.min(failures, 5));
         failures = Math.min(5, failures + 1);
         for (var slot : List.copyOf(slots.values())) {
-            slot.registered.clear();
+            slot.registered = slot.retry = false;
             slot.recovery.disconnected(slot.local);
             slot.gap();
         }
@@ -189,30 +194,39 @@ public final class KisMarketProvider implements MarketDataProvider {
     }
 
     private final class Slot implements KisFrames.Receiver {
-        final MarketKey market;
-        final EnumMap<Channel, Integer> users = new EnumMap<>(Channel.class);
-        final EnumSet<Channel> registered = EnumSet.noneOf(Channel.class);
+        final KisFrames.Route route;
+        final SubscriptionKey key;
         final MarketRecovery recovery;
-        final KisMarketEvents events;
-        long local, generation;
-        boolean gapReported;
+        long local, generation, updated, retryAfter;
+        int users;
+        boolean gapReported, registered, retry, twoSided;
 
-        Slot(MarketKey market) {
-            this.market = market;
-            recovery = new MarketRecovery(policy, millis, market.tradingDay());
-            events = new KisMarketEvents(accountId, market, recovery, clock, publisher);
+        Slot(KisFrames.Route route, SubscriptionKey key) {
+            this.route = route;
+            this.key = key;
+            recovery = new MarketRecovery(policy, millis, key.market().tradingDay(), key.channel());
         }
 
         boolean current() {
-            return active != null && slots.get(market.symbol()) == this
-                    && market.tradingDay().equals(LocalDate.now(clock));
+            return registered && active != null && slots.get(route) == this
+                    && key.market().tradingDay().equals(LocalDate.now(clock));
+        }
+
+        boolean regular() {
+            var status = recovery.status();
+            return current() && status.connection() == MarketRecovery.Connection.CONNECTED
+                    && status.phase() == MarketPhase.REGULAR && status.freshness() == Freshness.FRESH;
+        }
+
+        Status status() {
+            var state = recovery.status();
+            return new Status(state.connection(), state.phase(), state.freshness(), eligible(key.market()));
         }
 
         void gap() {
-            if (generation == 0 || gapReported || !users.containsKey(Channel.TRADE)) return;
+            if (generation == 0 || gapReported || key.channel() != Channel.TRADE) return;
             gapReported = true;
-            publisher.publishEvent(new MarketGap(new SubscriptionKey(accountId, market, Channel.TRADE),
-                    generation, clock.instant()));
+            publisher.publishEvent(new MarketGap(key, generation, clock.instant()));
         }
 
         void poll() {
@@ -223,7 +237,7 @@ public final class KisMarketProvider implements MarketDataProvider {
                         local = cmd.generation();
                         generation = ++sequence;
                         recovery.opened(local);
-                        for (var c : registered) recovery.subscribed(local, c, true);
+                        recovery.subscribed(local, key.channel(), true);
                     }
                     case FETCH_SNAPSHOT -> refresh(cmd);
                 }
@@ -232,7 +246,14 @@ public final class KisMarketProvider implements MarketDataProvider {
 
         void refresh(MarketRecovery.Command cmd) {
             var owner = active;
-            client.snapshot(market, appKey, secret, token).whenComplete((volume, err) -> {
+            CompletableFuture<Long> snapshot;
+            try {
+                snapshot = Objects.requireNonNull(client.snapshot(key.market(), appKey, secret, token));
+            } catch (RuntimeException unavailable) {
+                recovery.snapshotFailed(cmd);
+                return;
+            }
+            snapshot.whenComplete((volume, err) -> {
                 synchronized (KisMarketProvider.this) {
                     if (active != owner || !current()) return;
                     if (err != null || volume == null) recovery.snapshotFailed(cmd);
@@ -242,17 +263,23 @@ public final class KisMarketProvider implements MarketDataProvider {
         }
 
         public void trade(TradeTick tick) {
-            if (!current() || users.isEmpty()) return;
+            if (!current() || tick.price() <= 0 || tick.quantity() <= 0 || tick.cumulativeVolume() < tick.quantity())
+                return;
             var before = recovery.state();
             if (recovery.trade(local, tick)) {
                 gapReported = false;
-                if (users.containsKey(Channel.TRADE)) events.trade(generation, tick);
-            } else if (before == State.LIVE && recovery.state() == State.RECOVERING) gap();
+                updated = millis.getAsLong();
+                publisher.publishEvent(new MarketEvent.Trade(key, generation, clock.instant(), status(), tick));
+            } else if ((before == State.LIVE || before == State.STALE) && recovery.state() == State.RECOVERING)
+                gap();
         }
 
         public void book(OrderBook book) {
-            if (current() && recovery.book(local, book) && users.containsKey(Channel.BOOK))
-                events.book(generation, book);
+            if (!current() || !recovery.book(local, book)) return;
+            updated = millis.getAsLong();
+            twoSided = book.hasBothSides() && book.asks().getFirst().price() > book.bids().getFirst().price()
+                    && book.asks().getFirst().quantity() > 0 && book.bids().getFirst().quantity() > 0;
+            publisher.publishEvent(new MarketEvent.Book(key, generation, clock.instant(), status(), book));
         }
 
         public void ack(Channel c, boolean ok) { acknowledge(this, c, true, ok); }
@@ -261,12 +288,19 @@ public final class KisMarketProvider implements MarketDataProvider {
     }
 
     private void acknowledge(Slot slot, Channel channel, boolean registering, boolean ok) {
-        if (pending == null || pending.slot != slot || pending.channel != channel) return;
-        if (!ok) { disconnect(); return; }
+        if (pending == null || pending.slot != slot || slot.key.channel() != channel) return;
+        if (!ok) {
+            if (!pending.register || slots.size() == 1) { disconnect(); return; }
+            pending = null;
+            queue.removeIf(r -> r.slot == slot);
+            slot.retryAfter = millis.getAsLong() + 5000;
+            slot.retry = true;
+            return;
+        }
         if (pending.register != registering) return;
         pending = null;
-        if (registering) slot.registered.add(channel);
-        else slot.registered.remove(channel);
+        slot.registered = registering;
+        if (slot.current()) slot.poll();
         if (queue.isEmpty()) failures = 0;
     }
 
@@ -287,7 +321,7 @@ public final class KisMarketProvider implements MarketDataProvider {
         }
 
         void send(Request r) {
-            socket.sendText(KisFrames.subscription(approval, r.slot.market.symbol(), r.channel, r.register), true)
+            socket.sendText(KisFrames.subscription(approval, r.slot.route, r.register), true)
                     .whenComplete((ignored, err) -> { if (err != null) fail(); });
         }
 
@@ -312,9 +346,9 @@ public final class KisMarketProvider implements MarketDataProvider {
                     incoming.append(part);
                     if (last) {
                         lastFrame = millis.getAsLong();
-                        KisFrames.route(incoming.toString(), this, symbol -> {
-                            if (pending != null && pending.slot.market.symbol().equals(symbol)) return pending.slot;
-                            return slots.get(symbol);
+                        KisFrames.routeMarkets(incoming.toString(), this, route -> {
+                            if (pending != null && pending.slot.route.equals(route)) return pending.slot;
+                            return slots.get(route);
                         });
                         incoming.setLength(0);
                     }
@@ -338,7 +372,9 @@ public final class KisMarketProvider implements MarketDataProvider {
         }
         public void onError(WebSocket ws, Throwable error) { fail(); }
         public CompletionStage<?> onClose(WebSocket ws, int status, String reason) { fail(); return null; }
-        public void ack(Channel channel, boolean ok) { if (!ok) fail(); }
+        public void ack(Channel channel, boolean ok) {
+            if (pending != null && !ok) acknowledge(pending.slot, channel, true, false);
+        }
         public void trade(TradeTick tick) { throw new IllegalStateException("Missing route"); }
         public void book(OrderBook book) { throw new IllegalStateException("Missing route"); }
     }
