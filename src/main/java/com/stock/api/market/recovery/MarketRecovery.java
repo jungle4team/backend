@@ -1,0 +1,326 @@
+package com.stock.api.market.recovery;
+
+import com.stock.api.market.model.MarketPhase;
+import com.stock.api.market.model.OrderBook;
+import com.stock.api.market.model.TradeTick;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.util.ArrayDeque;
+import java.util.EnumSet;
+import java.util.Objects;
+import java.util.function.LongSupplier;
+
+/**
+ * One instance per authenticated account, symbol and trading day.
+ * Feed callbacks carry the generation captured when the connection opened.
+ * poll() is driven by an independent scheduler, never by incoming ticks alone.
+ */
+public final class MarketRecovery {
+    public enum Channel { TRADE, BOOK }
+    public enum State { BACKOFF, SUBSCRIBING, RECOVERING, LIVE, STALE, OBSERVING, STOPPED }
+    public enum Connection { DISCONNECTED, CONNECTING, CONNECTED, STOPPED }
+    public enum Freshness { UNAVAILABLE, RECOVERING, FRESH, STALE }
+    public record Status(Connection connection, MarketPhase phase, Freshness freshness,
+                         boolean canEvaluate) {}
+    public enum Action { CONNECT_AND_SUBSCRIBE, FETCH_SNAPSHOT, CLOSE }
+    public record Command(Action action, long generation, long request) {}
+
+    public record Policy(long quietMs, long channelMs, long silenceMs, long responseMs) {
+        public Policy {
+            if (quietMs <= 0 || channelMs < quietMs || silenceMs <= channelMs || responseMs <= 0) {
+                throw new IllegalArgumentException("Invalid feed timeouts");
+            }
+        }
+    }
+
+    private final Policy policy;
+    private final LongSupplier clock;
+    private final EnumSet<Channel> pending = EnumSet.noneOf(Channel.class);
+    private State state = State.BACKOFF;
+    private long generation, request, deadline, lastFrame, tradeAt, bookAt;
+    private long volume = -1;
+    static final int BUFFER_LIMIT = 8192;
+    private final ArrayDeque<TradeTick> buffered = new ArrayDeque<>();
+    // A new baseline must cover any trades discarded before this request.
+    private long discardedThrough = -1;
+
+    private void discardBuffer() {
+        for (TradeTick tick : buffered) {
+            discardedThrough = Math.max(discardedThrough, tick.cumulativeVolume());
+        }
+        buffered.clear();
+    }
+    private boolean needsSnapshot, fetching, hasTrade, hasBook, closePending;
+    private int failures;
+    private Connection connection = Connection.DISCONNECTED;
+    private MarketPhase phase = MarketPhase.UNKNOWN;
+    private final LocalDate tradingDay;
+    private LocalTime lastBookTime, lastTradeTime;
+    private boolean twoSided;
+    private long observedAt;
+
+    public MarketRecovery(Policy policy, LongSupplier monotonicMillis, LocalDate tradingDay) {
+        this.tradingDay = Objects.requireNonNull(tradingDay);
+        this.policy = Objects.requireNonNull(policy);
+        this.clock = Objects.requireNonNull(monotonicMillis);
+        deadline = clock.getAsLong();
+    }
+
+    private boolean connected() {
+        return state != State.STOPPED && state != State.BACKOFF;
+    }
+
+    private void retry(long now) {
+        discardBuffer();
+        connection = Connection.DISCONNECTED;
+        closePending = true;
+        state = State.BACKOFF;
+        deadline = now + Math.min(30_000L, 1000L << Math.min(failures, 5));
+        failures = Math.min(5, failures + 1);
+    }
+
+    private void expire(long now) {
+        if (!connected()) return;
+        if (now - lastFrame >= policy.silenceMs()
+                || ((state == State.SUBSCRIBING || fetching) && now >= deadline)) {
+            retry(now);
+        } else if (state == State.LIVE && !fresh(now)) {
+            state = State.STALE;
+        }
+    }
+
+    private boolean fresh(long now) {
+        return hasTrade && hasBook
+                && now - Math.max(tradeAt, bookAt) < policy.quietMs()
+                && now - Math.min(tradeAt, bookAt) < policy.channelMs();
+    }
+
+    /** Returns one command, or null when there is nothing to dispatch. */
+    public synchronized Command poll() {
+        long now = clock.getAsLong();
+        expire(now);
+        if (closePending) {
+            closePending = false;
+            return new Command(Action.CLOSE, generation, 0);
+        }
+        if (state == State.BACKOFF && now >= deadline) {
+            generation++;
+            connection = Connection.CONNECTING;
+            if (phase != MarketPhase.HALTED) phase = MarketPhase.UNKNOWN;
+            twoSided = false;
+            pending.addAll(EnumSet.allOf(Channel.class));
+            state = State.SUBSCRIBING;
+            lastFrame = now;
+            deadline = now + policy.responseMs();
+            hasTrade = hasBook = fetching = false;
+            needsSnapshot = true;
+            return new Command(Action.CONNECT_AND_SUBSCRIBE, generation, 0);
+        }
+        if (state == State.RECOVERING && needsSnapshot && !fetching) {
+            fetching = true;
+            deadline = now + policy.responseMs();
+            return new Command(Action.FETCH_SNAPSHOT, generation, ++request);
+        }
+        return null;
+    }
+
+    public synchronized void disconnected(long id) {
+        if (connected() && id == generation) retry(clock.getAsLong());
+    }
+
+    public synchronized void stop() {
+        discardBuffer();
+        if (connected()) closePending = true;
+        state = State.STOPPED;
+        connection = Connection.STOPPED;
+    }
+
+    public synchronized void opened(long id) {
+        if (id == generation && state == State.SUBSCRIBING) connection = Connection.CONNECTED;
+    }
+
+    public synchronized void heartbeat(long id) {
+        long now = clock.getAsLong();
+        expire(now);
+        if (id == generation && connected()) lastFrame = now;
+    }
+
+    public synchronized void subscribed(long id, Channel channel, boolean success) {
+        long now = clock.getAsLong();
+        expire(now);
+        if (id != generation || state != State.SUBSCRIBING) return;
+        if (!success) {
+            retry(now);
+            return;
+        }
+        connection = Connection.CONNECTED;
+        pending.remove(channel);
+        lastFrame = now;
+        if (pending.isEmpty()) state = State.RECOVERING;
+    }
+
+    private boolean awaiting(Command cmd) {
+        return state == State.RECOVERING && fetching && cmd.action() == Action.FETCH_SNAPSHOT
+                && cmd.generation() == generation && cmd.request() == request;
+    }
+
+    /** A market transition may have retired this request before a late failure arrives. */
+    public synchronized boolean snapshotFailed(Command cmd) {
+        if (!awaiting(cmd)) return false;
+        retry(clock.getAsLong());
+        return true;
+    }
+
+    /** Only call for a validated current-session snapshot. Never replay missed triggers. */
+    public synchronized void snapshot(Command cmd, long cumulativeVolume) {
+        long now = clock.getAsLong();
+        expire(now);
+        if (!awaiting(cmd)) return;
+        if (cumulativeVolume < 0 || cumulativeVolume < volume) {
+            retry(now);
+            return;
+        }
+        long cursor = cumulativeVolume;
+        if (cursor < discardedThrough) {
+            retry(now);
+            return;
+        }
+        // Only advance the volume fence. Buffered prices must never trigger callbacks.
+        for (TradeTick tick : buffered) {
+            if (tick.cumulativeVolume() <= cursor) continue;
+            if (tick.cumulativeVolume() - cursor != tick.quantity()) {
+                discardBuffer();
+                fetching = false; // poll again with a new request id
+                return;
+            }
+            cursor = tick.cumulativeVolume();
+        }
+        buffered.clear();
+        volume = cursor;
+        fetching = needsSnapshot = hasTrade = hasBook = false;
+    }
+
+    private boolean received(long id, long now) {
+        expire(now);
+        if (id != generation || !connected() || state == State.SUBSCRIBING) return false;
+        lastFrame = now;
+        return true;
+    }
+
+    // A non-continuous market may legitimately publish only quotes. Do not
+    // infer a socket outage or authorize an order from such a quote.
+    private void observe(MarketPhase next, long now) {
+        discardBuffer();
+        phase = next;
+        observedAt = now;
+        state = State.OBSERVING;
+        hasTrade = hasBook = twoSided = fetching = false;
+        needsSnapshot = true;
+    }
+
+    private boolean regular() {
+        phase = MarketPhase.REGULAR;
+        if (state == State.STALE || state == State.OBSERVING) {
+            state = State.RECOVERING;
+            needsSnapshot = true;
+        }
+        return !needsSnapshot;
+    }
+
+    public synchronized boolean trade(long id, TradeTick tick) {
+        long now = clock.getAsLong();
+        if (!received(id, now) || !tradingDay.equals(tick.date())) return false;
+        if (lastTradeTime != null && tick.time().isBefore(lastTradeTime)) return false;
+        lastTradeTime = tick.time();
+        if (tick.phase() != MarketPhase.REGULAR) {
+            observe(tick.phase(), now);
+            return true;
+        }
+
+        long cumulative = tick.cumulativeVolume(), quantity = tick.quantity();
+        if (tick.price() <= 0 || quantity <= 0 || cumulative < quantity || cumulative <= volume) {
+            return false;
+        }
+        // An older trade must not override a newer indicative quote.
+        if (state == State.OBSERVING && lastBookTime != null && tick.time().isBefore(lastBookTime)) {
+            return false;
+        }
+        if (!regular()) {
+            if (fetching && buffered.size() < BUFFER_LIMIT) {
+                buffered.addLast(tick);
+            } else {
+                discardedThrough = Math.max(discardedThrough, cumulative);
+                if (fetching) {
+                    discardBuffer();
+                    fetching = false;
+                }
+            }
+            return false;
+        }
+        if (cumulative - volume != quantity) {
+            discardedThrough = Math.max(discardedThrough, cumulative);
+            state = State.RECOVERING;
+            needsSnapshot = true;
+            return false;
+        }
+        volume = cumulative;
+        tradeAt = now;
+        hasTrade = true;
+        promote(now);
+        return true;
+    }
+
+    public synchronized boolean book(long id, OrderBook book) {
+        long now = clock.getAsLong();
+        if (!received(id, now)) return false;
+        if (lastBookTime != null && book.time().isBefore(lastBookTime)) return false;
+        lastBookTime = book.time();
+        // A book has no TRHT_YN. It cannot confirm a trading resumption.
+        if (phase == MarketPhase.HALTED || book.phase() != MarketPhase.REGULAR) {
+            observe(phase == MarketPhase.HALTED ? phase : book.phase(), now);
+            return true;
+        }
+        if (!regular()) return false;
+        twoSided = book.hasBothSides();
+        bookAt = now;
+        hasBook = true;
+        promote(now);
+        return true;
+    }
+
+    private void promote(long now) {
+        if (fresh(now)) {
+            state = State.LIVE;
+            failures = 0;
+        }
+    }
+
+    public synchronized State state() {
+        expire(clock.getAsLong());
+        return state;
+    }
+
+    public synchronized Status status() {
+        long now = clock.getAsLong();
+        expire(now);
+        Freshness freshness = switch (state) {
+            case LIVE -> Freshness.FRESH;
+            case STALE -> Freshness.STALE;
+            case OBSERVING -> now - observedAt < policy.quietMs() ? Freshness.FRESH : Freshness.STALE;
+            case RECOVERING -> Freshness.RECOVERING;
+            default -> Freshness.UNAVAILABLE;
+        };
+        return new Status(connection, phase, freshness,
+                state == State.LIVE && phase == MarketPhase.REGULAR && twoSided);
+    }
+
+    public synchronized boolean isCurrent(long id) {
+        expire(clock.getAsLong());
+        return id == generation && connected() && state != State.SUBSCRIBING;
+    }
+
+    /** Price-trigger prerequisite only. An order still needs its own checks. */
+    public synchronized boolean canEvaluate(long id) {
+        return id == generation && status().canEvaluate();
+    }
+}
