@@ -39,14 +39,48 @@ PostgreSQL을 켜고 backend 폴더에서 `./gradlew bootRun --args='--spring.pr
 Java 21, Spring Boot 4.2, PostgreSQL
 
 ```bash
-# infra 레포에서 docker compose up -d 를 먼저 한다
+# backend와 infra를 같은 상위 폴더에 클론한 뒤 backend에서 실행
+docker compose -f ../infra/compose.yml up -d --wait
 ./gradlew bootRun     # http://localhost:8080
 ./gradlew build       # 테스트까지. PostgreSQL이 켜져 있어야 한다
 ```
 
+JDK 21이 없으면 DB를 띄운 후 backend 폴더에서 아래 명령으로 실행한다.
+테스트할 때는 마지막 `bootRun`을 `build`로 바꾼다.
+
+```bash
+docker run --rm --network infra_default -p 127.0.0.1:8080:8080 \
+  -e DB_URL=jdbc:postgresql://postgres:5432/stock \
+  -v "$PWD:/app" -v stock-gradle:/root/.gradle -w /app \
+  eclipse-temurin:21-jdk ./gradlew --no-daemon bootRun
+```
+
+## 구글 로그인과 회원 등록
+
+- `GET /api/health`로 기동을 확인한다. 프론트에서는 Vite 프록시를 통해 상대 경로 `/api/...`를 호출한다.
+- `auth`에서 요청 DTO에 Jakarta Validation 제약을 지정하고 컨트롤러에 `@Valid @RequestBody`를 사용한다.
+- `auth`의 `SocialUserService.findOrCreateGoogleUserId`는 검증된 구글 ID 토큰의 `sub`로 회원을 찾는다. 처음이면 회원을 등록하고 이후에는 같은 내부 회원 ID를 반환한다. 클라이언트가 보낸 식별자를 직접 전달하지 않는다.
+- 현재는 회원 저장까지 구현했다. 구글 인증과 세션 연결은 아직 지원하지 않는다.
+
+## 한투 실전계좌 조회
+
+개인 로컬 DB를 사용하는 팀원은 `backend` 폴더에서 한 번 실행한다. JDK 21로 키 파일을 생성하고 `.env`에 경로를 설정한다. 기존 키는 재사용한다.
+
+```sh
+java scripts/SetupKisKeys.java
+```
+
+- [계좌 설정과 API](docs/accounts.md)에서 로컬 저장 키 설정과 로그인 연동 조건을 확인한다. 기존 모의계좌는 전환하지 않는다. 본인의 실전 인증 정보로 새로 연결한다.
+- 잔고·현재가·매수 가능 금액과 수량·매도 가능 수량 조회는 [공통 REST 인증 클라이언트](docs/accounts.md#공통-rest-인증-클라이언트)를 사용한다. 주문 테스트는 가상 데이터로 팀 Mock Server에서만 진행한다. 실전 주문 경로는 제공하지 않는다.
+- `local`에서 본인 계좌의 잔고·총자산·종목별 비중, 당일 주문 내역과 종목별 매매 가능량을 조회한다. 구글 세션과 필수 동의가 연결되기 전에는 보호된 요청이 거부된다.
+- [매매 가능량](docs/accounts.md#실전계좌-주문-가능량)의 매수 한도는 시장가 기준이며 지정가 참고값은 `limitReference`로 구분한다. 당일 주문의 `orderRole`로 원주문과 정정·취소 요청을 구분한다. 계좌 403 응답은 [오류 코드](docs/runtime.md#mvc-오류-응답)에 따라 처리한다.
+- 주문 테스트용 [가상 계좌 초기값](docs/accounts.md#주문-테스트용-가상-계좌)은 `local,order-mock`에서만 제공한다. 주문 테스트는 실전 조회와 별도 경로를 사용한다.
+
+## 담당 범위
+
 | 패키지 | 담당 | 내용 |
 | --- | --- | --- |
-| `kis` | 민희 | 한국투자증권 API 호출만. 토큰, 실시간 접속키, 호출 제한. 한투 응답 이름은 이 폴더 밖으로 내보내지 않는다 |
+| `kis` | 동연·민희 | 공통 REST 인증, 잔고·당일 주문·매매 가능량 조회는 동연, 실시간 접속키와 호출 제한은 민희. 한투 응답 이름은 이 폴더 밖으로 내보내지 않는다 |
 | `market` | 민희 | 현재가·장 상태·VI, 봉, 호가, 체결, 수급, 구독 격리. 종목 검색·관심 종목은 동연, 재무·기업 개요는 민서 |
 | `order` | 민희 | 주문서·한도 검사, 제출·정정·취소, 조건 예약과 중복 방지. 주문 내역은 동연. AI 서버와 alert를 직접 부르지 않는다 |
 | `alert` | 민희 | 체결·거부·가격·하락률 알림, 알림함. 텔레그램·웹 푸시 발송은 동연 |
@@ -85,8 +119,9 @@ Java 21, Spring Boot 4.2, PostgreSQL
 
 | 버전 | 담당 | 용도 |
 | --- | --- | --- |
-| `V1` | 동연 · `auth` | `V1__create_users.sql` 예약. 로그인 PR에서 회원 테이블 생성 |
-| `V2`부터 | 각 기능 담당자 | 병합 순서에 맞춰 다음 번호 사용 |
+| `V1` | 동연 · `auth` | `V1__create_users.sql` 회원 테이블 생성 |
+| `V2` | 동연 · `auth` | `V2__create_broker_accounts.sql` 계좌와 암호화된 인증 정보. V1 선행 |
+| `V3`부터 | 각 기능 담당자 | 병합 순서에 맞춰 다음 번호 사용 |
 
 1. **작업 시작** — 최신 `develop`과 열린 PR에서 사용 중인 번호를 확인한다. PR 설명에 버전, 파일명, 선행 PR을 적는다. 예를 들어 `V2__create_orders.sql`은 파일명 예시이며 주문 기능에 예약된 번호는 아니다.
 2. **병합 순서** — `V1`을 먼저 병합하고 이후에도 낮은 번호부터 적용한다. 회원 테이블을 참조하는 작업은 로그인 PR을 선행 PR로 표시한다. 높은 번호를 먼저 적용한 DB에서는 뒤늦게 추가한 낮은 버전이 자동 적용되지 않을 수 있다.

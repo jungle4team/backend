@@ -1,10 +1,11 @@
 # 데이터베이스 설계 초안
 
-이 문서는 패키지 간 데이터 소유권과 참조 관계를 맞추는 설계안이다. 화면 흐름과 세부 정책은 [팀 기능명세서](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b)에서 관리한다. 실제 DB 스키마의 기준은 병합된 Flyway SQL이다. 현재 브랜치에서는 테이블을 생성하지 않는다. `V1__create_users.sql`은 로그인 작업에서 관리한다. 이후 번호는 [Flyway 병합 순서](../README.md#flyway-마이그레이션-순서)에 맞춘다.
+이 문서는 패키지 간 데이터 소유권과 참조 관계를 맞추는 설계안이다. 화면 흐름과 세부 정책은 [팀 기능명세서](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b)에서 관리한다. 실제 DB 스키마의 기준은 병합된 Flyway SQL이다. 회원 테이블은 [V1__create_users.sql](../src/main/resources/db/migration/V1__create_users.sql)에서 생성한다. 이후 번호는 [Flyway 병합 순서](../README.md#flyway-마이그레이션-순서)에 맞춘다.
 
 ```mermaid
 erDiagram
     users ||--o{ broker_accounts : owns
+    broker_accounts ||--o| broker_account_credentials : authenticates
     users ||--o{ watchlists : saves
     stocks ||--o{ watchlists : appears_in
     broker_accounts ||--o{ orders : submits
@@ -39,12 +40,13 @@ erDiagram
 
 ## 테이블과 제약 조건
 
-모든 테이블은 `id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`와 `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`를 둔다. 아래 표에서 `?`는 NULL 허용이다. 참조 컬럼은 BIGINT 외래키로 정의하고 조회에 쓰는 외래키에는 인덱스를 둔다. 복합 UNIQUE의 선두 컬럼과 중복되는 인덱스는 피한다.
+기본적으로 `id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`와 `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`를 둔다. [V2 계좌 인증 정보](../src/main/resources/db/migration/V2__create_broker_accounts.sql)는 계좌와 일대일이므로 계좌 FK를 기본 키로 사용한다. 아래 표에서 `?`는 NULL 허용이다. 참조 컬럼은 BIGINT 외래키로 정의하고 조회에 쓰는 외래키에는 인덱스를 둔다. 복합 UNIQUE의 선두 컬럼과 중복되는 인덱스는 피한다.
 
 | 테이블 | 담당 | 주요 컬럼 | 제약과 조회 기준 |
 | --- | --- | --- | --- |
 | users | 동연 | provider, provider_user_id, kis_connected_at? | UNIQUE(provider, provider_user_id). 이메일로 계정을 합치지 않는다 |
-| broker_accounts | 동연 | user_id, broker, is_mock, account_ref, disconnected_at? | UNIQUE(user_id, broker, is_mock, account_ref). account_ref는 원문과 무관한 내부 식별자 |
+| broker_accounts | 동연 | user_id, broker, is_mock, account_ref, disconnected_at? | UNIQUE(user_id, broker, is_mock, account_ref). account_ref는 원문과 무관한 임의 UUID |
+| broker_account_credentials | 동연 | broker_account_id, account_fingerprint, key_version, nonce, ciphertext | 별도 id 없이 계좌 FK를 PK로 사용한다. UNIQUE(account_fingerprint), UNIQUE(key_version, nonce). 연결 해제 시 삭제한다 |
 | stocks | 동연 | market, symbol, name, currency | UNIQUE(market, symbol). 종목 코드의 앞자리 0을 보존한다 |
 | watchlists | 동연 | user_id, stock_id | 관심 종목 한 건당 한 행. UNIQUE(user_id, stock_id) |
 | orders | 민희 | broker_account_id, stock_id, client_order_id, side, order_type, quantity, limit_price?, status, broker_order_no?, draft_id?, conditional_order_id?, source, fee?, tax? | UNIQUE(broker_account_id, client_order_id). 계좌와 생성 시각으로 조회 |

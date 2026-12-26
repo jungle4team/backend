@@ -1,0 +1,36 @@
+package com.stock.api.auth;
+
+import com.stock.api.kis.KisVault;
+import java.util.UUID;
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+
+/** 계좌 연결 서비스에 의존하지 않고 소유권과 저장된 인증 정보를 한 번에 확인한다. */
+@Service
+@Profile("local & !prod")
+public class KisAccountResolver {
+    public record Authorized(KisVault.Owner owner, KisVault.Sealed sealed) {}
+
+    private final JdbcTemplate jdbc;
+
+    KisAccountResolver(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public Authorized requireOwnedAccount(long userId, long accountId) {
+        return jdbc.query("""
+                SELECT a.account_ref, c.key_version, c.nonce, c.ciphertext, c.account_fingerprint
+                FROM broker_accounts a
+                JOIN broker_account_credentials c ON c.broker_account_id = a.id
+                WHERE a.user_id = ? AND a.id = ? AND a.broker = 'KIS'
+                  AND NOT a.is_mock AND a.disconnected_at IS NULL
+                """, (rs, i) -> new Authorized(
+                        new KisVault.Owner(userId, rs.getObject(1, UUID.class)),
+                        new KisVault.Sealed(rs.getInt(2), rs.getBytes(3), rs.getBytes(4), rs.getBytes(5))),
+                userId, accountId).stream().findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+}
