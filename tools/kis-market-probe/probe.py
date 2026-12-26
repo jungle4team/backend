@@ -9,12 +9,13 @@ from pathlib import Path
 import re
 import sys
 import java_trial
+import freshness
 import time
 
 from report import summarize
 from trades import CHANNELS, trade_rows, KRX, PRIMARY, SECONDARY, BOOKS, book_rows
 from overlap import poll_minutes
-from demo import Tape, DEMO_PLAN
+from demo import Tape, DEMO_PLAN, SYMBOLS
 from recovery import Trial, checkpoint
 
 ROOT = Path(__file__).resolve().parent
@@ -127,12 +128,16 @@ class Journal:
         self.demo = demo
         self.demo_only = False
         self.demo_uncertain = False
+        self.timing_only = False
+        self.timing = None
 
     def __call__(self, event, **data):
         if self.demo_only and event in ("ack", "release", "timeout"):
             if event == "timeout":
                 self.demo_uncertain = True
             event = "demo_" + event
+        if self.timing:
+            self.timing.boundary(event, data)
         stamp = now().isoformat(timespec="milliseconds")
         self.counts[event] += 1
         print(json.dumps(dict(at=stamp, event=event, **data), ensure_ascii=False), file=self.file)
@@ -220,7 +225,7 @@ async def receive(ws, pending, gen, log, release=False, raw=None):
     if quote:
         at = now()
         if log.demo_only:
-            demo.receive(raw, gen, at)
+            demo.receive(raw, gen, at, received_ns, log.timing_only)
             return None
     try:
         for event, row in decode(raw):
@@ -231,7 +236,7 @@ async def receive(ws, pending, gen, log, release=False, raw=None):
     except (ValueError, IndexError):
         log("error", gen=gen, stage="frame", size=len(raw), fields=raw.count("^")+1)
     if quote:
-        demo.receive(raw, gen, at)
+        demo.receive(raw, gen, at, received_ns)
     return None
 
 
@@ -337,12 +342,12 @@ async def check_switches(ws, approval, gen, log, window, trades, solo, snapshot=
     return True
 
 
-async def record_morning(ws, approval, gen, log, until):
+async def record_morning(ws, approval, gen, log, until, pairs=DEMO_PLAN):
     """Use spare slots only. Release every accepted demo pair before the comparison."""
     active = []
     log.demo_only = True
     try:
-        for pair in DEMO_PLAN:
+        for pair in pairs:
             if now() >= until:
                 break
             try:
@@ -364,6 +369,24 @@ async def record_morning(ws, approval, gen, log, until):
         return True
     finally:
         log.demo_only = False
+
+
+async def sample_later(ws, approval, gen, log):
+    """After Java has released its channels, reuse only spare slots on this socket."""
+    pairs = [(tr, symbol) for symbol in SYMBOLS for tr in (KRX, "H0STASP0")]
+    for hour, minute, length in ((11, 30, 15), (15, 0, 19)):
+        start = now().replace(hour=hour, minute=minute, second=0, microsecond=0)
+        end = start+timedelta(minutes=length)
+        if now() >= end or log.demo_uncertain or log.timing.failed or log.demo.failed:
+            continue
+        await listen(ws, gen, log, start)
+        log.timing_only = True
+        try:
+            if not await record_morning(ws, approval, gen, log, end, pairs):
+                return "restore"
+        finally:
+            log.timing_only = False
+    await listen(ws, gen, log)
 
 
 async def session(ws, approval, subscriptions, gen, log, window=None, solo=False, check_p0=False, snapshot=None, java=None):
@@ -470,7 +493,8 @@ async def run(keys, stop, symbols, interval, log, compare_trades=False, check_ov
     if compare_trades or check_overlap:
         window = tuple(stop.replace(hour=10, minute=m, second=0, microsecond=0) for m in (0, 10))
     log("start", day=day, symbols=symbols, interval=interval, stop=stop.isoformat(),
-        compare_trades=bool(window), check_overlap=check_overlap, check_p0=check_p0, check_recovery=check_recovery, check_java=check_java)
+        compare_trades=bool(window), check_overlap=check_overlap, check_p0=check_p0, check_recovery=check_recovery,
+        check_java=check_java, check_freshness=bool(getattr(log, "timing", None)))
     ws = asyncio.create_task(collect(*keys, day, symbols, log, window, check_p0, snapshot if check_recovery else None, java))
     timer = asyncio.create_task(monitor(stop, log))
     async def delayed_rest():
@@ -501,15 +525,20 @@ def main():
     parser.add_argument("--check-recovery", action="store_true", help="P0와 함께 동적 호가 전환 및 단일 채널 재구독 검증")
     parser.add_argument("--check-java", action="store_true", help="기존 한투 연결로 Java A 장중 통합 검증")
     parser.add_argument("--record-demo", action="store_true", help="여유 구독과 비교 구간을 demo.jsonl에 저장")
+    parser.add_argument("--check-freshness", action="store_true", help="KRX 밀리초 기록과 종료 후 오프라인 장애 주입 비교")
     parser.add_argument("--until", default="15:40", help="당일 종료 시각 KST")
     parser.add_argument("--interval", type=int, default=10, help="REST 조회 간격 5~60초")
     args = parser.parse_args()
     if args.report:
         print(summarize(args.report))
+        if (args.report.parent / freshness.TRACE).is_file():
+            print(freshness.summarize(args.report.parent))
         return
     if not args.live:
         parser.print_help()
         return
+    if args.check_freshness:
+        args.check_java = args.record_demo = True
     args.check_recovery = args.check_recovery or args.check_java
     args.check_p0 = args.check_p0 or args.check_recovery
     if args.record_demo and not args.check_p0:
@@ -536,6 +565,11 @@ def main():
             log.demo = Tape(out / "demo.jsonl")
         except OSError:
             print("시연 녹화 파일 생성 실패. 기존 검증은 계속합니다.", flush=True)
+    if args.check_freshness and log.demo:
+        try:
+            log.timing = log.demo.timing = freshness.Recorder(out / freshness.TRACE)
+        except OSError:
+            print("밀리초 기록 파일 생성 실패. 기존 검증은 계속합니다.", flush=True)
     print(f"실전 시세 조회 전용 · {stop:%H:%M} KST 종료 · Ctrl+C 중간 집계\n{out}", flush=True)
     status = 0
     try:
@@ -550,9 +584,20 @@ def main():
         if log.demo:
             log.demo.close()
             log("demo_summary", counts=dict(log.demo.counts), failed=log.demo.failed)
+        if log.timing:
+            log.timing.close()
         log("end")
         log.file.close()
         summary = summarize(path, out / "overlap.csv" if args.check_overlap or args.check_p0 else None)
+        if args.check_freshness:
+            if not log.timing or log.timing.failed:
+                summary += "\n밀리초 녹화 실패 · 지연 실험 판정 보류\n"
+            else:
+                try:
+                    summary += freshness.summarize(out)
+                except Exception as exc:
+                    status = 1
+                    summary += f"\n시세 지연 분석 오류 {type(exc).__name__} · 판정 보류\n"
         (out / "report.txt").write_text(summary, encoding="utf-8")
         print(summary, out, sep="\n")
     raise SystemExit(status)

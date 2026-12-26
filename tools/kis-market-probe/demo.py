@@ -55,8 +55,9 @@ class Tape:
         self.counts = Counter()
         self.last = None
         self.failed = False
+        self.timing = None
 
-    def receive(self, raw, gen, at):
+    def receive(self, raw, gen, at, received_ns=None, timing_only=False):
         if self.failed or not raw.startswith("0|"):
             return
         try:
@@ -77,7 +78,8 @@ class Tape:
                 raise ValueError("width")
             for offset in range(0, len(fields), width):
                 try:
-                    self.write(tr, [s.strip() for s in fields[offset:offset+width]], gen, at)
+                    self.write(tr, [s.strip() for s in fields[offset:offset+width]], gen, at,
+                               received_ns, timing_only)
                 except ValueError:
                     self.counts["invalid_row"] += 1
         except (ValueError, IndexError):
@@ -86,12 +88,16 @@ class Tape:
             self.failed = True
             print("시연용 녹화 쓰기 오류. 검증은 계속합니다.", flush=True)
 
-    def write(self, tr, fields, gen, at):
+    def write(self, tr, fields, gen, at, received_ns=None, timing_only=False):
         row = public_fields(tr, fields)
         kind = "book" if tr in BOOKS else "trade"
         if kind == "trade" and row[33] != at.strftime("%Y%m%d"):
             raise ValueError("wrong day")
         venue = VENUES[BOOKS.get(tr, tr)]
+        if self.timing and venue == "KRX" and received_ns is not None:
+            self.timing.quote(at, received_ns, gen, kind, row)
+        if timing_only:
+            return
         at = max(at, self.last) if self.last else at
         data = dict(at=at.isoformat(timespec="microseconds"), gen=gen, venue=venue,
                     type=kind, fields=row)

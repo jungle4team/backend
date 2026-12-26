@@ -1,5 +1,7 @@
 """A owns its quote subscriptions. Only the Python collector can write to KIS."""
 import asyncio
+import time
+from freshness import Recorder
 from collections import Counter
 from datetime import timedelta
 import json
@@ -138,6 +140,9 @@ class Trial:
                 raw = raw.decode()
             if raw.startswith(api.QUOTE_PREFIXES):
                 tr = raw.split("|", 2)[1]
+                if tr in self.active and isinstance(getattr(self.log, "timing", None), Recorder) and tr in (KRX, KRX_BOOK):
+                    # Observe before Java's deliberate drop. Never append the experiment to demo playback.
+                    self.log.demo.receive(raw, self.gen, api.now(), time.monotonic_ns(), timing_only=True)
                 if tr in self.active and not self.hold(tr):
                     if "\n" in raw or "\r" in raw or len(raw) > 1048576:
                         raise ValueError("bad quote")
@@ -267,6 +272,8 @@ class Window:
             await self.api.listen(ws, gen, log, self.start)
             if not await self.run(ws, approval, gen, log):
                 return "restore"
+        if isinstance(getattr(log, "timing", None), Recorder):
+            return await self.api.sample_later(ws, approval, gen, log)
         await self.api.listen(ws, gen, log)
 
 
