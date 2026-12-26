@@ -3,8 +3,10 @@ package com.stock.api.market.recovery;
 import com.stock.api.market.model.MarketPhase;
 import com.stock.api.market.model.OrderBook;
 import com.stock.api.market.model.TradeTick;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.ArrayDeque;
 import java.util.EnumSet;
 import java.util.Objects;
@@ -58,6 +60,14 @@ public final class MarketRecovery {
     private LocalTime lastBookTime, lastTradeTime;
     private boolean twoSided;
     private long observedAt;
+    private static final ZoneId KST = ZoneId.of("Asia/Seoul");
+    private Clock exchangeClock;
+
+    /** Live feeds also have a wall clock. Recorded traces without a wall-time origin use elapsed time. */
+    public MarketRecovery(Policy policy, LongSupplier monotonicMillis, LocalDate tradingDay, Clock exchangeClock) {
+        this(policy, monotonicMillis, tradingDay);
+        this.exchangeClock = Objects.requireNonNull(exchangeClock);
+    }
 
     public MarketRecovery(Policy policy, LongSupplier monotonicMillis, LocalDate tradingDay) {
         this.tradingDay = Objects.requireNonNull(tradingDay);
@@ -207,6 +217,13 @@ public final class MarketRecovery {
         return true;
     }
 
+    // KIS sends HHmmss in Korea time. Charge delivery lag once, then age on the monotonic clock.
+    private long deliveryLag(LocalTime time) {
+        if (exchangeClock == null) return 0;
+        long quotedAt = tradingDay.atTime(time).atZone(KST).toInstant().toEpochMilli();
+        return exchangeClock.millis() - quotedAt;
+    }
+
     // A non-continuous market may legitimately publish only quotes. Do not
     // infer a socket outage or authorize an order from such a quote.
     private void observe(MarketPhase next, long now) {
@@ -231,10 +248,15 @@ public final class MarketRecovery {
         long now = clock.getAsLong();
         if (!received(id, now) || !tradingDay.equals(tick.date())) return false;
         if (lastTradeTime != null && tick.time().isBefore(lastTradeTime)) return false;
+        long lag = deliveryLag(tick.time());
+        if (lag < 0) {
+            if (tick.phase() == MarketPhase.HALTED) observe(MarketPhase.HALTED, now);
+            return false;
+        }
         if (tick.phase() != MarketPhase.REGULAR) {
             // A halt can be valid even when the cumulative volume has not changed.
             lastTradeTime = tick.time();
-            observe(tick.phase(), now);
+            observe(tick.phase(), now - lag);
             return true;
         }
 
@@ -244,6 +266,11 @@ public final class MarketRecovery {
         }
         // An older trade must not override a newer indicative quote.
         if (state == State.OBSERVING && lastBookTime != null && tick.time().isBefore(lastBookTime)) {
+            return false;
+        }
+        if (lag >= policy.channelMs()) {
+            hasTrade = false;
+            discardedThrough = Math.max(discardedThrough, cumulative);
             return false;
         }
         if (!regular()) {
@@ -267,7 +294,7 @@ public final class MarketRecovery {
         // Rejected and buffered rows must not move the live ordering fence.
         lastTradeTime = tick.time();
         volume = cumulative;
-        tradeAt = now;
+        tradeAt = now - lag;
         hasTrade = true;
         promote(now);
         return true;
@@ -277,15 +304,21 @@ public final class MarketRecovery {
         long now = clock.getAsLong();
         if (!received(id, now)) return false;
         if (lastBookTime != null && book.time().isBefore(lastBookTime)) return false;
+        long lag = deliveryLag(book.time());
+        if (lag < 0) return false;
         lastBookTime = book.time();
         // A book has no TRHT_YN. It cannot confirm a trading resumption.
         if (phase == MarketPhase.HALTED || book.phase() != MarketPhase.REGULAR) {
-            observe(phase == MarketPhase.HALTED ? phase : book.phase(), now);
+            observe(phase == MarketPhase.HALTED ? phase : book.phase(), now - lag);
             return true;
+        }
+        if (lag >= policy.channelMs()) {
+            hasBook = false;
+            return false;
         }
         if (!regular()) return false;
         twoSided = book.hasExecutableTop();
-        bookAt = now;
+        bookAt = now - lag;
         hasBook = true;
         promote(now);
         return true;
