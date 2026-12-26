@@ -35,25 +35,34 @@ public class BrokerAccountService {
     }
 
     Connection connect(long userId, KisCredentials input) {
-        var owner = new KisVault.Owner(userId, UUID.randomUUID());
-        var sealed = vault.seal(owner, input);
         // 외부 호출 도중에는 DB 트랜잭션이나 회원 잠금을 잡지 않는다.
-        return client.verifyAndConnect(userId, input, () -> tx.execute(status -> save(owner, sealed)));
+        return client.verifyAndConnect(userId, input, () -> tx.execute(status -> save(userId, input)));
     }
 
-    private Connection save(KisVault.Owner owner, KisVault.Sealed sealed) {
+    private Connection save(long userId, KisCredentials input) {
         // 같은 회원의 동시 연결을 직렬화해 기존 계좌 재사용과 신규 생성을 구분한다.
-        long userId = owner.userId();
         if (jdbc.queryForList("SELECT id FROM users WHERE id = ? FOR UPDATE", Long.class, userId).isEmpty()) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
-        var existing = jdbc.queryForList("""
-                SELECT a.id FROM broker_accounts a
+        record Existing(long id, UUID ref) {}
+        var existing = jdbc.query("""
+                SELECT a.id, a.account_ref FROM broker_accounts a
                 JOIN broker_account_credentials c ON c.broker_account_id = a.id
                 WHERE a.user_id = ? AND a.broker = 'KIS' AND NOT a.is_mock AND a.disconnected_at IS NULL
                 AND c.account_fingerprint = ?
-                """, Long.class, userId, sealed.fingerprint());
-        if (!existing.isEmpty()) return new Connection(false, existing.getFirst());
+                """, (rs, i) -> new Existing(rs.getLong(1), rs.getObject(2, UUID.class)),
+                userId, vault.fingerprint(userId, input));
+        // 암호문 인증에 쓰는 account_ref는 재연결 시에도 유지한다.
+        var owner = new KisVault.Owner(userId, existing.isEmpty() ? UUID.randomUUID() : existing.getFirst().ref());
+        var sealed = vault.seal(owner, input);
+        if (!existing.isEmpty()) {
+            long id = existing.getFirst().id();
+            jdbc.update("""
+                    UPDATE broker_account_credentials SET key_version = ?, nonce = ?, ciphertext = ?
+                    WHERE broker_account_id = ?
+                    """, sealed.version(), sealed.nonce(), sealed.ciphertext(), id);
+            return new Connection(false, id);
+        }
 
         long id = jdbc.queryForObject("""
                 INSERT INTO broker_accounts (user_id, broker, is_mock, account_ref)

@@ -10,6 +10,7 @@ import com.stock.api.kis.KisReadRequest.Price;
 import com.stock.api.kis.KisReadRequest.Quote;
 import com.stock.api.kis.KisReadRequest.SellingPower;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -34,6 +35,7 @@ final class KisReadSession {
 
     Price currentPrice(Market market, String symbol) {
         var output = gateway.currentPrice(input, token, market, symbol).body().path("output");
+        if (!symbol.equals(required(output, "stck_shrn_iscd"))) throw invalid();
         return new Price(market, symbol, decimal(output, "stck_prpr"));
     }
 
@@ -93,10 +95,22 @@ final class KisReadSession {
     }
 
     BuyingPower buyableAmount(String symbol, Long limitPriceKrw) {
-        var output = singleOutput(gateway.buyableAmount(input, token, symbol, limitPriceKrw));
+        var market = singleOutput(gateway.buyableAmount(input, token, symbol, null));
+        var amount = buyableCash(market);
+        long quantity = availableQuantity(market, "nrcvb_buy_qty");
+        KisReadRequest.LimitReference reference = null;
+        if (limitPriceKrw != null) {
+            var limit = singleOutput(gateway.buyableAmount(input, token, symbol, limitPriceKrw));
+            reference = new KisReadRequest.LimitReference(limitPriceKrw, buyableCash(limit),
+                    availableQuantity(limit, "nrcvb_buy_qty"));
+        }
+        return new BuyingPower(symbol, amount, quantity, reference);
+    }
+
+    private BigDecimal buyableCash(JsonNode output) {
         BigDecimal amount = decimal(output, "nrcvb_buy_amt");
         if (amount.signum() < 0) throw invalid();
-        return new BuyingPower(symbol, amount, availableQuantity(output, "nrcvb_buy_qty"));
+        return amount;
     }
 
     SellingPower sellableQuantity(String symbol) {
@@ -130,19 +144,17 @@ final class KisReadSession {
     Balance balance() {
         var cursors = new HashSet<Cursor>();
         var positions = new LinkedHashMap<String, Holding>();
-        BigDecimal deposit = null;
-        BigDecimal d2EstimatedDeposit = null;
-        Cursor cursor = new Cursor("", "");
-        for (int page = 0; page < 100; page++) {
-            Page result = gateway.balance(input, token, cursor.fk(), cursor.nk(), page > 0);
-            JsonNode body = result.body();
-            if (page == 0) {
-                var summary = body.path("output2");
-                if (!summary.isArray() || summary.size() != 1) throw invalid();
-                deposit = decimal(summary.path(0), "dnca_tot_amt");
-                d2EstimatedDeposit = decimal(summary.path(0), "prvs_rcdl_excc_amt");
-            }
-            var rows = body.path("output1");
+        Page result = gateway.balance(input, token, "", "", false);
+        var summary = result.body().path("output2");
+        if (!summary.isArray() || summary.size() != 1) throw invalid();
+        var first = summary.path(0);
+        var deposit = decimal(first, "dnca_tot_amt");
+        var d2EstimatedDeposit = decimal(first, "prvs_rcdl_excc_amt");
+        var totalAssets = decimal(first, "tot_evlu_amt");
+        var holdingsValue = decimal(first, "evlu_amt_smtl_amt");
+        var evaluationPnl = decimal(first, "evlu_pfls_smtl_amt");
+        for (int page = 1; ; page++) {
+            var rows = result.body().path("output1");
             if (!rows.isArray()) throw invalid();
             for (var row : rows) {
                 long quantity;
@@ -153,34 +165,57 @@ final class KisReadSession {
                 }
                 if (quantity <= 0) continue;
                 String symbol = required(row, "pdno");
+                var amount = decimal(row, "evlu_amt");
+                var weight = totalAssets.signum() <= 0 ? null
+                        : amount.movePointRight(2).divide(totalAssets, 2, RoundingMode.HALF_UP);
                 var holding = new Holding(symbol, required(row, "prdt_name"), quantity,
                         decimal(row, "pchs_avg_pric"), decimal(row, "prpr"), decimal(row, "fltt_rt"),
-                        decimal(row, "evlu_pfls_amt"), decimal(row, "evlu_pfls_rt"));
+                        decimal(row, "evlu_pfls_amt"), decimal(row, "evlu_pfls_rt"), amount, weight);
                 if (positions.putIfAbsent(symbol, holding) != null) throw invalid();
             }
-            switch (result.continuation()) {
-                case "", "D", "E" -> {
-                    return new Balance(Instant.now(), deposit, d2EstimatedDeposit, List.copyOf(positions.values()));
-                }
-                case "M", "F" -> {
-                    // 공백으로 채운 연속조회 키는 한투가 보낸 그대로 전달한다.
-                    var fk = body.path("ctx_area_fk100");
-                    var nk = body.path("ctx_area_nk100");
-                    if (!fk.isString() || !nk.isString() || nk.asString().isBlank()) throw invalid();
-                    cursor = new Cursor(fk.asString(), nk.asString());
-                    if (!cursors.add(cursor)) throw invalid();
-                }
-                default -> throw invalid();
+            var cursor = nextCursor(result, cursors);
+            if (cursor == null) {
+                return new Balance(Instant.now(), deposit, d2EstimatedDeposit, totalAssets, holdingsValue,
+                        evaluationPnl, List.copyOf(positions.values()));
             }
+            if (page == 100) throw invalid();
+            result = gateway.balance(input, token, cursor.fk(), cursor.nk(), true);
         }
-        throw invalid();
     }
 
-    private BigDecimal decimal(JsonNode row, String field) {
-        try {
-            return new BigDecimal(required(row, field));
-        } catch (NumberFormatException e) {
-            throw invalid();
+    private Cursor nextCursor(Page result, Set<Cursor> seen) {
+        return switch (result.continuation()) {
+            case "", "D", "E" -> null;
+            case "M", "F" -> {
+                // 한투의 공백 패딩까지 보존한다.
+                var fk = result.body().path("ctx_area_fk100");
+                var nk = result.body().path("ctx_area_nk100");
+                if (!fk.isString() || !nk.isString() || nk.asString().isBlank()) throw invalid();
+                var cursor = new Cursor(fk.asString(), nk.asString());
+                if (!seen.add(cursor)) throw invalid();
+                yield cursor;
+            }
+            default -> throw invalid();
+        };
+    }
+
+    KisOrderHistory dailyOrders(LocalDate date) {
+        var cursors = new HashSet<Cursor>();
+        var orders = new ArrayList<KisOrderHistory.Entry>();
+        var seen = new HashSet<String>();
+        Cursor cursor = new Cursor("", "");
+        for (int page = 0; page < 100; page++) {
+            var result = gateway.dailyOrders(input, token, date, cursor.fk(), cursor.nk(), page > 0);
+            var rows = result.body().path("output1");
+            if (!rows.isArray()) throw invalid();
+            for (var row : rows) {
+                var order = KisOrderHistory.parse(row, date);
+                if (!seen.add(order.orderNo())) throw invalid();
+                orders.add(order);
+            }
+            cursor = nextCursor(result, cursors);
+            if (cursor == null) return new KisOrderHistory(date, Instant.now(), List.copyOf(orders));
         }
+        throw invalid();
     }
 }

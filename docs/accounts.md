@@ -27,15 +27,17 @@ java scripts/SetupKisKeys.java
 
 현재 브랜치에는 구글 로그인 성공 후 세션을 만드는 흐름이 없다. `auth`에서 로그인 검증과 필수 동의 확인을 마친 뒤 세션 ID를 교체하고 서버가 만든 `AccountSession(userId, consented)`을 `AccountSession.ATTRIBUTE`에 저장해야 한다. 로그인 응답에서 `csrfToken()`을 전달하고, 로그아웃 시 세션을 무효화한다. 향후 공통 인증 필터와 통합할 때 이 검사를 한 곳으로 모은다.
 
-브라우저는 세션 쿠키를 전송하고 POST에는 `X-CSRF-TOKEN`도 보낸다. 사용자 ID는 요청에서 받지 않는다. 계좌 경로의 MVC 인터셉터에서 거부한 401·403은 [공통 오류](runtime.md) 본문이 있다. 계좌 응답은 `Cache-Control: no-store`를 사용한다.
+브라우저는 세션 쿠키를 전송한다. 계좌 경로에서 GET·HEAD·OPTIONS를 제외한 모든 메서드는 `X-CSRF-TOKEN`도 필요하다. 사용자 ID는 요청에서 받지 않는다. 계좌 경로의 MVC 인터셉터에서 거부한 401·403은 [공통 오류](runtime.md) 본문이 있다. 계좌 응답은 `Cache-Control: no-store`를 사용한다.
 
 ## API
 
 | 메서드·경로 | 성공 | 동작 |
 |---|---|---|
-| POST `/api/accounts` | 201 또는 200 | 토큰 발급과 전체 잔고 조회를 검증한다. 기존 계좌의 인증 정보는 덮어쓰지 않는다. |
+| POST `/api/accounts` | 201 또는 200 | 토큰과 전체 잔고 조회를 검증한다. 같은 계좌를 다시 연결하면 ID를 유지하고 인증 정보를 갱신한다. |
 | GET `/api/accounts` | 200 | 본인 활성 실전계좌 목록을 반환한다. 없으면 `{"data":[]}`이다. |
-| GET `/api/accounts/{accountId}/balance` | 200 | 본인 활성 실전계좌의 예수금, D+2 추정 예수금과 보유 종목을 함께 조회한다. |
+| GET `/api/accounts/{accountId}/balance` | 200 | 예수금, D+2 추정 예수금, 총자산과 종목별 평가금액·비중을 조회한다. |
+| GET `/api/accounts/{accountId}/orders/today` | 200 | 한국 시간으로 오늘의 국내주식 주문과 누적 체결 내역을 조회한다. |
+| GET `/api/accounts/{accountId}/order-capacity?symbol=005930` | 200 | 매수 가능 금액·수량과 매도 가능 수량을 조회한다. 추가 쿼리 `limitPriceKrw`는 선택이다. |
 
 가상 연결 요청과 성공 응답 예시다. 계좌번호와 상품코드는 문자열로 전달한다. HTS ID는 형식만 검사한다.
 
@@ -47,22 +49,58 @@ java scripts/SetupKisKeys.java
 {"data":{"accountId":42,"broker":"KIS","environment":"REAL","status":"CONNECTED"}}
 ```
 
-잔고 조회에서는 [한투 주식잔고조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_balance/inquire_balance.py)의 첫 페이지 요약에서 두 금액을 함께 읽는다. 추가 한투 요청이나 DB 저장은 없다. 공통 조회 `KisReadRequest.Balance`와 REST 응답은 같은 필드명을 사용한다.
+잔고 조회에서는 [한투 주식잔고조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_balance/inquire_balance.py)의 첫 페이지 요약에서 자산과 예수금을 함께 읽는다. 추가 한투 요청이나 DB 저장은 없다. 공통 조회 `KisReadRequest.Balance`와 REST 응답은 같은 필드명을 사용한다.
 
 | 응답 필드 | 계좌 화면 표시 | [한투 잔고 요약](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_balance/chk_inquire_balance.py) |
 |---|---|---|
 | `depositKrw` | 예수금 | `output2[0].dnca_tot_amt` |
 | `d2EstimatedDepositKrw` | D+2 추정 예수금 | `output2[0].prvs_rcdl_excc_amt` (가수도정산금액) |
+| `totalAssetsKrw` | 국내주식 계좌 총자산 | `output2[0].tot_evlu_amt` (총평가금액) |
+| `holdingsValueKrw` | 종목 평가금액 합계 | `output2[0].evlu_amt_smtl_amt` |
+| `evaluationPnlKrw` | 종목 평가손익 합계 | `output2[0].evlu_pfls_smtl_amt` |
+| `holdings[].evaluationAmountKrw` | 개별 종목 평가금액 | `output1[].evlu_amt` |
+| `holdings[].weightPct` | 총자산 대비 비중(%) | 종목 평가금액 × 100 ÷ 총평가금액 |
 
-두 값 모두 원 단위 숫자다. D+2는 국내주식 잔고 기준의 추정치로, 펀드 결제분과 융자금 자동상환분은 별도 반영하지 않는다. 0원과 음수도 그대로 표시한다. 두 값 모두 출금 한도나 매수 가능 금액으로 사용하지 않는다. 매수 가능 금액은 [별도 조회](#매수매도-가능량-조회)를 사용한다.
+총자산은 국내주식 잔고 응답의 총평가금액을 사용한다. 예수금을 다시 더하지 않는다. 비중은 소수점 셋째 자리에서 반올림하고 총평가금액이 0 이하면 `null`로 표시한다. 현금 비중 때문에 보유 종목의 비중 합계는 100%와 다를 수 있다.
+
+예수금과 D+2 추정 예수금은 원 단위 숫자다. D+2는 국내주식 잔고 기준의 추정치로, 펀드 결제분과 융자금 자동상환분은 별도 반영하지 않는다. 0원과 음수도 그대로 표시한다. 두 값 모두 출금 한도나 매수 가능 금액으로 사용하지 않는다. 매수 가능 금액은 [별도 조회](#매수매도-가능량-조회)를 사용한다.
 
 금액이 누락되거나 숫자로 해석되지 않으면 502 `BAD_GATEWAY`를 반환한다. 보유 종목은 각 페이지에서 수량이 양수인 종목만 합친다. 반복 커서·중복 종목·100페이지 초과·중간 실패 시 부분 응답을 버린다. `fetchedAt`은 조회 완료 시각이며 비율 5는 5%다.
 
 ```json
-{"data":{"accountId":42,"environment":"REAL","fetchedAt":"2026-12-25T06:30:00Z","depositKrw":1250000,"d2EstimatedDepositKrw":1200000,"holdings":[{"symbol":"005930","name":"삼성전자","quantity":10,"averagePriceKrw":70000,"currentPriceKrw":73500,"dayChangePct":-0.4,"evaluationPnlKrw":35000,"returnPct":5.0}]}}
+{"data":{"accountId":42,"environment":"REAL","fetchedAt":"2026-12-25T06:30:00Z","depositKrw":1250000,"d2EstimatedDepositKrw":1200000,"totalAssetsKrw":1935000,"holdingsValueKrw":735000,"evaluationPnlKrw":35000,"holdings":[{"symbol":"005930","name":"삼성전자","quantity":10,"averagePriceKrw":70000,"currentPriceKrw":73500,"dayChangePct":-0.4,"evaluationPnlKrw":35000,"returnPct":5.0,"evaluationAmountKrw":735000,"weightPct":37.98}]}}
 ```
 
+### 당일 주문 내역
+
+`GET /api/accounts/42/orders/today`는 `Asia/Seoul`의 달력 날짜를 조회 시작 시 한 번 확정한다. 국내 전체 시장에서 매수·매도와 체결·미체결을 모두 조회한다. 휴장일에도 전 거래일로 바꾸지 않는다. 주문이 없으면 `orders`는 빈 배열이다. 주문번호는 앞자리 0을 유지한다. 원주문번호가 없으면 `originalOrderNo`는 `null`이다.
+
+```json
+{"data":{"accountId":42,"environment":"REAL","history":{"date":"2026-12-24","fetchedAt":"2026-12-24T06:30:00Z","orders":[{"orderNo":"00007","originalOrderNo":null,"orderRole":"ORIGINAL","orderedAt":"2026-12-24T09:30:05+09:00","symbol":"005930","name":"삼성전자","side":"BUY","orderType":"지정가","status":"PARTIALLY_FILLED","orderPriceKrw":70000,"quantity":10,"filledQuantity":3,"remainingQuantity":7,"cancelledQuantity":0,"rejectedQuantity":0,"filledAmountKrw":210000,"unfilledAmountKrw":490000}]}}}
+```
+
+- `orderRole`은 주문 상태와 별개다. 원주문번호가 비었거나 0으로만 이루어지면 `ORIGINAL`, 값이 있으면 `AMEND_OR_CANCEL`이다. 예를 들어 주문 `00008`의 `originalOrderNo`가 `00007`이면 `00007`의 정정·취소 요청으로 표시한다. 두 행의 상태가 모두 취소여도 원주문 수는 한 건이다. 두 행은 모두 보존하며 번호만으로 정정과 취소를 세분하지 않는다.
+- 종목명 `name`과 주문구분명 `orderType`은 없거나 공백이면 `null`이다. 종목 코드, 주문번호, 날짜, 수량 등 필수 값은 계속 검증한다.
+- `unfilledAmountKrw`는 주문단가 × 미체결 잔량이다. 잔량이 없으면 0원, 잔량이 있지만 시장가 등으로 주문단가가 0원이면 `null`이다. 실제 예약 금액과 다를 수 있다. 한투에서 조회한 주문 가능 금액에서 다시 빼지 않는다.
+- `orderedAt`은 주문시각이고 체결 수량·금액은 주문별 누계다. 개별 체결시각이나 앱·예약·외부 주문 출처를 추측하지 않는다. 실전계좌 이력에 Mock Server의 체결 내역을 합산하지 않는다.
+- `side`는 `BUY` 또는 `SELL`이다. 상태는 미체결 `PENDING`, 부분체결 `PARTIALLY_FILLED`, 체결 `FILLED`, 취소 `CANCELLED`, 거부 `REJECTED`, 판별 불가 `UNKNOWN`이다. 부분체결 후 잔량을 취소하면 상태는 취소이고 누적 체결 수량은 유지된다.
+- 응답 날짜 불일치, 중복 주문번호, 반복 커서, 100페이지 초과나 중간 실패 시 부분 결과를 버린다. 토큰 만료 시 같은 날짜의 첫 페이지부터 한 번 재시도한다.
+
+### 실전계좌 주문 가능량
+
+`GET /api/accounts/42/order-capacity?symbol=005930&limitPriceKrw=70000`은 시장가 매수, 지정가 매수(단가 입력 시), 매도 가능량 순서로 조회한다. 기준 시점은 조금씩 다를 수 있다. 한 요청이라도 실패하면 부분 결과를 반환하지 않는다. `fetchedAt`은 모든 조회를 마친 시각이다.
+
+```json
+{"data":{"accountId":42,"environment":"REAL","fetchedAt":"2026-12-24T06:30:00Z","symbol":"005930","limitPriceKrw":70000,"buyableAmountKrw":80000,"buyableQuantity":1,"sellableQuantity":3,"limitReference":{"limitPriceKrw":70000,"buyableAmountKrw":140000,"buyableQuantity":2}}}
+```
+
+최상위 `buyableAmountKrw`와 `buyableQuantity`는 항상 시장가 기준이다. 이 예에서 전량 매수 가능 수량은 1주다. 지정가 기준 2주는 참고값으로만 표시한다. 지정가를 생략하면 `limitPriceKrw`와 `limitReference`는 모두 `null`이다.
+
+### 오류 응답
+
 타인·미존재·해제·기존 모의계좌는 같은 응답을 사용한다. 한투 원문은 반환하지 않는다.
+
+403이면 `code`에 따라 처리한다. `CONSENT_REQUIRED`는 필수 약관 동의, `CSRF_INVALID`는 세션과 CSRF 토큰 확인, `KIS_AUTH_FAILED`는 한투 인증 정보와 접근 권한 확인이 필요하다.
 
 ```json
 {"status":404,"code":"NOT_FOUND","message":"요청한 대상을 찾을 수 없습니다."}
@@ -74,7 +112,7 @@ java scripts/SetupKisKeys.java
 
 ## 공통 REST 인증 클라이언트
 
-서비스에서 [KisAuthenticatedClient](../src/main/java/com/stock/api/kis/KisAuthenticatedClient.java)를 생성자로 주입한다. 호출 측은 세션에서 확인한 회원 ID, 연결 목록의 내부 계좌 ID, [KisReadRequest](../src/main/java/com/stock/api/kis/KisReadRequest.java)만 넘긴다. 현재가와 매매 가능 금액·수량은 내부 Java 호출만 제공한다. 시세 화면에 노출할 REST API와 WebSocket 구독은 시세 담당이 구현한다.
+서비스에서 [KisAuthenticatedClient](../src/main/java/com/stock/api/kis/KisAuthenticatedClient.java)를 생성자로 주입한다. 호출 측은 세션에서 확인한 회원 ID, 연결 목록의 내부 계좌 ID, [KisReadRequest](../src/main/java/com/stock/api/kis/KisReadRequest.java)만 넘긴다. 현재가는 내부 Java 호출만 제공한다. 시세 화면에 노출할 REST API와 WebSocket 구독은 시세 담당이 구현한다.
 
 ```java
 import com.stock.api.kis.KisAuthenticatedClient;
@@ -105,12 +143,15 @@ class QuoteService {
 | 요청 | 반환 | 내부 한투 요청 |
 |---|---|---|
 | `new KisReadRequest.Balance()` | `KisBalanceClient.Balance` | [주식잔고조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_balance/inquire_balance.py) · `TTTC8434R` |
+| `new KisReadRequest.TodayOrders()` | `KisOrderHistory` | [주식일별주문체결조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_daily_ccld/inquire_daily_ccld.py) · `TTTC0081R` |
 | `new KisReadRequest.CurrentPrice(market, "005930")` | `KisReadRequest.Price(market, symbol, currentPriceKrw)` | [주식현재가](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_price/inquire_price.py) · `FHKST01010100` |
 | `new KisReadRequest.DetailedQuote(market, "005930")` | `KisReadRequest.Quote` | [주식현재가 상세 필드](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_price/chk_inquire_price.py) · `FHKST01010100` |
-| `new KisReadRequest.BuyableAmount("005930")` | `BuyingPower(symbol, buyableAmountKrw, buyableQuantity)` | [매수가능조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_psbl_order/inquire_psbl_order.py) · `TTTC8908R` |
+| `new KisReadRequest.BuyableAmount("005930")` | `BuyingPower(symbol, buyableAmountKrw, buyableQuantity, limitReference)` | [매수가능조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_psbl_order/inquire_psbl_order.py) · `TTTC8908R` |
 | `new KisReadRequest.SellableQuantity("005930")` | `SellingPower(symbol, sellableQuantity)` | [매도가능수량조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_psbl_sell/chk_inquire_psbl_sell.py) · `TTTC8408R` |
 
-현재가와 매매 가능량 조회는 국내주식 6자리 숫자 코드를 문자열로 받는다. `Market.KRX`, `Market.NXT`, `Market.INTEGRATED`는 각각 `J`, `NX`, `UN`으로 변환한다. 잘못된 시장이나 종목 코드는 요청 생성 시 `IllegalArgumentException`으로 거부하므로 시세 API에서는 외부 입력을 먼저 검증한다.
+현재가와 매매 가능량 조회는 영문 대문자와 숫자로 이루어진 6자리 문자열을 받는다. 앞자리 0을 보존한다(예시 `0001A0`). `Market.KRX`, `Market.NXT`, `Market.INTEGRATED`는 각각 `J`, `NX`, `UN`으로 변환한다. 잘못된 시장이나 종목 코드는 요청 생성 시 `IllegalArgumentException`으로 거부하므로 시세 API에서는 외부 입력을 먼저 검증한다.
+
+KRX·NXT·통합 현재가 모두 한투 응답의 `output.stck_shrn_iscd`가 요청한 `symbol`과 일치할 때만 `stck_prpr`를 반환한다. 응답 종목코드가 없거나 공백이거나 요청과 다르면 가격이 유효해도 `502 BAD_GATEWAY`로 처리한다. 이 경우 토큰을 다시 발급하거나 시세를 재조회하지 않는다.
 
 ### 상세 시세 조회
 
@@ -136,9 +177,26 @@ var sell = kis.executeRead(userId, accountId, new KisReadRequest.SellableQuantit
 ```
 
 - 매수는 국내 현금 기준이다. CMA 평가금액과 해외 재사용 금액을 제외한다. 미수 없는 매수 금액(`nrcvb_buy_amt`, 원 단위 `BigDecimal`)과 수량(`nrcvb_buy_qty`, 주 단위 `long`)을 함께 반환한다. 예수금으로 매수 가능 금액을 추정하지 않는다.
-- 단가를 생략하면 시장가 기준(`ORD_DVSN=01`, `ORD_UNPR=0`)이다. 양의 정수 단가를 주면 지정가 기준(`00`)으로 조회한다. 한투 가이드에 따르면 지정가 조회에는 종목 증거금률이 반영되지 않으므로 전량 매수 가능 수량은 시장가 기준을 사용한다.
+- [한투 공식 예제](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_psbl_order/inquire_psbl_order.py#L39-L45)에 따라 먼저 시장가(`ORD_DVSN=01`, `ORD_UNPR=0`)로 조회한다. 지정가(`00`)에는 종목 증거금률이 반영되지 않으므로 양의 정수 단가를 주면 한 번 더 조회해 `limitReference`에만 담는다.
+- 주문 쪽에서 실전 조회 결과를 연결할 때 `AccountReader.Capacity.buyingPower`와 `maxBuyQuantity`에는 각각 `BuyingPower.buyableAmountKrw()`와 `buyableQuantity()`를 사용한다. 지정가 참고값이 필요 없으면 단가를 생략해 한투 호출을 줄인다. 가상 주문은 Mock Server의 가상 잔고로만 검증한다.
 - 매도는 종목이 일치하는 응답의 `ord_psbl_qty`만 사용한다. 보유량과 달라질 수 있다. 가능 수량이 0이면 그대로 반환한다. 응답 누락, 종목 불일치, 음수·소수 수량, 불완전한 연속 조회는 502로 처리한다.
 - 두 요청은 인증된 GET 조회만 실행한다. 실전 조회 결과는 주문 Mock Server의 가상 한도나 잔고에 적용하지 않는다.
+
+### 주문 테스트용 가상 계좌
+
+주문 담당자는 `local,order-mock` 프로필에서 [MockOrderAccount](../src/main/java/com/stock/api/account/MockOrderAccount.java)를 주입해 가상 계좌를 초기화한다. `prod`에서는 사용할 수 없다. 이 서비스는 실제 계좌 ID, 계좌번호, 인증 정보와 한투 클라이언트에 접근하지 않는다. 실전 조회 API는 그대로 실전 전용이며 브라우저에서 테스트 대상을 고를 수 없다.
+
+```java
+var seed = mockOrderAccount.initialSnapshot("005930", 70000L);
+```
+
+```json
+{"environment":"MOCK","symbol":"005930","depositKrw":1000000,"heldQuantity":10,"buyableAmountKrw":800000,"buyableQuantity":11,"sellableQuantity":8}
+```
+
+가상 예수금 100만 원 중 20만 원은 미체결 주문에 묶여 있다. 매수 가능 수량은 80만 원을 가상 단가로 나눈 정수 몫이다. 보유 종목은 `005930` 10주이고 2주가 매도 대기 중이다. 나머지 종목은 0주다. 초기값은 계좌당 한 번 적용하며 주문 이후의 변동은 팀 Mock Server가 별도 관리한다. 실전 조회 실패를 이 가상 응답으로 대체하지 않는다.
+
+이 예시는 미체결 주문이 이미 있는 상태다. 예약 금액·수량이 0이어야 하는 Mock 서버에서는 총액과 보유 수량으로 초기화한 뒤 주문을 접수해 예약을 만든다. 예시의 예약분을 초기 잔고에 직접 넣거나 이중으로 차감하지 않는다.
 
 ### 인증 흐름
 
@@ -163,15 +221,19 @@ sequenceDiagram
     A-->>C: 변환된 조회 결과
 ```
 
-- 연결 전에는 조회할 계좌 ID가 없으므로 `KisBalanceClient.verifyAndConnect`가 제출한 키와 계좌로 전체 잔고 조회를 먼저 검증한다. 성공 후 저장하고 신규 연결의 DB 커밋 이후에만 토큰을 캐시에 등록한다.
+- 연결 시 `KisBalanceClient.verifyAndConnect`는 제출한 키와 계좌로 전체 잔고 조회를 검증한다. 계좌번호를 고쳐 재시도하면 같은 회원·환경·앱키·시크릿의 HMAC으로 찾은 연결용 토큰을 발급 후 최대 60초까지 재사용한다. 매번 잔고 검증을 다시 하며 재시도로 기한이 연장되지 않는다. 토큰이 먼저 만료되면 재사용하지 않는다.
+- 연결용 토큰은 일반 계좌 조회와 예약 갱신에서 사용하지 않는다. 신규 연결과 재연결 모두 DB 커밋 후 계좌별 캐시에 등록하고 연결용 캐시에서 제거한다.
 - 연결 후에는 [KisAccountResolver](../src/main/java/com/stock/api/auth/KisAccountResolver.java)가 매 요청마다 회원과 계좌를 함께 확인한다. 캐시 적중 시에도 소유권과 암호문을 검증한다. `users.kis_connected_at`으로 권한을 판단하지 않는다.
 - [KisGateway](../src/main/java/com/stock/api/kis/KisGateway.java)가 [실전 호스트](https://github.com/koreainvestment/open-trading-api/blob/main/kis_devlp.yaml) `https://openapi.koreainvestment.com:9443`와 인증 헤더를 관리한다. 호출자가 URL, 헤더, 거래 ID를 지정할 수 없다. REST 접근 토큰과 WebSocket 접속키는 별개다. 실시간 접속키와 호출량 제어는 민희 담당이다.
 - 조회를 추가할 때는 `KisReadRequest` 안에 결과 타입과 요청 레코드를 선언한다. `KisGateway`에 고정된 GET 경로·거래 ID를 추가하고 `KisReadSession`에서 도메인 값으로 변환한다. HTTP 대역으로 경로, 토큰 재사용, 권한 거부와 오류 처리를 확인한다. 주문 요청을 이 목록에 추가하지 않는다.
 
 ## 저장과 갱신
 
+- 재연결하면 같은 회원·계좌번호·상품코드의 기존 `account_ref`로 새 인증 정보를 암호화한다. DB 커밋 후 이전 토큰을 캐시에서 지우고 검증에 쓴 토큰을 등록한다. 새 키 검증이나 저장이 실패하면 기존 인증 정보를 유지한다.
+
 - AES-256-GCM으로 앱키·시크릿·계좌번호·상품코드·HTS ID를 함께 암호화한다. 매번 12바이트 nonce를 생성하고 128비트 인증 태그를 암호문과 함께 저장한다. 회원 ID, 증권사, 환경, 계좌 UUID, 키 버전을 추가 인증 데이터로 사용한다. [Java Cipher 규격](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/javax/crypto/Cipher.html)과 [OWASP 키 관리 지침](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html)을 참고한다.
 - 중복 확인은 별도 키로 회원·증권사·환경·계좌번호·상품코드의 HMAC-SHA-256을 계산한다. 외부 검증 후 회원 행을 잠가 동시 등록을 직렬화한다. 연결 해제는 내부 서비스에서 인증 정보 삭제와 캐시 무효화까지 처리한다. 공개 해제 API와 예약·감시 중단은 후속 연동 대상이다.
 - 접근 토큰은 단일 서버 메모리에만 둔다. 회원·환경·계좌번호·상품코드·앱키·시크릿으로 만든 HMAC 참조를 캐시 키로 사용한다. 같은 계좌의 잔고·시세·매매 가능량 조회는 토큰과 갱신 잠금을 공유한다. [한투 인증 응답](https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/kis_auth.py)의 만료 시각을 한국 시간으로 읽는다. 재시작 후 첫 조회에서 다시 발급한다. 30초 간격으로 캐시를 검사해 만료 5분 전부터 갱신한다. 갱신 중 일시 장애가 발생하면 아직 유효한 토큰만 재사용한다.
-- 한투가 토큰 만료(`EGW00123`)를 명시하면 사용한 토큰만 무효화한다. 공통 조회는 소유권 확인부터 한 번만 재시도하고 잔고는 첫 페이지부터 다시 읽는다. 시간 초과나 일반 인증 실패는 자동 재시도하지 않는다. 호출 제한은 503으로 전달한다. 공통 호출량 제어와 주문 우선 처리는 별도 작업이다. HTTP 헤더·본문·URL, JDBC 바인딩 값에 대한 추적 로그는 사용하지 않는다.
+- 한투 조회가 무효 토큰(`EGW00121`) 또는 만료 토큰(`EGW00123`)을 반환하면 해당 토큰을 제거하고 한 번만 재시도한다. 공통 조회는 소유권 확인부터, 연속 조회는 첫 페이지부터 다시 시작한다. 두 코드가 번갈아 와도 총 재시도 횟수는 한 번이며 두 번째 거부는 502다. 발급 요청 자체의 거부, 시간 초과, 일반 인증 실패는 자동 재시도하지 않는다. 호출 제한은 503으로 전달한다.
+- 한투 오류 응답은 거래 식별자 `tr_id`와 형식을 확인한 `msg_cd`만 기록한다. 토큰 발급은 `tr_id=TOKEN`이며 발급 오류의 `error_code`도 같은 방식으로 처리한다. 오류 코드를 확인할 수 없으면 `UNKNOWN`으로 남긴다. `msg1`, 헤더, 요청 URL, 본문, JDBC 바인딩 값은 기록하지 않는다.
 - 전체 검증은 분리된 PostgreSQL을 지정하고 `./gradlew build`로 실행한다. `BrokerAccountTests`는 테스트 전용 세션과 루프백 HTTP 서버를 사용한다. 실제 한투 키와 구글 계정은 필요 없다.

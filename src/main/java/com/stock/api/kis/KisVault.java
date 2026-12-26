@@ -74,7 +74,7 @@ public class KisVault {
         byte[] plaintext = json.writeValueAsBytes(input);
         try {
             byte[] ciphertext = cipher(Cipher.ENCRYPT_MODE, owner, active, nonce).doFinal(plaintext);
-            return new Sealed(active, nonce, ciphertext, fingerprint(owner, input));
+            return new Sealed(active, nonce, ciphertext, fingerprint(owner.userId(), input));
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("한투 인증 정보 저장 실패");
         } finally {
@@ -89,7 +89,7 @@ public class KisVault {
                     .doFinal(sealed.ciphertext());
             var input = json.readValue(plaintext, KisCredentials.class);
             if (!KisCredentials.REAL.equals(input.environment()) || !java.security.MessageDigest.isEqual(
-                    sealed.fingerprint(), fingerprint(owner, input))) throw new IllegalStateException();
+                    sealed.fingerprint(), fingerprint(owner.userId(), input))) throw new IllegalStateException();
             return input;
         } catch (GeneralSecurityException | RuntimeException e) {
             throw new IllegalStateException("한투 인증 정보 복원 실패");
@@ -106,8 +106,8 @@ public class KisVault {
         return cipher;
     }
 
-    private byte[] fingerprint(Owner owner, KisCredentials input) {
-        return mac(List.of("account", owner.userId(), "KIS", input.environment(),
+    public byte[] fingerprint(long userId, KisCredentials input) {
+        return mac(List.of("account", userId, "KIS", input.environment(),
                 input.accountNumber(), input.productCode()));
     }
 
@@ -115,6 +115,12 @@ public class KisVault {
         // 잘못 입력한 시크릿으로 기존 토큰을 재사용하지 않는다.
         return Base64.getEncoder().encodeToString(mac(List.of("token", userId, input.environment(),
                 input.accountNumber(), input.productCode(), input.appKey(), input.appSecret())));
+    }
+
+    // 계좌번호를 수정해도 같은 회원이 같은 앱 인증 정보로 연결을 다시 검증할 수 있다.
+    String connectionRef(long userId, KisCredentials input) {
+        return Base64.getEncoder().encodeToString(mac(List.of("connect", userId, input.environment(),
+                input.appKey(), input.appSecret())));
     }
 
     private byte[] mac(List<?> parts) {

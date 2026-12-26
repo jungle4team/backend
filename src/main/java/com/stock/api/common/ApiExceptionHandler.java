@@ -34,6 +34,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         if (status.is5xxServerError()) {
             log.error("HTTP {} ({})", status.value(), ex.getClass().getName());
         }
+        if (ex instanceof AccessDenied denied) return denied.error();
         if (ex instanceof MethodArgumentNotValidException) {
             return new ApiError(status.value(), "VALIDATION_FAILED", "입력값을 확인해 주세요.");
         }

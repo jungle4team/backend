@@ -17,6 +17,12 @@ class OpenApiTests {
     @Test
     void accountDocumentation(@Autowired MockMvc mvc) throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.components.schemas.Entry.properties.unfilledAmountKrw.type").value("number"))
+                .andExpect(jsonPath("$.components.schemas.Entry.properties.orderRole.enum[1]").value("AMEND_OR_CANCEL"))
+                .andExpect(jsonPath("$.components.schemas.OrderCapacityResponse.properties.limitReference").exists())
+                .andExpect(jsonPath("$.components.schemas.LimitReference.properties.buyableQuantity.type").value("integer"))
+                .andExpect(jsonPath("$.paths['/api/accounts'].post.responses['403'].description")
+                        .value(org.hamcrest.Matchers.containsString("KIS_AUTH_FAILED")))
                 .andExpect(jsonPath("$.components.schemas.KisCredentials.properties.environment.enum[0]").value("REAL"))
                 .andExpect(jsonPath("$.paths['/api/accounts'].post.summary").value("한투 실전계좌 연결"))
                 .andExpect(jsonPath("$.paths['/api/accounts'].post.responses['201'].content").exists())
@@ -24,6 +30,8 @@ class OpenApiTests {
                 .andExpect(jsonPath("$.paths['/api/accounts'].post.responses['403'].content['application/json'].schema['$ref']")
                         .value("#/components/schemas/ApiError"))
                 .andExpect(jsonPath("$.paths['/api/accounts'].get.responses['401']").exists())
+                .andExpect(jsonPath("$.components.schemas.BalanceResponse.properties.totalAssetsKrw.type").value("number"))
+                .andExpect(jsonPath("$.components.schemas.Holding.properties.weightPct.type").value("number"))
                 .andExpect(jsonPath("$.components.schemas.BalanceResponse.properties.d2EstimatedDepositKrw.type")
                         .value("number"))
                 .andExpect(jsonPath("$.components.schemas.BalanceResponse.properties.d2EstimatedDepositKrw.description")
@@ -32,6 +40,18 @@ class OpenApiTests {
                 .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['502']").exists())
                 .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['503']").exists())
                 .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['504']").exists());
+    }
+
+    @Test
+    void readOnlyAccountPaths(@Autowired MockMvc mvc) throws Exception {
+        for (String suffix : new String[]{"orders/today", "order-capacity"}) {
+            String path = "$.paths['/api/accounts/{accountId}/" + suffix + "']";
+            var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                    .andExpect(jsonPath(path + ".post").doesNotExist());
+            for (int code : new int[]{200, 400, 401, 403, 404, 500, 502, 503, 504}) {
+                result.andExpect(jsonPath(path + ".get.responses['" + code + "']").exists());
+            }
+        }
     }
 
     @Test
