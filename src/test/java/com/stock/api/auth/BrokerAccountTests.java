@@ -8,9 +8,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.stock.api.kis.*;
 import com.stock.api.kis.KisReadRequest.CurrentPrice;
+import com.stock.api.kis.KisReadRequest.DetailedQuote;
 import com.stock.api.kis.KisReadRequest.Market;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.*;
@@ -189,6 +191,98 @@ class BrokerAccountTests {
         assertEquals(3, kis.requests.size());
         assertThrows(IllegalArgumentException.class, () -> new CurrentPrice(Market.KRX, "005930&x=y"));
         assertThrows(IllegalArgumentException.class, () -> new CurrentPrice(null, "005930"));
+    }
+
+    private static final String QUOTE = """
+            {"rt_cd":"0","output":{"stck_shrn_iscd":"005930","stck_bsop_date":"20261224",
+             "stck_prpr":"183300","stck_oprc":"182000","stck_hgpr":"184400","stck_lwpr":"181600",
+             "acml_vol":"3000000000","w52_hgpr":"374500","w52_hgpr_date":"20260619",
+             "w52_hgpr_vrss_prpr_ctrt":"-51.05","w52_lwpr":"110900","w52_lwpr_date":"20251224",
+             "w52_lwpr_vrss_prpr_ctrt":"65.28","unrelated":"private-details"}}
+            """;
+
+    @Test void detailedQuoteUsesOneAuthenticatedPriceRequestPerMarket() throws Exception {
+        long id = link();
+        kis.reset();
+        var codes = Map.of(Market.KRX, "J", Market.NXT, "NX", Market.INTEGRATED, "UN");
+        for (var market : Market.values()) {
+            kis.reply(QUOTE);
+            var quote = client.executeRead(member.userId(), id, new DetailedQuote(market, "005930"));
+            assertEquals(new KisReadRequest.Quote(market, "005930", LocalDate.of(2026, 12, 24),
+                    183300, 182000, 184400, 181600, 3000000000L,
+                    374500L, LocalDate.of(2026, 6, 19), new BigDecimal("-51.05"),
+                    110900L, LocalDate.of(2025, 12, 24), new BigDecimal("65.28")), quote);
+            String request = kis.requests.getLast();
+            assertTrue(request.startsWith("GET /uapi/domestic-stock/v1/quotations/inquire-price?"
+                    + "FID_COND_MRKT_DIV_CODE=" + codes.get(market) + "&FID_INPUT_ISCD=005930 "));
+            assertTrue(request.contains("FHKST01010100"));
+            assertTrue(request.contains("Bearer sample-token"));
+            assertFalse(json.writeValueAsString(quote).contains("private-details"));
+        }
+        assertEquals(3, kis.requests.size());
+    }
+
+    @Test void optionalQuoteFieldsPreserveZeroPercentAndReuseRefreshedToken() throws Exception {
+        long id = link();
+        kis.reset();
+        kis.reply(403, "{\"msg_cd\":\"EGW00123\"}", "");
+        kis.reply(TOKEN.replace("sample-token", "renewed"));
+        kis.reply("""
+                {"rt_cd":"0","output":{"stck_shrn_iscd":"005930","stck_prpr":"123",
+                 "stck_oprc":"120","stck_hgpr":"123","stck_lwpr":"118","acml_vol":"0",
+                 "w52_hgpr":"123","w52_hgpr_date":" ","w52_hgpr_vrss_prpr_ctrt":"0.00",
+                 "w52_lwpr":"0","w52_lwpr_date":"00000000","w52_lwpr_vrss_prpr_ctrt":null}}
+                """);
+        var quote = client.executeRead(member.userId(), id, new DetailedQuote(Market.KRX, "005930"));
+        assertNull(quote.tradingDay());
+        assertNull(quote.week52HighDate());
+        assertEquals(new BigDecimal("0.00"), quote.changeFrom52WeekHighPct());
+        assertNull(quote.week52Low());
+        assertNull(quote.week52LowDate());
+        assertNull(quote.changeFrom52WeekLowPct());
+        kis.reply("{\"rt_cd\":\"0\",\"output\":{\"stck_prpr\":\"123\"}}");
+        var price = client.executeRead(member.userId(), id, new CurrentPrice(Market.KRX, "005930"));
+        assertEquals(new BigDecimal("123"), price.currentPriceKrw());
+        assertEquals(4, kis.requests.size());
+        assertTrue(kis.requests.get(1).startsWith("POST /oauth2/tokenP "));
+        assertTrue(kis.requests.get(2).contains("Bearer renewed"));
+        assertTrue(kis.requests.get(3).contains("Bearer renewed"));
+    }
+
+    @Test void detailedQuoteChecksInputAndOwnershipBeforeCallingKis() throws Exception {
+        long id = link();
+        kis.reset();
+        assertThrows(IllegalArgumentException.class, () -> new DetailedQuote(null, "005930"));
+        assertThrows(IllegalArgumentException.class, () -> new DetailedQuote(Market.KRX, "005930&x=y"));
+        var request = new DetailedQuote(Market.KRX, "005930");
+        var other = member(true);
+        var denied = assertThrows(ResponseStatusException.class,
+                () -> client.executeRead(other.userId(), id, request));
+        assertEquals(HttpStatus.NOT_FOUND, denied.getStatusCode());
+        accounts.disconnect(member.userId(), id);
+        assertThrows(ResponseStatusException.class, () -> client.executeRead(member.userId(), id, request));
+        assertTrue(kis.requests.isEmpty());
+    }
+
+    @Test void detailedQuoteDistinguishesMissingPricesFromBrokenOrPartialResponses() throws Exception {
+        long id = link();
+        kis.reset();
+        var request = new DetailedQuote(Market.KRX, "005930");
+        for (var body : List.of("{\"rt_cd\":\"0\",\"output\":{}}", QUOTE.replace("183300", "0"))) {
+            kis.reply(body);
+            var error = assertThrows(ResponseStatusException.class,
+                    () -> client.executeRead(member.userId(), id, request));
+            assertEquals(HttpStatus.NOT_FOUND, error.getStatusCode());
+        }
+        for (var body : List.of(QUOTE.replace("005930", "000660"), QUOTE.replace("183300", "-1"),
+                QUOTE.replace("3000000000", "9223372036854775808"), QUOTE.replace("20260619", "20260230"),
+                QUOTE.replace("65.28", "NaN"), QUOTE.replace("374500", "1.5"), QUOTE)) {
+            kis.reply(200, body, body.equals(QUOTE) ? "M" : "");
+            var error = assertThrows(ResponseStatusException.class,
+                    () -> client.executeRead(member.userId(), id, request));
+            assertEquals(HttpStatus.BAD_GATEWAY, error.getStatusCode());
+            assertFalse(error.getMessage().contains("private-details"));
+        }
     }
 
     @Test void domesticCashBuyingPowerAndSellableSharesUseDedicatedReads() throws Exception {
