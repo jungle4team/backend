@@ -1,0 +1,10 @@
+runs/
+__pycache__/
+.env
+.env.*
+*.plist
+*.log
+*.jsonl
+*.csv
+.java-a/
+.direct/

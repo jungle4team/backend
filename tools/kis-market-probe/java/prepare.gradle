@@ -1,0 +1,25 @@
+// Stage a standalone probe from the A worktree without starting a Spring context.
+allprojects {
+    afterEvaluate {
+        if (!plugins.hasPlugin('java')) return
+        def root = new File(project.property('probeDir'))
+        def compileHarness = tasks.register('compileMarketTrial', JavaCompile) {
+            dependsOn tasks.named('classes')
+            classpath = sourceSets.test.runtimeClasspath
+            source = fileTree(new File(root,'java')) { include '*.java' }
+            destinationDirectory = layout.buildDirectory.dir('marketTrial')
+            options.release = 21
+        }
+        tasks.register('stageMarketTrial', Sync) {
+            dependsOn compileHarness
+            into new File(root,'.java-a')
+            from(compileHarness)
+            from(sourceSets.main.output.classesDirs) { include 'com/stock/api/kis/**', 'com/stock/api/market/**' }
+            from(configurations.testRuntimeClasspath) {
+                include 'mockito-core-*.jar', 'byte-buddy-*.jar', 'objenesis-*.jar', 'jackson-*.jar',
+                        'spring-context-*.jar', 'spring-core-*.jar', 'spring-beans-*.jar', 'commons-logging-*.jar'
+                into 'lib'
+            }
+        }
+    }
+}
