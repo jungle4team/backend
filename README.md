@@ -39,10 +39,30 @@ PostgreSQL을 켜고 backend 폴더에서 `./gradlew bootRun --args='--spring.pr
 Java 21, Spring Boot 4.2, PostgreSQL
 
 ```bash
-# infra 레포에서 docker compose up -d 를 먼저 한다
+# backend와 infra를 같은 상위 폴더에 클론한 뒤 backend에서 실행
+docker compose -f ../infra/compose.yml up -d --wait
 ./gradlew bootRun     # http://localhost:8080
 ./gradlew build       # 테스트까지. PostgreSQL이 켜져 있어야 한다
 ```
+
+JDK 21이 없으면 DB를 띄운 후 backend 폴더에서 아래 명령으로 실행한다.
+테스트할 때는 마지막 `bootRun`을 `build`로 바꾼다.
+
+```bash
+docker run --rm --network infra_default -p 127.0.0.1:8080:8080 \
+  -e DB_URL=jdbc:postgresql://postgres:5432/stock \
+  -v "$PWD:/app" -v stock-gradle:/root/.gradle -w /app \
+  eclipse-temurin:21-jdk ./gradlew --no-daemon bootRun
+```
+
+## 구글 로그인과 회원 등록
+
+- `GET /api/health`로 기동을 확인한다. 프론트에서는 Vite 프록시를 통해 상대 경로 `/api/...`를 호출한다.
+- `auth`에서 요청 DTO에 Jakarta Validation 제약을 지정하고 컨트롤러에 `@Valid @RequestBody`를 사용한다.
+- `auth`의 `SocialUserService.findOrCreateGoogleUserId`는 검증된 구글 ID 토큰의 `sub`로 회원을 찾는다. 처음이면 회원을 등록하고 이후에는 같은 내부 회원 ID를 반환한다. 클라이언트가 보낸 식별자를 직접 전달하지 않는다.
+- 현재는 회원 저장까지 구현했다. 구글 인증과 세션 연결은 아직 지원하지 않는다.
+
+## 담당 범위
 
 | 패키지 | 담당 | 내용 |
 | --- | --- | --- |
@@ -85,7 +105,7 @@ Java 21, Spring Boot 4.2, PostgreSQL
 
 | 버전 | 담당 | 용도 |
 | --- | --- | --- |
-| `V1` | 동연 · `auth` | `V1__create_users.sql` 예약. 로그인 PR에서 회원 테이블 생성 |
+| `V1` | 동연 · `auth` | `V1__create_users.sql` 회원 테이블 생성 |
 | `V2`부터 | 각 기능 담당자 | 병합 순서에 맞춰 다음 번호 사용 |
 
 1. **작업 시작** — 최신 `develop`과 열린 PR에서 사용 중인 번호를 확인한다. PR 설명에 버전, 파일명, 선행 PR을 적는다. 예를 들어 `V2__create_orders.sql`은 파일명 예시이며 주문 기능에 예약된 번호는 아니다.
