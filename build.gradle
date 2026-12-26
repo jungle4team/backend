@@ -25,4 +25,18 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
-tasks.named('test') { useJUnitPlatform() }
+tasks.named('test') {
+    useJUnitPlatform()
+
+    // 녹화 파일은 로컬에서만 읽고 빌드 캐시에 포함하지 않는다.
+    def replay = providers.environmentVariable('KIS_TICKS').isPresent()
+    inputs.property('replayEnabled', replay)
+    def live = providers.environmentVariable("KIS_LIVE_QUOTE_FILE").isPresent()
+    inputs.property("liveQuoteEnabled", live)
+    def demo = providers.environmentVariable('KIS_DEMO_TAPE').isPresent()
+    inputs.property('demoEnabled', demo)
+    if (replay || live || demo) {
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf('Local KIS tests') { true }
+    }
+}
