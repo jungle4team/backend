@@ -111,10 +111,9 @@ public final class InMemoryMockOrders implements OrderGateway, VirtualBalanceRea
         if (previous != null && (quotedAt.isBefore(previous.quotedAt())
                 || event.receivedAt().isBefore(previous.receivedAt()))) return List.of();
         latest.put(stream, new BookTime(quotedAt, event.receivedAt()));
+        if (!book.hasExecutableTop()) return List.of();
         var ask = book.asks().getFirst();
         var bid = book.bids().getFirst();
-        if (!book.hasBothSides() || bid.price() >= ask.price()
-                || ask.quantity() <= 0 || bid.quantity() <= 0) return List.of();
 
         var fills = new ArrayList<Receipt>();
         for (var entry : orders.entrySet()) {

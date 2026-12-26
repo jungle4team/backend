@@ -8,7 +8,6 @@ import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
-import java.time.LocalDate;
 import com.stock.api.market.model.TradeTick;
 import com.stock.api.market.stream.MarketEvent;
 import java.util.ArrayList;
@@ -29,6 +28,7 @@ class KisMarketSessionTest {
     private static final String SYMBOL = "005930";
     private static final URI SERVER = URI.create("ws://localhost");
     private final AtomicLong now = new AtomicLong();
+    private final ReplayClock receiptClock = new ReplayClock(DAY.atTime(10, 15, 30).atZone(KST).toInstant());
     private final LinkedBlockingQueue<Peer> peers = new LinkedBlockingQueue<>();
     private final LinkedBlockingQueue<String> requests = new LinkedBlockingQueue<>();
     private final LinkedBlockingQueue<CompletableFuture<Long>> snapshots = new LinkedBlockingQueue<>();
@@ -56,6 +56,10 @@ class KisMarketSessionTest {
     }
 
     private KisMarketSession open(Function<MarketRecovery, KisMarketSession.Events> events) {
+        return open(SYMBOL, events);
+    }
+
+    private KisMarketSession open(String symbol, Function<MarketRecovery, KisMarketSession.Events> events) {
         HttpClient http = mock(HttpClient.class);
         WebSocket.Builder builder = mock(WebSocket.Builder.class);
         when(http.newWebSocketBuilder()).thenReturn(builder);
@@ -73,8 +77,8 @@ class KisMarketSessionTest {
             return CompletableFuture.completedFuture(socket);
         });
         var recovery = new MarketRecovery(new MarketRecovery.Policy(5000, 10000, 90000, 12000),
-                now::get, LocalDate.of(2026, 12, 24));
-        return new KisMarketSession(http, SERVER, SYMBOL,
+                now::get, DAY, receiptClock);
+        return new KisMarketSession(http, SERVER, symbol,
                 () -> CompletableFuture.completedFuture("test"),
                 recovery,
                 () -> {
@@ -82,6 +86,18 @@ class KisMarketSessionTest {
                     snapshots.add(response);
                     return response;
                 }, events.apply(recovery), ignored -> {});
+    }
+
+    @Test void alphanumericShortCodeIsSentUnchangedToBothChannels() throws Exception {
+        try (var feed = open("0001A0", r -> new KisMarketSession.Events() {})) {
+            for (int i = 0; i < 2; i++) {
+                var request = requests.poll(4, TimeUnit.SECONDS);
+                assertNotNull(request);
+                assertEquals("0001A0", new ObjectMapper().readTree(request).at("/body/input/tr_key").asString());
+            }
+        }
+        for (var invalid : new String[]{"0001A", "0001AA0", "0001a0", "0001#0"})
+            assertThrows(IllegalArgumentException.class, () -> open(invalid, r -> new KisMarketSession.Events() {}));
     }
 
     private Peer subscribe() throws Exception {
@@ -114,6 +130,8 @@ class KisMarketSessionTest {
             fields[33] = "20261224";
             fields[34] = "20";
             fields[35] = "N";
+        } else {
+            fields[23] = fields[33] = "1";
         }
         fields[width - 1] = "2";
         return String.join("^", fields);
@@ -144,6 +162,31 @@ class KisMarketSessionTest {
             peer.send("0|H0STCNT0|001|" + row(47, "101", "105"));
             assertEquals(3, received.size());
             assertEquals(State.RECOVERING, session.state());
+        }
+    }
+
+    @Test void backloggedFramesDoNotKeepEvaluationOpenOrDisconnectTheSocket() throws Exception {
+        try (var session = open()) {
+            var peer = subscribe();
+            var snapshot = snapshots.poll(2, TimeUnit.SECONDS);
+            assertNotNull(snapshot);
+            snapshot.complete(100L);
+            String book = "0|H0STASP0|001|" + row(63, "0", "99");
+            for (int second = 0; second <= 12; second++) {
+                now.set(second * 1000L);
+                receiptClock.advanceTo(DAY.atTime(10, 15, 30 + second).atZone(KST).toInstant());
+                peer.send(book);
+                peer.send("0|H0STCNT0|001|" + row(47, "100", Integer.toString(101 + second)));
+                assertEquals(second < 5, session.canEvaluate(1));
+            }
+            assertEquals(MarketRecovery.Connection.CONNECTED, session.status().connection());
+            var refresh = snapshots.poll(2, TimeUnit.SECONDS);
+            assertNotNull(refresh);
+            refresh.complete(113L);
+            peer.send(book.replace("101530", "101542"));
+            assertFalse(session.canEvaluate(1));
+            peer.send("0|H0STCNT0|001|" + row(47, "100", "114").replace("101530", "101542"));
+            assertTrue(session.canEvaluate(1));
         }
     }
 

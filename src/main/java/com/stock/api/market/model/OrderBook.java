@@ -17,4 +17,12 @@ public record OrderBook(String symbol, LocalTime time, List<Level> asks, List<Le
     public boolean hasBothSides() {
         return asks.getFirst().price() > 0 && bids.getFirst().price() > 0;
     }
+
+    /** Quoted prices alone cannot authorize evaluation without resting size and a positive spread. */
+    public boolean hasExecutableTop() {
+        Level ask = asks.getFirst();
+        Level bid = bids.getFirst();
+        return hasBothSides() && ask.price() > bid.price()
+                && ask.quantity() > 0 && bid.quantity() > 0;
+    }
 }
