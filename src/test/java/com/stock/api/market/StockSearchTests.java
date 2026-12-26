@@ -1,0 +1,130 @@
+package com.stock.api.market;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static com.stock.api.market.KisStockMaster.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+import java.time.LocalDate;
+import java.util.List;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@Transactional
+class StockSearchTests {
+    @Autowired MockMvc mvc;
+    @Autowired JdbcTemplate db;
+    @Autowired StockMasterStore store;
+    private static final LocalDate DATE = LocalDate.of(2026, 12, 26);
+    private static final Listing SAMSUNG = new Listing("005930", "KR7005930003", "삼성전자", StockType.COMMON);
+    private static final Snapshot KOSPI = new Snapshot(Market.KOSPI, DATE, List.of(SAMSUNG,
+            new Listing("005935", "KR7005931001", "삼성전자우", StockType.PREFERRED),
+            new Listing("069500", "KR7069500007", "KODEX 200", StockType.ETF)));
+    private static final Snapshot KOSDAQ = new Snapshot(Market.KOSDAQ, DATE, List.of(
+            new Listing("0001A0", "KR70001A0001", "덕양에너젠", StockType.COMMON)));
+
+    @BeforeEach void useIsolatedTables() {
+        // 같은 PostgreSQL 연결의 임시 테이블만 사용한다. 기존 개발용 종목은 수정하지 않는다.
+        for (String name : List.of("sectors", "stocks", "stock_master_syncs")) {
+            db.execute("CREATE TEMP TABLE " + name + " (LIKE public." + name + " INCLUDING ALL) ON COMMIT DROP");
+        }
+    }
+
+    @Test void emptyCatalogDistinguishesNotReadyFromNoMatch() throws Exception {
+        mvc.perform(get("/api/stocks").param("query", "삼성")).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"));
+    }
+
+    @Test void matchesNamesAndCodesWithoutAnAccount() throws Exception {
+        store.replace(KOSPI, KOSDAQ);
+        mvc.perform(get("/api/stocks").param("query", "0001a0")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].symbol").value("0001A0"))
+                .andExpect(jsonPath("$.data[0].name").value("덕양에너젠"))
+                .andExpect(jsonPath("$.data[0].sector.basis").value("추정"))
+                .andExpect(jsonPath("$.data[0].market").value("KOSDAQ"));
+        mvc.perform(get("/api/stocks").param("query", " 삼성 전자 ").param("limit", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].symbol").value("005930"));
+        mvc.perform(get("/api/stocks").param("query", "00593").param("limit", "2"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[1].symbol").value("005935"));
+        mvc.perform(get("/api/stocks").param("query", "00593").param("limit", "1").param("offset", "1"))
+                .andExpect(jsonPath("$.data[0].symbol").value("005935"));
+        mvc.perform(get("/api/stocks").param("query", "없는종목테스트")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(get("/api/stocks").param("query", "%")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    @Test void filtersTypesAndUsesOnlySameIssuerSector() throws Exception {
+        store.replace(KOSPI, KOSDAQ);
+        mvc.perform(get("/api/stocks").param("stockType", "PREFERRED").param("sectorCode", "SEMICONDUCTOR"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].symbol").value("005935"))
+                .andExpect(jsonPath("$.data[0].sector.name").value("반도체"))
+                .andExpect(jsonPath("$.data[0].sector.sourceSymbol").value("005930"));
+        mvc.perform(get("/api/stocks").param("market", "KOSPI").param("stockType", "ETF").param("query", "kodex200"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].symbol").value("069500"))
+                .andExpect(jsonPath("$.data[0].stockType").value("ETF"))
+                .andExpect(jsonPath("$.data[0].sector").value(org.hamcrest.Matchers.nullValue()));
+        mvc.perform(get("/api/stocks").param("stockType", "ETF").param("sectorCode", "SEMICONDUCTOR"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    @Test void refreshKeepsIdsAndHistoryAcrossRenameDelistingAndRelisting() throws Exception {
+        store.replace(KOSPI, KOSDAQ);
+        String idSql = "SELECT id FROM stocks WHERE symbol = '005935'";
+        long id = db.queryForObject(idSql, Long.class);
+        store.replace(new Snapshot(Market.KOSPI, DATE, List.of(
+                new Listing("005930", SAMSUNG.isin(), "변경이름", StockType.COMMON))), KOSDAQ);
+        assertEquals(id, db.queryForObject(idSql, Long.class));
+        assertFalse(db.queryForObject("SELECT is_active FROM stocks WHERE id=?", Boolean.class, id));
+        mvc.perform(get("/api/stocks").param("query", "005935")).andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(get("/api/stocks").param("query", "변경이름")).andExpect(jsonPath("$.data[0].symbol").value("005930"));
+        store.replace(KOSPI, KOSDAQ);
+        store.replace(KOSPI, KOSDAQ);
+        assertEquals(id, db.queryForObject(idSql, Long.class));
+        assertEquals(4, db.queryForObject("SELECT count(*) FROM stocks WHERE is_active", Integer.class));
+    }
+
+    @Test void rejectsOlderSecondMarketBeforeChangingAnyStock() {
+        store.replace(KOSPI, KOSDAQ);
+        var old = new Snapshot(Market.KOSDAQ, DATE.minusDays(1), KOSDAQ.listings());
+        assertThrows(StockMasterStore.RejectedSnapshot.class,
+                () -> store.replace(new Snapshot(Market.KOSPI, DATE, List.of(SAMSUNG)), old));
+        assertEquals(4, db.queryForObject("SELECT count(*) FROM stocks WHERE is_active", Integer.class));
+    }
+
+    @Test void guardsAgainstMassRemoval() {
+        store.replace(KOSPI, KOSDAQ);
+        db.execute("""
+                INSERT INTO stocks(market,symbol,isin,name,stock_type)
+                SELECT 'KOSPI', n::text, 'KR7000000000', '기존', 'COMMON' FROM generate_series(100000,100099) n
+                """);
+        assertThrows(StockMasterStore.RejectedSnapshot.class, () -> store.replace(KOSPI, KOSDAQ));
+        assertEquals(104, db.queryForObject("SELECT count(*) FROM stocks WHERE is_active", Integer.class));
+    }
+
+    @Test void rejectsMissingOrInvalidQueries() throws Exception {
+        mvc.perform(get("/api/stocks")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/stocks").param("stockType", "ETN")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/stocks").param("market", "NXT")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/stocks").param("sectorCode", "bad%")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/stocks").param("stockType", "ETF").param("offset", "-1")).andExpect(status().isBadRequest());
+        for (String query : new String[]{" ", "a".repeat(101)}) {
+            mvc.perform(get("/api/stocks").param("query", query)).andExpect(status().isBadRequest());
+        }
+        for (String limit : new String[]{"0", "101", "x"}) {
+            mvc.perform(get("/api/stocks").param("query", "삼성").param("limit", limit))
+                    .andExpect(status().isBadRequest());
+        }
+    }
+}

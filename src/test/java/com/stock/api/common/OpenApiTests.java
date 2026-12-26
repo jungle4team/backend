@@ -17,6 +17,12 @@ class OpenApiTests {
     @Test
     void accountDocumentation(@Autowired MockMvc mvc) throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths['/api/stocks'].get.responses['200'].content").exists())
+                .andExpect(jsonPath("$.paths['/api/stocks'].get.responses['400']").exists())
+                .andExpect(jsonPath("$.paths['/api/stocks'].get.responses['503']").exists())
+                .andExpect(jsonPath("$.components.schemas.Stock.properties.stockType").exists())
+                .andExpect(jsonPath("$.components.schemas.Stock.properties.sector").exists())
+                .andExpect(jsonPath("$.components.schemas.Sector.properties.needsReview").exists())
                 .andExpect(jsonPath("$.components.schemas.Entry.properties.unfilledAmountKrw.type").value("number"))
                 .andExpect(jsonPath("$.components.schemas.Entry.properties.orderRole.enum[1]").value("AMEND_OR_CANCEL"))
                 .andExpect(jsonPath("$.components.schemas.OrderCapacityResponse.properties.limitReference").exists())

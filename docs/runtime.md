@@ -57,7 +57,7 @@ public ApiResponse<HealthResponse> health() {
 
 | 상태 | code | 발생 예 |
 | --- | --- | --- |
-| 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류, 주문 가능량 조회의 잘못된 종목 코드·지정가 |
+| 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류, 잘못된 종목 검색어·필터·limit·offset, 주문 가능량 조회의 잘못된 종목 코드·지정가 |
 | 400 | VALIDATION_FAILED | 요청 DTO 검증 실패 시 MethodArgumentNotValidException. 계좌 연결 시 environment가 REAL이 아닌 경우 포함 |
 | 401 | UNAUTHORIZED | MVC에서 로그인 세션이 없는 계좌 요청 등을 거부한 경우 |
 | 403 | CONSENT_REQUIRED | 계좌 요청에 필요한 필수 약관 동의 누락 |
@@ -70,7 +70,7 @@ public ApiResponse<HealthResponse> health() {
 | 415 | UNSUPPORTED_MEDIA_TYPE | 요청 Content-Type 오류 |
 | 500 | INTERNAL_SERVER_ERROR | 처리하지 못한 서버 오류, 저장 키 누락·복호화 검증 실패 |
 | 502 | BAD_GATEWAY | 한투 통신·업무 실패, 필수 응답 누락 또는 형식 오류(예수금·D+2 추정 예수금·총평가금액 포함), 현재가 응답의 종목코드 누락·공백·불일치, 당일 주문 날짜 불일치·중복 주문번호, 매매 가능량 응답의 종목 불일치·잘못된 수량, 반복 커서, 무효·만료 토큰으로 재시도 후 재거부 |
-| 503 | SERVICE_UNAVAILABLE | 한투 호출량 제한, 토큰 재시도 대기 중 유효 토큰 없음, 서비스 일시 중단 |
+| 503 | SERVICE_UNAVAILABLE | 종목 검색의 최초 적재 전(활성 종목 없음), 한투 호출량 제한, 토큰 재시도 대기 중 유효 토큰 없음, 서비스 일시 중단 |
 | 504 | GATEWAY_TIMEOUT | 한투 요청 시간 초과 |
 
 오류 코드를 추가하거나 변경할 때는 같은 PR에서 위 표에 HTTP 상태, 코드, 발생 조건을 반영하고 해당 API의 Swagger 응답과 테스트를 함께 갱신한다.

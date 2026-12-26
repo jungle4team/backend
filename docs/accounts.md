@@ -144,7 +144,7 @@ class QuoteService {
 | `new KisReadRequest.BuyableAmount("005930")` | `BuyingPower(symbol, buyableAmountKrw, buyableQuantity, limitReference)` | [매수가능조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_psbl_order/inquire_psbl_order.py) · `TTTC8908R` |
 | `new KisReadRequest.SellableQuantity("005930")` | `SellingPower(symbol, sellableQuantity)` | [매도가능수량조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_psbl_sell/chk_inquire_psbl_sell.py) · `TTTC8408R` |
 
-현재가와 매매 가능량 조회는 영문 대문자와 숫자로 이루어진 6자리 문자열을 받는다. 앞자리 0을 보존한다(예시 `0001A0`). `Market.KRX`, `Market.NXT`, `Market.INTEGRATED`는 각각 `J`, `NX`, `UN`으로 변환한다. 잘못된 시장이나 종목 코드는 요청 생성 시 `IllegalArgumentException`으로 거부하므로 시세 API에서는 외부 입력을 먼저 검증한다.
+현재가와 매매 가능량 조회는 영문 대문자와 숫자로 이루어진 6자리 문자열을 받는다. `GET /api/stocks?query=덕양` 같은 종목 검색 결과의 `symbol`(예시 `0001A0`)을 사용한다. `Market.KRX`, `Market.NXT`, `Market.INTEGRATED`는 각각 `J`, `NX`, `UN`으로 변환한다. 잘못된 시장이나 종목 코드는 요청 생성 시 `IllegalArgumentException`으로 거부하므로 시세 API에서는 외부 입력을 먼저 검증한다.
 
 KRX·NXT·통합 현재가 모두 한투 응답의 `output.stck_shrn_iscd`가 요청한 `symbol`과 일치할 때만 `stck_prpr`를 반환한다. 응답 종목코드가 없거나 공백이거나 요청과 다르면 가격이 유효해도 `502 BAD_GATEWAY`로 처리한다. 이 경우 토큰을 다시 발급하거나 시세를 재조회하지 않는다.
 
