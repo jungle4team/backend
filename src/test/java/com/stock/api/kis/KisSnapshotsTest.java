@@ -3,6 +3,7 @@ package com.stock.api.kis;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.stock.api.market.model.MarketKey.Venue;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -30,13 +31,17 @@ class KisSnapshotsTest {
             LocalDate.of(2026, 12, 24), "005930", "key", "secret",
             () -> CompletableFuture.completedFuture("token"));
 
-    @SuppressWarnings("unchecked")
     private void respond(String price, String book, int code) {
+        respond(price, book, code, "J");
+    }
+
+    @SuppressWarnings("unchecked")
+    private void respond(String price, String book, int code, String market) {
         when(http.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenAnswer(call -> {
             HttpRequest req = call.getArgument(0);
             assertEquals("GET", req.method());
             assertEquals("https", req.uri().getScheme());
-            assertEquals("FID_COND_MRKT_DIV_CODE=J&FID_INPUT_ISCD=005930", req.uri().getQuery());
+            assertEquals("FID_COND_MRKT_DIV_CODE=" + market + "&FID_INPUT_ISCD=005930", req.uri().getQuery());
             assertEquals("Bearer token", req.headers().firstValue("authorization").orElseThrow());
             boolean isPrice = req.uri().getPath().endsWith("/inquire-price");
             if (!isPrice) assertTrue(req.uri().getPath().endsWith("/inquire-asking-price-exp-ccn"));
@@ -68,5 +73,18 @@ class KisSnapshotsTest {
         }
         respond(PRICE, BOOK, 429);
         assertThrows(CompletionException.class, () -> snapshots.fetch().join());
+    }
+
+    @Test void tradeBaselineRequestsOnlyTheSelectedMarketPrice() {
+        for (Venue venue : Venue.values()) {
+            reset(http);
+            respond(PRICE, "{}", 200, switch (venue) {
+                case KRX -> "J";
+                case NXT -> "NX";
+                case INTEGRATED -> "UN";
+            });
+            assertEquals(6818855L, snapshots.tradeVolume(venue).join());
+            verify(http).sendAsync(any(), any());
+        }
     }
 }

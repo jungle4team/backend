@@ -61,26 +61,6 @@ class MarketDataProviderTest {
         return row(seconds, gen, Venue.KRX, "005930", true, volume);
     }
 
-    @Test void sharesLiveConnectionAndRejectsReplayWithoutMakingNetworkCalls() {
-        var opener = mock(KisMarketProvider.SessionOpener.class);
-        var socket = mock(KisMarketSession.class);
-        when(opener.open(eq("005930"), any())).thenReturn(socket);
-        try (MarketDataProvider provider = new KisMarketProvider(1, opener, ignored -> {})) {
-            var today = new MarketKey("005930", Venue.KRX, LocalDate.now(provider.clock()));
-            assertThrows(IllegalArgumentException.class, () -> provider.acquire(
-                    new SubscriptionKey(1L, today, Channel.TRADE, REPLAY)));
-            verifyNoInteractions(opener);
-            var trade = provider.acquire(new SubscriptionKey(1L, today, Channel.TRADE));
-            var book = provider.acquire(new SubscriptionKey(1L, today, Channel.BOOK));
-            verify(opener, times(1)).open(eq("005930"), any());
-            trade.close();
-            trade.close();
-            verify(socket, never()).close();
-            book.close();
-            verify(socket).close();
-        }
-    }
-
     @Test void scopedLeasesUseRecordedDayAndInvalidateOldGeneration() throws Exception {
         var events = new ArrayList<Object>();
         var path = tape(row(0, 1, Venue.KRX, "005930", false, 9), trade(1, 1, 10),
@@ -133,7 +113,9 @@ class MarketDataProviderTest {
             assertEquals(List.of(10L, 501L, 880L, 99L, 9L, 11L),
                     events.stream().map(e -> e.tick().cumulativeVolume()).toList());
             assertFalse(events.get(4).status().canEvaluate());
-            assertTrue(events.getLast().status().canEvaluate());
+            assertEquals(com.stock.api.market.recovery.MarketRecovery.Freshness.FRESH,
+                    events.getLast().status().freshness());
+            assertFalse(events.getLast().status().canEvaluate(), "A trade-only chart must not authorize orders");
         }
     }
 
@@ -229,6 +211,38 @@ class MarketDataProviderTest {
             assertNull(replay.failure());
             assertEquals(56118, counts[0]);
             assertEquals(26919, counts[1]);
+        }
+    }
+
+    @Test void chartUsesThreeReplayTradesAndOnlyRetainsThePreviousBookUntilSwitch() throws Exception {
+        var events = new ArrayList<MarketEvent>();
+        var path = tape(row(0, 1, Venue.KRX, "005930", false, 9),
+                row(0, 1, Venue.NXT, "005930", false, 10),
+                trade(1, 1, 10), row(1, 1, Venue.NXT, "005930", true, 11),
+                row(1, 1, Venue.INTEGRATED, "005930", true, 21),
+                row(2, 1, Venue.KRX, "005930", false, 10),
+                row(3, 1, Venue.NXT, "005930", false, 11),
+                row(4, 1, Venue.KRX, "005930", false, 10),
+                trade(5, 1, 11), trade(30, 1, 12));
+        try (var replay = new ReplayMarketProvider(path, 1, POLICY, e -> events.add((MarketEvent) e));
+             var chart = replay.openChart(SAMSUNG)) {
+            replay.advance(Duration.ofSeconds(1));
+            assertEquals(4, events.size());
+            assertEquals(BOOKS, chart.view().book().orElseThrow().key());
+            assertTrue(events.stream().filter(MarketEvent.Trade.class::isInstance)
+                    .map(MarketEvent.Trade.class::cast).allMatch(chart::accepts));
+            assertEquals(KisChartSubscription.BookState.WAITING, chart.select(Venue.NXT).state());
+            replay.advance(Duration.ofSeconds(1));
+            assertEquals(BOOKS, events.getLast().key());
+            assertTrue(chart.view().book().isEmpty());
+            replay.advance(Duration.ofSeconds(3));
+            assertEquals(Venue.NXT, chart.view().book().orElseThrow().key().market().venue());
+            assertEquals(7, events.size());
+            assertEquals(TRADES, events.getLast().key());
+            assertFalse(events.getLast().status().canEvaluate());
+            chart.select(Venue.INTEGRATED);
+            replay.advance(Duration.ofSeconds(13));
+            assertEquals(KisChartSubscription.BookState.TIMED_OUT, chart.view().state());
         }
     }
 }

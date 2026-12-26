@@ -35,6 +35,7 @@ public final class MarketRecovery {
         }
     }
 
+    private final EnumSet<Channel> channels;
     private final Policy policy;
     private final LongSupplier clock;
     private final EnumSet<Channel> pending = EnumSet.noneOf(Channel.class);
@@ -70,6 +71,16 @@ public final class MarketRecovery {
     }
 
     public MarketRecovery(Policy policy, LongSupplier monotonicMillis, LocalDate tradingDay) {
+        this(policy, monotonicMillis, tradingDay, EnumSet.allOf(Channel.class));
+    }
+
+    /** A single channel can be fresh for display, but cannot independently authorize a price trigger. */
+    public MarketRecovery(Policy policy, LongSupplier monotonicMillis, LocalDate tradingDay, Channel channel) {
+        this(policy, monotonicMillis, tradingDay, EnumSet.of(channel));
+    }
+
+    private MarketRecovery(Policy policy, LongSupplier monotonicMillis, LocalDate tradingDay, EnumSet<Channel> channels) {
+        this.channels = channels;
         this.tradingDay = Objects.requireNonNull(tradingDay);
         this.policy = Objects.requireNonNull(policy);
         this.clock = Objects.requireNonNull(monotonicMillis);
@@ -100,6 +111,10 @@ public final class MarketRecovery {
     }
 
     private boolean fresh(long now) {
+        if (channels.size() == 1) {
+            return channels.contains(Channel.TRADE) ? hasTrade && now - tradeAt < policy.channelMs()
+                    : hasBook && now - bookAt < policy.channelMs();
+        }
         return hasTrade && hasBook
                 && now - Math.max(tradeAt, bookAt) < policy.quietMs()
                 && now - Math.min(tradeAt, bookAt) < policy.channelMs();
@@ -118,12 +133,12 @@ public final class MarketRecovery {
             connection = Connection.CONNECTING;
             if (phase != MarketPhase.HALTED) phase = MarketPhase.UNKNOWN;
             twoSided = false;
-            pending.addAll(EnumSet.allOf(Channel.class));
+            pending.addAll(channels);
             state = State.SUBSCRIBING;
             lastFrame = now;
             deadline = now + policy.responseMs();
             hasTrade = hasBook = fetching = false;
-            needsSnapshot = true;
+            needsSnapshot = channels.contains(Channel.TRADE);
             return new Command(Action.CONNECT_AND_SUBSCRIBE, generation, 0);
         }
         if (state == State.RECOVERING && needsSnapshot && !fetching) {
@@ -158,7 +173,7 @@ public final class MarketRecovery {
     public synchronized void subscribed(long id, Channel channel, boolean success) {
         long now = clock.getAsLong();
         expire(now);
-        if (id != generation || state != State.SUBSCRIBING) return;
+        if (id != generation || state != State.SUBSCRIBING || !channels.contains(channel)) return;
         if (!success) {
             retry(now);
             return;
@@ -232,21 +247,24 @@ public final class MarketRecovery {
         observedAt = now;
         state = State.OBSERVING;
         hasTrade = hasBook = twoSided = fetching = false;
-        needsSnapshot = true;
+        needsSnapshot = channels.contains(Channel.TRADE);
     }
 
     private boolean regular() {
         phase = MarketPhase.REGULAR;
-        if (state == State.STALE || state == State.OBSERVING) {
+        // Silence alone is not a volume gap. The next independent tick still checks its volume fence.
+        if (state == State.STALE && channels.size() == 1) {
             state = State.RECOVERING;
-            needsSnapshot = true;
+        } else if (state == State.STALE || state == State.OBSERVING) {
+            state = State.RECOVERING;
+            needsSnapshot = channels.contains(Channel.TRADE);
         }
         return !needsSnapshot;
     }
 
     public synchronized boolean trade(long id, TradeTick tick) {
         long now = clock.getAsLong();
-        if (!received(id, now) || !tradingDay.equals(tick.date())) return false;
+        if (!channels.contains(Channel.TRADE) || !received(id, now) || !tradingDay.equals(tick.date())) return false;
         if (lastTradeTime != null && tick.time().isBefore(lastTradeTime)) return false;
         long lag = deliveryLag(tick.time());
         if (lag < 0) {
@@ -288,7 +306,7 @@ public final class MarketRecovery {
         if (cumulative - volume != quantity) {
             discardedThrough = Math.max(discardedThrough, cumulative);
             state = State.RECOVERING;
-            needsSnapshot = true;
+            needsSnapshot = channels.contains(Channel.TRADE);
             return false;
         }
         // Rejected and buffered rows must not move the live ordering fence.
@@ -302,7 +320,7 @@ public final class MarketRecovery {
 
     public synchronized boolean book(long id, OrderBook book) {
         long now = clock.getAsLong();
-        if (!received(id, now)) return false;
+        if (!channels.contains(Channel.BOOK) || !received(id, now)) return false;
         if (lastBookTime != null && book.time().isBefore(lastBookTime)) return false;
         long lag = deliveryLag(book.time());
         if (lag < 0) return false;
@@ -347,7 +365,7 @@ public final class MarketRecovery {
             default -> Freshness.UNAVAILABLE;
         };
         return new Status(connection, phase, freshness,
-                state == State.LIVE && phase == MarketPhase.REGULAR && twoSided);
+                channels.size() == 2 && state == State.LIVE && phase == MarketPhase.REGULAR && twoSided);
     }
 
     public synchronized boolean isCurrent(long id) {
