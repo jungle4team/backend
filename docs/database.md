@@ -7,6 +7,12 @@ erDiagram
     users ||--o{ broker_accounts : owns
     broker_accounts ||--o| broker_account_credentials : authenticates
     users ||--o{ watchlists : saves
+    sectors |o--o{ stocks : classifies
+    stock_master_syncs {
+        varchar market PK
+        date source_date
+        timestamptz synced_at
+    }
     stocks ||--o{ watchlists : appears_in
     broker_accounts ||--o{ orders : submits
     stocks ||--o{ orders : targets
@@ -47,7 +53,9 @@ erDiagram
 | users | 동연 | provider, provider_user_id, kis_connected_at? | UNIQUE(provider, provider_user_id). 이메일로 계정을 합치지 않는다 |
 | broker_accounts | 동연 | user_id, broker, is_mock, account_ref, disconnected_at? | UNIQUE(user_id, broker, is_mock, account_ref). account_ref는 원문과 무관한 임의 UUID |
 | broker_account_credentials | 동연 | broker_account_id, account_fingerprint, key_version, nonce, ciphertext | 별도 id 없이 계좌 FK를 PK로 사용한다. UNIQUE(account_fingerprint), UNIQUE(key_version, nonce). 연결 해제 시 삭제한다 |
-| stocks | 동연 | market, symbol, name, currency | UNIQUE(market, symbol). 종목 코드의 앞자리 0을 보존한다 |
+| sectors | 동연 | code, name | UNIQUE(code). 팀 섹터 분류 |
+| stocks | 동연 | market, symbol, isin, name, stock_type, currency, sector_id?, sector_source_symbol?, sector_basis?, sector_needs_review, sector_as_of?, is_active, updated_at | UNIQUE(market, symbol). 상장시장과 6자리 코드를 키로 갱신하며 사라진 종목은 비활성화한다. sector_id는 sectors.id 참조 |
+| stock_master_syncs | 동연 | market, source_date, synced_at | market이 PK다. 두 시장의 ZIP 기준일과 마지막 성공 시각을 함께 기록한다 |
 | watchlists | 동연 | user_id, stock_id | 관심 종목 한 건당 한 행. UNIQUE(user_id, stock_id) |
 | orders | 민희 | broker_account_id, stock_id, client_order_id, side, order_type, quantity, limit_price?, status, broker_order_no?, draft_id?, conditional_order_id?, source, fee?, tax? | UNIQUE(broker_account_id, client_order_id). 계좌와 생성 시각으로 조회 |
 | executions | 민희 | order_id, broker_execution_id, quantity, price, executed_at, fee?, tax? | UNIQUE(order_id, broker_execution_id). 부분 체결마다 한 행. 증권사 체결 식별자 범위는 연동 시 검증 |
@@ -55,6 +63,12 @@ erDiagram
 | notifications | 민희 | user_id, order_id?, execution_id?, price_alert_id?, type, message, read_at? | 주문 거부·체결·가격 중 유형에 맞는 원본 하나만 연결. 수신자와 원본 소유자가 같은지 검증. (user_id, created_at) 인덱스 |
 | workspaces | 명준 | user_id, name, layout JSONB | 사용자별 복수 탭 허용. layout의 형식과 크기를 저장 전에 검증 |
 | activity_logs | 동연 | user_id, event_type, metadata JSONB | (user_id, created_at) 인덱스. 허용한 필드만 기록 |
+
+## 종목 마스터
+
+[V3](../src/main/resources/db/migration/V3__create_stock_catalog.sql)는 V2 다음에 적용한다. `stocks.market`은 상장시장(KOSPI/KOSDAQ)이며 시세·주문 시장(KRX/NXT/통합)과 구분한다. 기존 주문·관심 종목·잔고는 비활성화한 종목의 ID로도 이력을 참조할 수 있다. 같은 상장시장과 코드로 다시 등장하면 ID를 유지한다. 시장이 바뀌면 새 행을 만들고 이전 시장의 행을 비활성화한다.
+
+`stock_master_syncs`에는 성공한 시장별 최신 상태만 저장한다. 갱신 트랜잭션 중에만 쓰는 임시 테이블 `stock_stage`는 이력 테이블이 아니다. [분류 기준과 갱신 실패 처리](stocks.md)를 참고한다.
 
 ## 추가 설계 대상
 
