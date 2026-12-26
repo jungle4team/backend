@@ -7,6 +7,9 @@ import com.stock.api.market.recovery.MarketRecovery.Policy;
 import com.stock.api.market.stream.MarketDataProvider;
 import com.stock.api.market.stream.MarketEvent;
 import com.stock.api.market.stream.SubscriptionKey;
+import com.stock.api.order.mock.InMemoryMockOrders;
+import com.stock.api.order.port.OrderGateway.*;
+import com.stock.api.order.port.VirtualBalanceReader.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.*;
@@ -14,6 +17,7 @@ import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.ObjectMapper;
 
@@ -167,6 +171,64 @@ class MarketDataProviderTest {
             assertNotNull(replay.failure());
             assertFalse(lease.isCurrent(1));
             assertThrows(IllegalStateException.class, () -> replay.play(1));
+        }
+    }
+
+    @Test void offlineLimitOrderWaitsForBookAndUsesAskInsteadOfLastTrade() throws Exception {
+        var events = new ArrayList<Object>();
+        var path = tape(row(0, 1, Venue.KRX, "005930", false, 9), trade(1, 1, 10),
+                trade(2, 1, 11), row(3, 1, Venue.KRX, "005930", false, 11), trade(4, 1, 12));
+        try (var replay = new ReplayMarketProvider(path, 1, POLICY, events::add)) {
+            replay.acquire(TRADES);
+            var lease = replay.acquire(BOOKS);
+            replay.advance(Duration.ofSeconds(1));
+            var orders = new InMemoryMockOrders(replay.clock(), Duration.ofSeconds(5));
+            var account = new VirtualAccount(UUID.randomUUID());
+            orders.seed(new Balance(account, 1_000_000, 0, Map.of()));
+            var key = new Key(account, UUID.randomUUID());
+            var lower = new Key(account, UUID.randomUUID());
+            orders.submit(new LimitOrder(key, "005930", DAY, Side.BUY, 102, 3));
+            orders.submit(new LimitOrder(lower, "005930", DAY, Side.BUY, 100, 3));
+            assertTrue(orders.onBook(account, lease, (MarketEvent.Book) events.getFirst()).isEmpty());
+            replay.advance(Duration.ofSeconds(1));
+            assertEquals(100, ((MarketEvent.Trade) events.getLast()).tick().price());
+            assertEquals(State.OPEN, orders.find(key).orElseThrow().state());
+            replay.advance(Duration.ofSeconds(1));
+            var fill = orders.onBook(account, lease, (MarketEvent.Book) events.getLast()).getFirst();
+            assertEquals(new Fill(101, 3, OPEN.plusSeconds(3)), fill.executions().getFirst().fill());
+            assertEquals(State.OPEN, orders.find(lower).orElseThrow().state());
+        }
+    }
+
+    @Test @EnabledIfEnvironmentVariable(named="KIS_DEMO_TAPE", matches=".+")
+    void december24ConvertedTape() throws Exception {
+        int[] counts = new int[2];
+        var events = new ArrayList<MarketEvent.Book>();
+        try (var replay = new ReplayMarketProvider(Path.of(System.getenv("KIS_DEMO_TAPE")), 1, POLICY, event -> {
+            if (event instanceof MarketEvent.Trade) {
+                counts[0]++;
+            } else if (event instanceof MarketEvent.Book book) {
+                assertEquals(10, book.book().asks().size());
+                counts[1]++;
+                if (counts[1] <= 10) events.add(book);
+            }
+        })) {
+            replay.acquire(TRADES);
+            var lease = replay.acquire(BOOKS);
+            var orders = new InMemoryMockOrders(replay.clock(), Duration.ofSeconds(5));
+            var account = new VirtualAccount(UUID.randomUUID());
+            orders.seed(new Balance(account, 1_000_000, 0, Map.of()));
+            var key = new Key(account, UUID.randomUUID());
+            orders.submit(new LimitOrder(key, "005930", DAY, Side.BUY, 183400, 1));
+            replay.advance(Duration.ofSeconds(2));
+            for (var event : events) orders.onBook(account, lease, event);
+            assertEquals(new Fill(183300, 1, DAY.atTime(13, 41, 35).atZone(KST).toInstant()),
+                    orders.find(key).orElseThrow().executions().getFirst().fill());
+            replay.advance(Duration.ofHours(2));
+            assertTrue(replay.finished());
+            assertNull(replay.failure());
+            assertEquals(56118, counts[0]);
+            assertEquals(26919, counts[1]);
         }
     }
 }
