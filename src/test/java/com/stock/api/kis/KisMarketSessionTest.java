@@ -114,6 +114,8 @@ class KisMarketSessionTest {
             fields[33] = "20261224";
             fields[34] = "20";
             fields[35] = "N";
+        } else {
+            fields[23] = fields[33] = "1";
         }
         fields[width - 1] = "2";
         return String.join("^", fields);

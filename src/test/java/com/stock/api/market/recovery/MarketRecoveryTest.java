@@ -10,6 +10,8 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.Collections;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class MarketRecoveryTest {
     private static final LocalDate DAY = LocalDate.of(2026, 12, 24);
@@ -26,8 +28,13 @@ class MarketRecoveryTest {
     }
 
     private OrderBook book() {
-        var side = Collections.nCopies(10, new OrderBook.Level(100, 1));
-        return new OrderBook("005930", LocalTime.NOON, side, side, 10, 10, 0, 0, 100,
+        return book(101, 99, 1, 1);
+    }
+
+    private OrderBook book(long ask, long bid, long askSize, long bidSize) {
+        var asks = Collections.nCopies(10, new OrderBook.Level(ask, askSize));
+        var bids = Collections.nCopies(10, new OrderBook.Level(bid, bidSize));
+        return new OrderBook("005930", LocalTime.NOON, asks, bids, 10, 10, 0, 0, 100,
                 "0", "2", MarketPhase.REGULAR);
     }
 
@@ -52,6 +59,26 @@ class MarketRecoveryTest {
         assertFalse(feed.canEvaluate(1));
         assertTrue(feed.trade(1, tick(105, 5)));
         assertTrue(feed.canEvaluate(1));
+    }
+
+    @Test void publishedPricesCanExistWithoutExecutableSize() {
+        var quote = book(101, 99, 0, 0);
+        assertTrue(quote.hasBothSides());
+        assertFalse(quote.hasExecutableTop());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"99,101,1,1", "100,100,1,1", "101,99,0,1", "101,99,1,0", "101,99,1,-1", "101,0,1,1"})
+    void invalidTopOfBookBlocksEvaluationUntilAValidQuoteArrives(long ask, long bid, long askSize, long bidSize) {
+        live();
+        assertTrue(feed.book(1, book(ask, bid, askSize, bidSize)));
+        assertEquals(Freshness.FRESH, feed.status().freshness());
+        assertFalse(feed.canEvaluate(1));
+        assertTrue(feed.trade(1, tick(106, 1)));
+        assertFalse(feed.canEvaluate(1));
+        assertTrue(feed.book(1, book()));
+        assertTrue(feed.canEvaluate(1));
+        assertNull(feed.poll());
     }
 
     @Test void heartbeatDoesNotMakePricesFresh() {

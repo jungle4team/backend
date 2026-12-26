@@ -284,7 +284,7 @@ public final class MarketRecovery {
             return true;
         }
         if (!regular()) return false;
-        twoSided = book.hasBothSides();
+        twoSided = book.hasExecutableTop();
         bookAt = now;
         hasBook = true;
         promote(now);
