@@ -1,6 +1,10 @@
 package com.stock.api.order.mock;
 
+import com.stock.api.market.stream.MarketDataProvider;
+import com.stock.api.market.stream.MarketEvent;
 import com.stock.api.order.port.OrderGateway.VirtualAccount;
+import com.stock.api.order.port.OrderGateway.Receipt;
+import java.util.List;
 import com.stock.api.order.port.VirtualBalanceReader.Balance;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -18,18 +22,38 @@ public final class MockOrderServer implements AutoCloseable {
     private final HttpServer http;
     private final byte[] expected;
     private final InMemoryMockOrders orders;
+    private final MockOrderFeed feed;
 
     public MockOrderServer(int port, String token, Clock clock, Balance initial) throws IOException {
+        this(port, token, clock, initial, null, 0);
+    }
+
+    public MockOrderServer(int port, String token, MarketDataProvider provider, long scope, Balance initial)
+            throws IOException {
+        this(port, token, provider.clock(), initial, provider, scope);
+    }
+
+    private MockOrderServer(int port, String token, Clock clock, Balance initial,
+                            MarketDataProvider provider, long scope) throws IOException {
         expected = auth(token).getBytes(StandardCharsets.UTF_8);
         orders = new InMemoryMockOrders(clock, Duration.ofSeconds(5));
         orders.seed(initial);
+        feed = provider == null ? null : new MockOrderFeed(orders, provider, scope, initial.account());
         http = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 16);
         http.createContext("/", this::handle);
         http.start();
     }
 
     public int port() { return http.getAddress().getPort(); }
-    @Override public void close() { http.stop(0); }
+    public List<Receipt> onBook(MarketEvent.Book event) {
+        if (feed == null) throw new IllegalStateException("No market feed");
+        return feed.onBook(event);
+    }
+
+    @Override public void close() {
+        http.stop(0);
+        if (feed != null) feed.close();
+    }
 
     private void handle(HttpExchange exchange) throws IOException {
         try (exchange) {
@@ -71,9 +95,15 @@ public final class MockOrderServer implements AutoCloseable {
 
     private Object dispatch(String path, byte[] body) {
         return switch (path) {
-            case "/submit" -> Result.of(orders.submit(JSON.readValue(body, Order.class).order()));
+            case "/submit" -> {
+                var order = JSON.readValue(body, Order.class).order();
+                yield Result.of(feed == null ? orders.submit(order) : feed.submit(order));
+            }
             case "/find" -> Result.of(orders.find(JSON.readValue(body, Id.class).key()).orElseThrow());
-            case "/cancel" -> Result.of(orders.cancel(JSON.readValue(body, Id.class).key()));
+            case "/cancel" -> {
+                var key = JSON.readValue(body, Id.class).key();
+                yield Result.of(feed == null ? orders.cancel(key) : feed.cancel(key));
+            }
             case "/balance" -> orders.balance(JSON.readValue(body, VirtualAccount.class));
             default -> throw new NoSuchElementException();
         };
