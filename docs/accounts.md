@@ -133,6 +133,10 @@ class QuoteService {
         return kis.executeRead(userId, accountId,
                 new KisReadRequest.CurrentPrice(KisReadRequest.Market.KRX, symbol));
     }
+
+    KisReadRequest.Quote quote(long userId, long accountId, KisReadRequest.Market market, String symbol) {
+        return kis.executeRead(userId, accountId, new KisReadRequest.DetailedQuote(market, symbol));
+    }
 }
 ```
 
@@ -141,12 +145,28 @@ class QuoteService {
 | `new KisReadRequest.Balance()` | `KisBalanceClient.Balance` | [주식잔고조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_balance/inquire_balance.py) · `TTTC8434R` |
 | `new KisReadRequest.TodayOrders()` | `KisOrderHistory` | [주식일별주문체결조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_daily_ccld/inquire_daily_ccld.py) · `TTTC0081R` |
 | `new KisReadRequest.CurrentPrice(market, "005930")` | `KisReadRequest.Price(market, symbol, currentPriceKrw)` | [주식현재가](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_price/inquire_price.py) · `FHKST01010100` |
+| `new KisReadRequest.DetailedQuote(market, "005930")` | `KisReadRequest.Quote` | [주식현재가 상세 필드](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_price/chk_inquire_price.py) · `FHKST01010100` |
 | `new KisReadRequest.BuyableAmount("005930")` | `BuyingPower(symbol, buyableAmountKrw, buyableQuantity, limitReference)` | [매수가능조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_psbl_order/inquire_psbl_order.py) · `TTTC8908R` |
 | `new KisReadRequest.SellableQuantity("005930")` | `SellingPower(symbol, sellableQuantity)` | [매도가능수량조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_psbl_sell/chk_inquire_psbl_sell.py) · `TTTC8408R` |
 
 현재가와 매매 가능량 조회는 영문 대문자와 숫자로 이루어진 6자리 문자열을 받는다. 앞자리 0을 보존한다(예시 `0001A0`). `Market.KRX`, `Market.NXT`, `Market.INTEGRATED`는 각각 `J`, `NX`, `UN`으로 변환한다. 잘못된 시장이나 종목 코드는 요청 생성 시 `IllegalArgumentException`으로 거부하므로 시세 API에서는 외부 입력을 먼저 검증한다.
 
 KRX·NXT·통합 현재가 모두 한투 응답의 `output.stck_shrn_iscd`가 요청한 `symbol`과 일치할 때만 `stck_prpr`를 반환한다. 응답 종목코드가 없거나 공백이거나 요청과 다르면 가격이 유효해도 `502 BAD_GATEWAY`로 처리한다. 이 경우 토큰을 다시 발급하거나 시세를 재조회하지 않는다.
+
+### 상세 시세 조회
+
+시세 화면에서 당일 정보와 52주 범위가 필요할 때는 `DetailedQuote`만 호출한다. 이 요청에 현재가도 포함되므로 `CurrentPrice`를 먼저 호출할 필요가 없다. 두 요청은 소유권 검증과 토큰 캐시를 공유한다. 기존 `CurrentPrice`의 반환 타입과 필수 필드는 그대로 유지한다.
+
+| 구분 | `Quote` 필드 |
+|---|---|
+| 거래소, 종목, 영업일 | `market`, `symbol`, `tradingDay` |
+| 현재가, 시가, 당일 고가·저가, 누적 거래량 | `currentPriceKrw`, `openKrw`, `highKrw`, `lowKrw`, `volume` |
+| 52주 최고가, 기록일, 최고가 대비 현재가 변동률 | `week52High`, `week52HighDate`, `changeFrom52WeekHighPct` |
+| 52주 최저가, 기록일, 최저가 대비 현재가 변동률 | `week52Low`, `week52LowDate`, `changeFrom52WeekLowPct` |
+
+가격은 원, 거래량은 주, 비율은 부호가 있는 백분율이다. 영업일과 52주 필드는 미제공 시 null이다. 52주 가격 0과 날짜 `00000000`은 null로 처리하고 변동률 0%는 유지한다. 빈 시세 객체나 현재가 0은 404로, 요청 종목 불일치·잘못된 값·미완료 연속 조회는 502로 처리한다.
+
+이 조회는 서버 내부용이다. 시세 REST 연동 시 세션과 필수 동의를 검증한 다음 서버에서 선정한 소유 계좌로 호출하고, 반환된 필드를 시세 응답에 매핑한다. 한투 원문이나 인증 정보는 전달하지 않는다.
 
 ### 매수·매도 가능량 조회
 
