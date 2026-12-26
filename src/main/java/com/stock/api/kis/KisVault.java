@@ -68,7 +68,7 @@ public class KisVault {
     }
 
     public Sealed seal(Owner owner, KisCredentials input) {
-        if (!"MOCK".equals(input.environment())) throw new IllegalArgumentException();
+        if (!KisCredentials.REAL.equals(input.environment())) throw new IllegalArgumentException();
         byte[] nonce = new byte[12];
         random.nextBytes(nonce);
         byte[] plaintext = json.writeValueAsBytes(input);
@@ -88,7 +88,7 @@ public class KisVault {
             plaintext = cipher(Cipher.DECRYPT_MODE, owner, sealed.version(), sealed.nonce())
                     .doFinal(sealed.ciphertext());
             var input = json.readValue(plaintext, KisCredentials.class);
-            if (!"MOCK".equals(input.environment()) || !java.security.MessageDigest.isEqual(
+            if (!KisCredentials.REAL.equals(input.environment()) || !java.security.MessageDigest.isEqual(
                     sealed.fingerprint(), fingerprint(owner, input))) throw new IllegalStateException();
             return input;
         } catch (GeneralSecurityException | RuntimeException e) {
@@ -101,7 +101,8 @@ public class KisVault {
     private Cipher cipher(int mode, Owner owner, int version, byte[] nonce) throws GeneralSecurityException {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(mode, requireKey(version), new GCMParameterSpec(128, nonce));
-        cipher.updateAAD(json.writeValueAsBytes(List.of("KIS", "MOCK", owner.userId(), owner.accountRef(), version)));
+        cipher.updateAAD(json.writeValueAsBytes(List.of("KIS", KisCredentials.REAL,
+                owner.userId(), owner.accountRef(), version)));
         return cipher;
     }
 
@@ -113,7 +114,7 @@ public class KisVault {
     String tokenRef(long userId, KisCredentials input) {
         // 잘못 입력한 시크릿으로 기존 토큰을 재사용하지 않는다.
         return Base64.getEncoder().encodeToString(mac(List.of("token", userId, input.environment(),
-                input.appKey(), input.appSecret())));
+                input.accountNumber(), input.productCode(), input.appKey(), input.appSecret())));
     }
 
     private byte[] mac(List<?> parts) {

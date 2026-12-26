@@ -28,14 +28,14 @@ class AccountOpenApi {
                 ok.setDescription("이미 연결된 계좌");
                 connect.getResponses().addApiResponse("201",
                         new ApiResponse().description("신규 연결").content(ok.getContent()));
-                error(connect, "400", "입력 형식 또는 필수 값 오류");
+                error(connect, "400", "입력 형식 또는 필수 값 오류 (environment는 REAL만 허용)");
                 error(connect, "403", "필수 동의 누락, CSRF 오류 또는 한투 인증 거부");
             }
             if (balance != null && balance.getGet() != null) {
                 Operation get = balance.getGet();
                 upstream(get);
                 error(get, "400", "잘못된 계좌 ID 형식");
-                error(get, "404", "본인의 활성 계좌를 찾을 수 없음");
+                error(get, "404", "본인의 활성 실전계좌를 찾을 수 없음");
             }
         };
     }

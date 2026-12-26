@@ -23,7 +23,7 @@ class BrokerAccountController {
     }
 
     @PostMapping
-    @Operation(summary = "한투 모의 계좌 연결", tags = "계좌",
+    @Operation(summary = "한투 실전계좌 연결", tags = "계좌",
             parameters = @Parameter(name = "X-CSRF-TOKEN", in = ParameterIn.HEADER, required = true))
     ResponseEntity<ApiResponse<Summary>> connect(
             @Parameter(hidden = true) @RequestAttribute(AccountSession.ATTRIBUTE) AccountSession session,
@@ -34,7 +34,7 @@ class BrokerAccountController {
     }
 
     @GetMapping
-    @Operation(summary = "내 한투 모의 계좌 목록", tags = "계좌")
+    @Operation(summary = "내 한투 실전계좌 목록", tags = "계좌")
     ApiResponse<List<Summary>> list(
             @Parameter(hidden = true) @RequestAttribute(AccountSession.ATTRIBUTE) AccountSession session) {
         return new ApiResponse<>(accounts.list(session.userId()));

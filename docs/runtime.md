@@ -17,7 +17,7 @@ cp -n .env.example .env
 | DB_USER | stock | 로컬 DB 사용자 |
 | DB_PASSWORD | stock | 로컬 개발용 비밀번호 |
 | SERVER_PORT | 8080 | 변경하면 프론트 개발 프록시도 맞춘다 |
-| KIS_KEYS_FILE | 미설정 | 로컬 한투 모의 계좌용 [키 파일 경로](accounts.md). 키가 없으면 인증 정보를 저장·복원할 수 없다 |
+| KIS_KEYS_FILE | 미설정 | 로컬 한투 실전계좌 인증 정보 암호화용 [키 파일 경로](accounts.md). 키가 없으면 인증 정보를 저장·복원할 수 없다 |
 
 배포 시 `SPRING_PROFILES_ACTIVE=prod`를 지정하고 DB 변수 세 개를 모두 배포 환경에서 주입한다. 로컬 프로필을 함께 켜지 않는다. HTTPS에서 Secure 세션 쿠키를 사용한다. 구글 로그인 병합 후에는 필요에 따라 `local,google` 또는 `prod,google`을 사용하고 OAuth 자격 증명은 백엔드에만 주입한다.
 
@@ -58,15 +58,15 @@ public ApiResponse<HealthResponse> health() {
 | 상태 | code | 발생 예 |
 | --- | --- | --- |
 | 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류 |
-| 400 | VALIDATION_FAILED | 요청 DTO 검증 실패 시 MethodArgumentNotValidException |
+| 400 | VALIDATION_FAILED | 요청 DTO 검증 실패 시 MethodArgumentNotValidException. 계좌 연결 시 environment가 REAL이 아닌 경우 포함 |
 | 401 | UNAUTHORIZED | MVC에서 로그인 세션이 없는 계좌 요청 등을 거부한 경우 |
 | 403 | FORBIDDEN | 필수 동의 누락, 계좌 연결 CSRF 오류, 한투 인증·접근 거부 |
-| 404 | NOT_FOUND | 리소스 없음. 타인·미존재·해제 계좌도 동일하게 처리 |
+| 404 | NOT_FOUND | 리소스 없음. 타인·미존재·해제·기존 모의계좌도 동일하게 처리 |
 | 405 | METHOD_NOT_ALLOWED | 허용되지 않은 HTTP 메서드 |
 | 409 | CONFLICT | 같은 주문 요청 ID로 다른 주문 제출 |
 | 415 | UNSUPPORTED_MEDIA_TYPE | 요청 Content-Type 오류 |
 | 500 | INTERNAL_SERVER_ERROR | 처리하지 못한 서버 오류, 저장 키 누락·복호화 검증 실패 |
-| 502 | BAD_GATEWAY | 한투 통신·업무 실패, 필수 응답 누락, 반복 커서, 토큰 만료 재시도 실패 |
+| 502 | BAD_GATEWAY | 한투 통신·업무 실패, 필수 응답 누락 또는 형식 오류(예수금·D+2 추정 예수금 포함), 매매 가능량 응답의 종목 불일치·잘못된 수량, 반복 커서, 토큰 만료 재시도 실패 |
 | 503 | SERVICE_UNAVAILABLE | 한투 호출량 제한, 토큰 재시도 대기 중 유효 토큰 없음, 서비스 일시 중단 |
 | 504 | GATEWAY_TIMEOUT | 한투 요청 시간 초과 |
 

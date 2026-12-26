@@ -5,12 +5,14 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
-/** 토큰은 프로세스 메모리에만 보관한다. 시세·주문 요청에 자동 재시도를 적용하지 않는다. */
+/** 토큰은 프로세스 메모리에만 보관한다. 조회 재시도는 인증 클라이언트에서만 처리한다. */
 @Component
+@Profile("local & !prod")
 public class KisTokenProvider {
     private record Entry(KisGateway.Token token, long accountId, Instant nextAttempt, int failures) {}
     private final Map<String, Entry> cache = new ConcurrentHashMap<>();

@@ -12,7 +12,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 class KisVaultTests {
     @TempDir Path directory;
-    private final KisCredentials input = new KisCredentials("MOCK", "dummy", "secret-123", "00000001", "01", "hts");
+    private final KisCredentials input = new KisCredentials("REAL", "dummy", "secret-123", "00000001", "01", "hts");
     private final KisVault.Owner owner = new KisVault.Owner(10, UUID.randomUUID());
 
     private KisVault vault(int version, int firstKey) throws Exception {
@@ -33,6 +33,15 @@ class KisVaultTests {
         assertFalse(Arrays.equals(original.nonce(), rotated.nonce()));
         assertFalse(Arrays.equals(rotated.ciphertext(), restarted.seal(owner, input).ciphertext()));
         assertFalse(input.toString().contains(input.appSecret()));
+    }
+
+    @Test void rejectsMockCredentialsAndSeparatesTokenScopes() throws Exception {
+        var vault = vault(1, 1);
+        var legacy = new KisCredentials("MOCK", "dummy", "secret-123", "00000001", "01", "hts");
+        var other = new KisCredentials("REAL", "dummy", "secret-123", "00000002", "01", "hts");
+        assertThrows(IllegalArgumentException.class, () -> vault.seal(owner, legacy));
+        assertNotEquals(vault.tokenRef(10, input), vault.tokenRef(10, legacy));
+        assertNotEquals(vault.tokenRef(10, input), vault.tokenRef(10, other));
     }
 
     @Test void changedOwnerReferenceOrKeyFailsClosed() throws Exception {

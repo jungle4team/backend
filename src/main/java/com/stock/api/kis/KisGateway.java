@@ -7,6 +7,7 @@ import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
@@ -16,6 +17,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** 외부 응답 원문과 요청 URL이 예외 메시지에 남지 않게 전송 경계에서 변환한다. */
 @Component
+@Profile("local & !prod")
 class KisGateway {
     record Token(String value, Instant expiresAt) {
         @Override public String toString() { return "Token[redacted]"; }
@@ -34,15 +36,19 @@ class KisGateway {
 
     @Autowired
     KisGateway(ObjectMapper json) {
-        this(json, URI.create("https://openapivts.koreainvestment.com:29443"));
+        this.json = json;
+        this.origin = URI.create("https://openapi.koreainvestment.com:9443");
     }
 
-    KisGateway(ObjectMapper json, URI origin) {
+    // 테스트 대역에는 루프백 포트만 주입할 수 있다.
+    KisGateway(ObjectMapper json, int loopbackPort) {
+        if (loopbackPort < 1 || loopbackPort > 65535) throw new IllegalArgumentException();
         this.json = json;
-        this.origin = origin;
+        this.origin = URI.create("http://127.0.0.1:" + loopbackPort);
     }
 
     Token issue(KisCredentials input) {
+        if (!KisCredentials.REAL.equals(input.environment())) throw new IllegalArgumentException();
         byte[] payload = json.writeValueAsBytes(Map.of("grant_type", "client_credentials",
                 "appkey", input.appKey(), "appsecret", input.appSecret()));
         var request = request(origin.resolve("/oauth2/tokenP"))
@@ -68,9 +74,47 @@ class KisGateway {
                 .queryParam("FUND_STTL_ICLD_YN", "N").queryParam("FNCG_AMT_AUTO_RDPT_YN", "N")
                 .queryParam("PRCS_DVSN", "00").queryParam("CTX_AREA_FK100", "{fk}")
                 .queryParam("CTX_AREA_NK100", "{nk}").encode().buildAndExpand(fk, nk).toUri();
+        return read(uri, "TTTC8434R", input, token, next);
+    }
+
+    Page buyableAmount(KisCredentials input, Token token, String symbol, Long limitPriceKrw) {
+        URI uri = UriComponentsBuilder.fromUri(origin)
+                .path("/uapi/domestic-stock/v1/trading/inquire-psbl-order")
+                .queryParam("CANO", input.accountNumber()).queryParam("ACNT_PRDT_CD", input.productCode())
+                .queryParam("PDNO", symbol)
+                .queryParam("ORD_UNPR", limitPriceKrw == null ? "0" : limitPriceKrw.toString())
+                .queryParam("ORD_DVSN", limitPriceKrw == null ? "01" : "00")
+                .queryParam("CMA_EVLU_AMT_ICLD_YN", "N").queryParam("OVRS_ICLD_YN", "N")
+                .build().toUri();
+        return read(uri, "TTTC8908R", input, token, false);
+    }
+
+    Page sellableQuantity(KisCredentials input, Token token, String symbol) {
+        URI uri = UriComponentsBuilder.fromUri(origin)
+                .path("/uapi/domestic-stock/v1/trading/inquire-psbl-sell")
+                .queryParam("CANO", input.accountNumber()).queryParam("ACNT_PRDT_CD", input.productCode())
+                .queryParam("PDNO", symbol).build().toUri();
+        return read(uri, "TTTC8408R", input, token, false);
+    }
+
+    Page currentPrice(KisCredentials input, Token token, KisReadRequest.Market market, String symbol) {
+        String code = switch (market) {
+            case KRX -> "J";
+            case NXT -> "NX";
+            case INTEGRATED -> "UN";
+        };
+        URI uri = UriComponentsBuilder.fromUri(origin)
+                .path("/uapi/domestic-stock/v1/quotations/inquire-price")
+                .queryParam("FID_COND_MRKT_DIV_CODE", code)
+                .queryParam("FID_INPUT_ISCD", symbol).build().toUri();
+        return read(uri, "FHKST01010100", input, token, false);
+    }
+
+    private Page read(URI uri, String transaction, KisCredentials input, Token token, boolean next) {
+        if (!KisCredentials.REAL.equals(input.environment())) throw new IllegalArgumentException();
         var request = request(uri).header("authorization", "Bearer " + token.value())
                 .header("appkey", input.appKey()).header("appsecret", input.appSecret())
-                .header("tr_id", "VTTC8434R").header("custtype", "P")
+                .header("tr_id", transaction).header("custtype", "P")
                 .header("tr_cont", next ? "N" : "").GET().build();
         return send(request, false);
     }

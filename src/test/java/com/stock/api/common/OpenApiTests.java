@@ -17,11 +17,17 @@ class OpenApiTests {
     @Test
     void accountDocumentation(@Autowired MockMvc mvc) throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.components.schemas.KisCredentials.properties.environment.enum[0]").value("REAL"))
+                .andExpect(jsonPath("$.paths['/api/accounts'].post.summary").value("한투 실전계좌 연결"))
                 .andExpect(jsonPath("$.paths['/api/accounts'].post.responses['201'].content").exists())
                 .andExpect(jsonPath("$.paths['/api/accounts'].post.responses['200'].content").exists())
                 .andExpect(jsonPath("$.paths['/api/accounts'].post.responses['403'].content['application/json'].schema['$ref']")
                         .value("#/components/schemas/ApiError"))
                 .andExpect(jsonPath("$.paths['/api/accounts'].get.responses['401']").exists())
+                .andExpect(jsonPath("$.components.schemas.BalanceResponse.properties.d2EstimatedDepositKrw.type")
+                        .value("number"))
+                .andExpect(jsonPath("$.components.schemas.BalanceResponse.properties.d2EstimatedDepositKrw.description")
+                        .value(org.hamcrest.Matchers.containsString("D+2 추정 예수금")))
                 .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['404']").exists())
                 .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['502']").exists())
                 .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['503']").exists())

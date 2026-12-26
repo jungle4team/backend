@@ -3,7 +3,6 @@ package com.stock.api.kis;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Base64;
@@ -21,7 +20,7 @@ public class MockKisConfig {
             {"access_token":"sample-token","access_token_token_expired":"2099-01-01 00:00:00"}
             """;
     public static final String EMPTY = """
-            {"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"123456"}]}
+            {"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"123456","prvs_rcdl_excc_amt":"0"}]}
             """;
 
     public static class Stub implements AutoCloseable {
@@ -64,7 +63,7 @@ public class MockKisConfig {
 
     @Bean @Primary
     KisGateway localGateway(ObjectMapper json, Stub stub) {
-        return new KisGateway(json, URI.create("http://127.0.0.1:" + stub.server.getAddress().getPort()));
+        return new KisGateway(json, stub.server.getAddress().getPort());
     }
 
     static String key(int n) {

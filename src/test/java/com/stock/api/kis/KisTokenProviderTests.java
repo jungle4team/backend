@@ -16,7 +16,7 @@ class KisTokenProviderTests {
     private final KisGateway gateway = mock(KisGateway.class);
     private final Clock clock = mock(Clock.class);
     private final Instant now = Instant.parse("2026-12-25T00:00:00Z");
-    private final KisCredentials input = new KisCredentials("MOCK", "dummy", "secret", "00000000", "01", "hts");
+    private final KisCredentials input = new KisCredentials("REAL", "dummy", "secret", "00000000", "01", "hts");
 
     private KisTokenProvider provider() throws Exception {
         when(clock.instant()).thenReturn(now);
