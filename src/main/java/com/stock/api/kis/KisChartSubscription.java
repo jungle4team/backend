@@ -1,0 +1,133 @@
+package com.stock.api.kis;
+
+import com.stock.api.market.model.MarketKey;
+import com.stock.api.market.model.MarketKey.Venue;
+import com.stock.api.market.recovery.MarketRecovery.Channel;
+import com.stock.api.market.stream.MarketEvent;
+import com.stock.api.market.stream.MarketSubscriptions.Lease;
+import com.stock.api.market.stream.SubscriptionKey;
+import java.time.LocalDate;
+import java.util.EnumMap;
+import java.util.Optional;
+
+/** One chart tab. All state changes use the same lock as the provider's socket callbacks. */
+public final class KisChartSubscription implements AutoCloseable {
+    public enum BookState { WAITING, READY, STALE, NO_CAPACITY, REJECTED, TIMED_OUT }
+    public record View(Venue selected, BookState state, Optional<MarketEvent.Book> book) {}
+
+    private final KisMarketProvider feed;
+    private final String symbol;
+    private final LocalDate day;
+    private final EnumMap<Venue, Lease> trades = new EnumMap<>(Venue.class);
+    private Lease active, candidate;
+    private Venue selected;
+    private BookState state;
+    private long deadline;
+    private boolean closed;
+
+    KisChartSubscription(KisMarketProvider feed, MarketKey initial) {
+        this.feed = feed;
+        symbol = initial.symbol();
+        day = initial.tradingDay();
+        try {
+            for (var venue : Venue.values()) trades.put(venue, feed.acquire(key(venue, Channel.TRADE)));
+            select(initial.venue());
+        } catch (RuntimeException failure) {
+            close();
+            throw failure;
+        }
+    }
+
+    private SubscriptionKey key(Venue venue, Channel channel) {
+        return new SubscriptionKey(feed.accountId(), new MarketKey(symbol, venue, day), channel);
+    }
+
+    /** Changing the visible venue never releases a trade lease. Re-select to retry a failed book. */
+    public View select(Venue venue) {
+        synchronized (feed) {
+            requireOpen();
+            var target = key(venue, Channel.BOOK);
+            if (candidate != null && candidate.key().equals(target)) return view();
+            discardCandidate();
+            selected = venue;
+            if (active != null && active.key().equals(target)) {
+                state = BookState.READY;
+            } else {
+                try {
+                    candidate = feed.acquire(target);
+                    state = BookState.WAITING;
+                    deadline = feed.bookDeadline();
+                    promoteIfReady();
+                } catch (KisMarketProvider.CapacityExceeded limit) {
+                    state = BookState.NO_CAPACITY;
+                }
+            }
+            return view();
+        }
+    }
+
+    /** The previous venue remains subscribed while waiting but is never exposed as the new book. */
+    public View view() {
+        synchronized (feed) {
+            requireOpen();
+            if (state != BookState.READY) return new View(selected, state, Optional.empty());
+            var book = feed.latestBook(active);
+            return new View(selected, book.isPresent() ? BookState.READY : BookState.STALE, book);
+        }
+    }
+
+    public boolean accepts(MarketEvent.Trade event) {
+        synchronized (feed) {
+            if (closed) return false;
+            var lease = trades.get(event.key().market().venue());
+            return lease.key().equals(event.key()) && lease.isCurrent(event.generation());
+        }
+    }
+
+    void onBook(SubscriptionKey key) {
+        if (candidate != null && candidate.key().equals(key)) promoteIfReady();
+    }
+
+    private void promoteIfReady() {
+        if (feed.latestBook(candidate).isEmpty()) return;
+        var previous = active;
+        active = candidate;
+        candidate = null;
+        state = BookState.READY;
+        if (previous != null) previous.close();
+    }
+
+    void rejected(SubscriptionKey key) {
+        if (candidate != null && candidate.key().equals(key)) {
+            discardCandidate();
+            state = BookState.REJECTED;
+        }
+    }
+
+    void expire(long now) {
+        if (candidate != null && now >= deadline) {
+            discardCandidate();
+            state = BookState.TIMED_OUT;
+        }
+    }
+
+    private void discardCandidate() {
+        if (candidate != null) candidate.close();
+        candidate = null;
+    }
+
+    private void requireOpen() {
+        if (closed) throw new IllegalStateException("Chart closed");
+    }
+
+    @Override public void close() {
+        synchronized (feed) {
+            if (closed) return;
+            closed = true;
+            feed.removeChart(this);
+            discardCandidate();
+            if (active != null) active.close();
+            trades.values().forEach(Lease::close);
+        }
+    }
+}

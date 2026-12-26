@@ -1,5 +1,6 @@
 package com.stock.api.kis;
 
+import com.stock.api.kis.KisChartSubscription.BookState;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.recovery.MarketRecovery.*;
@@ -25,9 +26,13 @@ class KisMarketProviderTest {
     private final List<WebSocket> sockets = new ArrayList<>();
     private final SubscriptionKey second = new SubscriptionKey(42L,
             new MarketKey("000660", MarketKey.Venue.KRX, DAY), Channel.TRADE);
-    private final KisMarketProvider feed = new KisMarketProvider(client, 42, "key", "secret",
+    private KisMarketProvider feed = provider(4);
+
+    private KisMarketProvider provider(int capacity) {
+        return new KisMarketProvider(client, 42, "key", "secret",
             new Policy(5000, 10000, 90000, 12000), () -> CompletableFuture.completedFuture("token"),
-            received::add, 4, Clock.fixed(OPEN.plusSeconds(30), KST), ms::get, false);
+            received::add, capacity, Clock.fixed(OPEN.plusSeconds(2), KST), ms::get, false);
+    }
 
     @BeforeEach void setup() {
         when(client.approval(any(), any())).thenReturn(CompletableFuture.completedFuture("test"));
@@ -269,5 +274,176 @@ class KisMarketProviderTest {
         assertTrue(fresh.isCurrent(event.generation()));
         assertFalse(retired.isCurrent(event.generation()));
         verify(sockets.getFirst(), never()).abort();
+    }
+
+    private void sendBook(Venue venue, boolean valid) {
+        int width = switch (venue) { case KRX -> 63; case NXT -> 62; case INTEGRATED -> 66; };
+        String tr = switch (venue) { case KRX -> "H0STASP0"; case NXT -> "H0NXASP0"; case INTEGRATED -> "H0UNASP0"; };
+        String[] row = new String[width];
+        Arrays.fill(row, "0");
+        row[0] = "005930"; row[1] = "090001";
+        row[3] = valid ? "101" : "0"; row[13] = "99"; row[23] = "10"; row[33] = "10";
+        if (venue == Venue.KRX) row[62] = "2";
+        peers.getLast().onText(sockets.getLast(), "0|" + tr + "|001|" + String.join("^", row), true);
+    }
+
+    private KisChartSubscription chart(int capacity) {
+        feed.close();
+        feed = provider(capacity);
+        var chart = feed.openChart(SAMSUNG);
+        feed.tick();
+        for (String tr : List.of("H0STCNT0", "H0NXCNT0", "H0UNCNT0")) assertEquals(tr, ack("005930", true));
+        if (capacity >= 4) {
+            assertEquals("H0STASP0", ack("005930", true));
+            sendBook(Venue.KRX, true);
+            assertEquals(BookState.READY, chart.view().state());
+        }
+        return chart;
+    }
+
+    @Test void switchesOnlyAfterAValidBookWithoutRestartingAnyTrades() {
+        var chart = chart(5);
+        var generations = new EnumMap<Venue, Long>(Venue.class);
+        for (var venue : Venue.values()) {
+            sendTrade(venue, 101);
+            var t = (MarketEvent.Trade) received.getLast();
+            assertTrue(chart.accepts(t));
+            generations.put(venue, t.generation());
+        }
+        var old = "H0STASP0";
+        for (var next : List.of(Venue.NXT, Venue.INTEGRATED, Venue.KRX)) {
+            var target = switch (next) {
+                case KRX -> "H0STASP0";
+                case NXT -> "H0NXASP0";
+                case INTEGRATED -> "H0UNASP0";
+            };
+            assertEquals(BookState.WAITING, chart.select(next).state());
+            assertTrue(chart.view().book().isEmpty());
+            assertEquals(target, ack("005930", true));
+            sendBook(next, false);
+            ms.addAndGet(350);
+            feed.tick();
+            assertTrue(sent.isEmpty(), "must keep old book until new one is usable");
+            assertTrue(chart.view().book().isEmpty());
+            sendBook(next, true);
+            assertEquals(next, chart.view().book().orElseThrow().key().market().venue());
+            assertEquals(old, ack("005930", false));
+            old = target;
+        }
+        for (var venue : Venue.values()) {
+            sendTrade(venue, 102);
+            var t = (MarketEvent.Trade) received.getLast();
+            assertEquals(venue, t.key().market().venue());
+            assertEquals(generations.get(venue), t.generation());
+        }
+        verify(client, times(3)).snapshot(any(), any(), any(), any());
+        assertEquals(1, peers.size());
+        chart.close();
+        verify(sockets.getFirst()).abort();
+    }
+
+    @Test void tabAndOrderReferencesSurviveChartSwitchAndTabClosure() {
+        var one = chart(5);
+        var other = feed.openChart(SAMSUNG);
+        var order = feed.acquire(key(Venue.KRX, Channel.BOOK));
+        var orderTrades = feed.acquire(TRADES);
+        assertEquals(BookState.READY, other.view().state());
+        one.select(Venue.NXT);
+        assertEquals("H0NXASP0", ack("005930", true));
+        sendBook(Venue.NXT, true);
+        other.close();
+        ms.addAndGet(350);
+        feed.tick();
+        assertTrue(sent.isEmpty());
+        one.close();
+        sendTrade(Venue.KRX, 101);
+        sendBook(Venue.KRX, true);
+        assertTrue(order.canEvaluate(((MarketEvent.Book) received.getLast()).generation()));
+        verify(sockets.getFirst(), never()).abort();
+        order.close();
+        orderTrades.close();
+        verify(sockets.getFirst()).abort();
+    }
+
+    @Test void insufficientCapacityDoesNotReleaseExistingSubscriptions() {
+        var chart = chart(4);
+        assertEquals(BookState.NO_CAPACITY, chart.select(Venue.NXT).state());
+        assertTrue(chart.view().book().isEmpty());
+        assertEquals(BookState.READY, chart.select(Venue.KRX).state());
+        ms.addAndGet(350);
+        feed.tick();
+        assertTrue(sent.isEmpty());
+        chart.close();
+        var onlyTrades = chart(3);
+        assertEquals(BookState.NO_CAPACITY, onlyTrades.view().state());
+        for (var venue : Venue.values()) {
+            sendTrade(venue, 101);
+            assertTrue(onlyTrades.accepts((MarketEvent.Trade) received.getLast()));
+        }
+        onlyTrades.close();
+        feed.close();
+        feed = provider(2);
+        assertThrows(KisMarketProvider.CapacityExceeded.class, () -> feed.openChart(SAMSUNG));
+        feed.tick();
+        assertEquals(2, peers.size(), "a failed open must not leak subscriptions");
+    }
+
+    @Test void supersededRequestsAndLateBooksCannotSelectTheWrongMarket() {
+        var chart = chart(5);
+        chart.select(Venue.NXT);
+        assertEquals("H0NXASP0", ack("005930", true));
+        chart.select(Venue.INTEGRATED);
+        sendBook(Venue.NXT, true);
+        assertEquals(BookState.WAITING, chart.view().state());
+        assertEquals("H0NXASP0", ack("005930", false));
+        assertEquals("H0UNASP0", ack("005930", true));
+        sendBook(Venue.INTEGRATED, true);
+        assertEquals("H0STASP0", ack("005930", false));
+        assertEquals(Venue.INTEGRATED, chart.view().book().orElseThrow().key().market().venue());
+        chart.select(Venue.NXT);
+        assertEquals(BookState.READY, chart.select(Venue.INTEGRATED).state());
+        ms.addAndGet(350);
+        feed.tick();
+        assertTrue(sent.isEmpty());
+    }
+
+    @Test void deniedOrSilentNewBookDoesNotInterruptTheOldStream() {
+        var chart = chart(5);
+        chart.select(Venue.NXT);
+        ms.addAndGet(350);
+        feed.tick();
+        assertTrue(sent.remove().contains("H0NXASP0"));
+        peers.getFirst().onText(sockets.getFirst(), """
+                {"header":{"tr_id":"H0NXASP0","tr_key":"005930"},"body":{"rt_cd":"1"}}
+                """, true);
+        assertEquals(BookState.REJECTED, chart.view().state());
+        assertEquals(BookState.READY, chart.select(Venue.KRX).state());
+        chart.select(Venue.INTEGRATED);
+        assertEquals("H0UNASP0", ack("005930", true));
+        ms.addAndGet(12000);
+        feed.tick();
+        assertEquals(BookState.TIMED_OUT, chart.view().state());
+        sendBook(Venue.KRX, true);
+        assertEquals(BookState.READY, chart.select(Venue.KRX).state());
+        assertEquals("H0UNASP0", ack("005930", false));
+        verify(sockets.getFirst(), never()).abort();
+    }
+
+    @Test void reconnectRestoresOnlyDesiredChannelsAndDoesNotExposeOldCachedBook() {
+        var chart = chart(5);
+        chart.select(Venue.NXT);
+        ack("005930", true);
+        sendBook(Venue.NXT, true);
+        ack("005930", false);
+        var old = chart.view().book().orElseThrow();
+        peers.getFirst().onError(sockets.getFirst(), new IllegalStateException());
+        assertTrue(chart.view().book().isEmpty());
+        ms.addAndGet(1000);
+        feed.tick();
+        for (String tr : List.of("H0STCNT0", "H0NXCNT0", "H0UNCNT0", "H0NXASP0"))
+            assertEquals(tr, ack("005930", true));
+        assertTrue(chart.view().book().isEmpty());
+        sendBook(Venue.NXT, true);
+        assertNotEquals(old.generation(), chart.view().book().orElseThrow().generation());
     }
 }
