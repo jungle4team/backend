@@ -47,6 +47,57 @@ class KisTokenProviderTests {
         verify(gateway, times(3)).issue(input);
     }
 
+    @Test void delayedRefreshCannotRestoreOldCredentialsAfterReconnect() throws Exception {
+        var tokens = provider();
+        var updated = new KisCredentials("REAL", "updated", "secret", "00000000", "01", "hts");
+        var fresh = new KisGateway.Token("fresh", now.plusSeconds(86400));
+        when(gateway.issue(input)).thenReturn(new KisGateway.Token("old", now.plusSeconds(600)));
+        when(gateway.issue(updated)).thenReturn(fresh);
+        tokens.get(1, 42, input);
+        record Reconnected(boolean created, long accountId) implements KisBalanceClient.ConnectionResult {}
+        tokens.connect(1, updated, token -> new Reconnected(false, 42));
+        assertThrows(ResponseStatusException.class, () -> tokens.get(1, 42, input));
+        assertSame(fresh, tokens.get(1, 42, updated));
+        verify(gateway, times(1)).issue(input);
+    }
+
+    @Test void connectionRetryIsScopedToUserKeyAndSecretAndDoesNotExtendLifetime() throws Exception {
+        var tokens = provider();
+        var corrected = new KisCredentials("REAL", "dummy", "secret", "00000001", "02", "hts");
+        var otherSecret = new KisCredentials("REAL", "dummy", "other", "00000001", "02", "hts");
+        var otherKey = new KisCredentials("REAL", "other", "secret", "00000001", "02", "hts");
+        when(gateway.issue(any())).thenAnswer(call -> new KisGateway.Token("fixture", now.plusSeconds(600)));
+        failValidation(tokens, 1, input);
+        when(clock.instant()).thenReturn(now.plusSeconds(59));
+        failValidation(tokens, 1, corrected);
+        verify(gateway, times(1)).issue(any());
+        failValidation(tokens, 2, corrected);
+        failValidation(tokens, 1, otherKey);
+        failValidation(tokens, 1, otherSecret);
+        verify(gateway, times(4)).issue(any());
+        when(clock.instant()).thenReturn(now.plusSeconds(60));
+        failValidation(tokens, 1, corrected);
+        verify(gateway, times(5)).issue(any());
+        assertTrue(tokens.dueAccounts().isEmpty());
+    }
+
+    private void failValidation(KisTokenProvider tokens, long user, KisCredentials credentials) {
+        assertThrows(IllegalArgumentException.class, () -> tokens.connect(user, credentials, token -> {
+            throw new IllegalArgumentException("account mismatch");
+        }));
+    }
+
+    @Test void expiredPendingTokenIsNotReusedByConnectionOrAccountReads() throws Exception {
+        var tokens = provider();
+        when(gateway.issue(input)).thenReturn(new KisGateway.Token("short", now.plusSeconds(5)),
+                new KisGateway.Token("retry", now.plusSeconds(3600)), new KisGateway.Token("read", now.plusSeconds(3600)));
+        failValidation(tokens, 1, input);
+        when(clock.instant()).thenReturn(now.plusSeconds(5));
+        failValidation(tokens, 1, input);
+        assertEquals("read", tokens.get(1, 42, input).value());
+        verify(gateway, times(3)).issue(input);
+    }
+
     @Test void temporaryFailureBacksOffAndNeverServesExpiredToken() throws Exception {
         var tokens = provider();
         var old = new KisGateway.Token("old", now.plusSeconds(600));

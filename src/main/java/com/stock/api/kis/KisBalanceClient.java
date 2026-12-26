@@ -1,5 +1,6 @@
 package com.stock.api.kis;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
@@ -12,8 +13,11 @@ import org.springframework.stereotype.Service;
 public class KisBalanceClient {
     public record Holding(String symbol, String name, long quantity, BigDecimal averagePriceKrw,
                           BigDecimal currentPriceKrw, BigDecimal dayChangePct, BigDecimal evaluationPnlKrw,
-                          BigDecimal returnPct) {}
+                          BigDecimal returnPct, BigDecimal evaluationAmountKrw,
+                          @Schema(description = "총평가금액 대비 종목 비중(%). 총평가금액이 0 이하면 null")
+                          BigDecimal weightPct) {}
     public record Balance(Instant fetchedAt, BigDecimal depositKrw, BigDecimal d2EstimatedDepositKrw,
+                          BigDecimal totalAssetsKrw, BigDecimal holdingsValueKrw, BigDecimal evaluationPnlKrw,
                           List<Holding> holdings) {}
     private final KisGateway gateway;
     private final KisTokenProvider tokens;

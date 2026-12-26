@@ -20,7 +20,8 @@ public class MockKisConfig {
             {"access_token":"sample-token","access_token_token_expired":"2099-01-01 00:00:00"}
             """;
     public static final String EMPTY = """
-            {"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"123456","prvs_rcdl_excc_amt":"0"}]}
+            {"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"123456","prvs_rcdl_excc_amt":"0",
+            "tot_evlu_amt":"0","evlu_amt_smtl_amt":"0","evlu_pfls_smtl_amt":"0"}]}
             """;
 
     public static class Stub implements AutoCloseable {

@@ -17,7 +17,7 @@ class BalanceController {
     }
 
     @GetMapping("/api/accounts/{accountId}/balance")
-    @Operation(summary = "내 실전계좌 예수금·D+2 추정 예수금·보유 종목 조회", tags = "계좌")
+    @Operation(summary = "내 실전계좌 총자산·예수금·D+2 추정 예수금·보유 종목 및 비중 조회", tags = "계좌")
     ApiResponse<BalanceService.BalanceResponse> balance(
             @Parameter(hidden = true) @RequestAttribute(AccountSession.ATTRIBUTE) AccountSession session,
             @PathVariable("accountId") long accountId) {

@@ -1,6 +1,7 @@
 package com.stock.api.kis;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 
 /** 허용된 읽기 작업만 추가한다. 호출자는 호스트, URL, 거래 ID, 인증 헤더를 지정할 수 없다. */
 public sealed interface KisReadRequest<T> {
@@ -12,16 +13,27 @@ public sealed interface KisReadRequest<T> {
         }
     }
 
+    // 토큰 재발급이나 연속 조회 도중 자정이 지나도 같은 영업일 범위로 조회한다.
+    final class TodayOrders implements KisReadRequest<KisOrderHistory> {
+        private final LocalDate date = LocalDate.now(KisOrderHistory.SEOUL);
+
+        @Override public KisOrderHistory execute(KisReadSession session) {
+            return session.dailyOrders(date);
+        }
+    }
+
     private static void requireSymbol(String symbol) {
-        if (symbol == null || !symbol.matches("[0-9]{6}")) {
+        if (symbol == null || !symbol.matches("[0-9A-Z]{6}")) {
             throw new IllegalArgumentException("국내주식 종목 코드를 확인하세요.");
         }
     }
 
-    record BuyingPower(String symbol, BigDecimal buyableAmountKrw, long buyableQuantity) {}
+    record LimitReference(long limitPriceKrw, BigDecimal buyableAmountKrw, long buyableQuantity) {}
+    record BuyingPower(String symbol, BigDecimal buyableAmountKrw, long buyableQuantity,
+                       LimitReference limitReference) {}
     record SellingPower(String symbol, long sellableQuantity) {}
 
-    /** 미수 없는 국내주식 매수 여력. 단가를 생략하면 시장가 기준으로 조회한다. */
+    /** 미수 없는 시장가 매수 여력. 지정가 결과는 전량 매수 한도로 사용할 수 없는 참고값이다. */
     record BuyableAmount(String symbol, Long limitPriceKrw) implements KisReadRequest<BuyingPower> {
         public BuyableAmount(String symbol) {
             this(symbol, null);

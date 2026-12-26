@@ -29,7 +29,7 @@ final class DefaultKisAuthenticatedClient implements KisAuthenticatedClient {
             var token = tokens.get(userId, accountId, input);
             try {
                 return request.execute(new KisReadSession(gateway, input, token));
-            } catch (KisGateway.TokenExpired expired) {
+            } catch (KisGateway.TokenRejected rejected) {
                 tokens.reject(userId, input, token);
             }
         }

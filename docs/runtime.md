@@ -57,19 +57,24 @@ public ApiResponse<HealthResponse> health() {
 
 | 상태 | code | 발생 예 |
 | --- | --- | --- |
-| 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류 |
+| 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류, 주문 가능량 조회의 잘못된 종목 코드·지정가 |
 | 400 | VALIDATION_FAILED | 요청 DTO 검증 실패 시 MethodArgumentNotValidException. 계좌 연결 시 environment가 REAL이 아닌 경우 포함 |
 | 401 | UNAUTHORIZED | MVC에서 로그인 세션이 없는 계좌 요청 등을 거부한 경우 |
-| 403 | FORBIDDEN | 필수 동의 누락, 계좌 연결 CSRF 오류, 한투 인증·접근 거부 |
+| 403 | CONSENT_REQUIRED | 계좌 요청에 필요한 필수 약관 동의 누락 |
+| 403 | CSRF_INVALID | 계좌 경로의 GET·HEAD·OPTIONS 외 요청에서 `X-CSRF-TOKEN`이 없거나 세션과 불일치 |
+| 403 | KIS_AUTH_FAILED | 한투가 앱 인증 정보 또는 접근 권한을 거부함 |
+| 403 | FORBIDDEN | 별도 코드가 없는 일반 접근 거부 |
 | 404 | NOT_FOUND | 리소스 없음. 타인·미존재·해제·기존 모의계좌도 동일하게 처리 |
 | 405 | METHOD_NOT_ALLOWED | 허용되지 않은 HTTP 메서드 |
 | 409 | CONFLICT | 같은 주문 요청 ID로 다른 주문 제출 |
 | 415 | UNSUPPORTED_MEDIA_TYPE | 요청 Content-Type 오류 |
 | 500 | INTERNAL_SERVER_ERROR | 처리하지 못한 서버 오류, 저장 키 누락·복호화 검증 실패 |
-| 502 | BAD_GATEWAY | 한투 통신·업무 실패, 필수 응답 누락 또는 형식 오류(예수금·D+2 추정 예수금 포함), 매매 가능량 응답의 종목 불일치·잘못된 수량, 반복 커서, 토큰 만료 재시도 실패 |
+| 502 | BAD_GATEWAY | 한투 통신·업무 실패, 필수 응답 누락 또는 형식 오류(예수금·D+2 추정 예수금·총평가금액 포함), 현재가 응답의 종목코드 누락·공백·불일치, 당일 주문 날짜 불일치·중복 주문번호, 매매 가능량 응답의 종목 불일치·잘못된 수량, 반복 커서, 무효·만료 토큰으로 재시도 후 재거부 |
 | 503 | SERVICE_UNAVAILABLE | 한투 호출량 제한, 토큰 재시도 대기 중 유효 토큰 없음, 서비스 일시 중단 |
 | 504 | GATEWAY_TIMEOUT | 한투 요청 시간 초과 |
 
 오류 코드를 추가하거나 변경할 때는 같은 PR에서 위 표에 HTTP 상태, 코드, 발생 조건을 반영하고 해당 API의 Swagger 응답과 테스트를 함께 갱신한다.
+
+한투 응답 오류는 서버에서 `KIS tr_id=TTTC8434R msg_cd=APBK1234` 형식으로 확인한다(가상 예시). 거래 ID는 서버가 선택한 값이며 발급 요청은 `TOKEN`으로 표시한다. 오류 코드는 영문 대문자 2~5자와 숫자 3~5자 형식만 기록한다. 코드 누락·형식 오류는 `UNKNOWN`으로 처리한다. 외부 응답 원문과 메시지, 키, 토큰, 계좌번호, 요청 URL은 남기지 않는다.
 
 컨트롤러에서 예상한 실패는 `throw new ResponseStatusException(HttpStatus.NOT_FOUND);`처럼 상태를 지정한다. 예외 메시지, SQL, 사용자 입력값은 응답에 포함하지 않는다. 이 형식은 Spring MVC에서 처리한 예외에 적용된다. 인증 필터에서 발생하는 401·403은 본문 없이 올 수 있으므로 HTTP 상태를 먼저 확인한다.

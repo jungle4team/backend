@@ -1,11 +1,15 @@
 package com.stock.api.kis;
 
+import com.stock.api.common.AccessDenied;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.*;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
@@ -25,7 +29,9 @@ class KisGateway {
     record Page(JsonNode body, String continuation) {
         @Override public String toString() { return "Page[redacted]"; }
     }
-    static final class TokenExpired extends RuntimeException {}
+    static final class TokenRejected extends RuntimeException {}
+
+    private static final Logger log = LoggerFactory.getLogger(KisGateway.class);
 
     private static final DateTimeFormatter EXPIRY = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss")
             .withResolverStyle(java.time.format.ResolverStyle.STRICT);
@@ -75,6 +81,21 @@ class KisGateway {
                 .queryParam("PRCS_DVSN", "00").queryParam("CTX_AREA_FK100", "{fk}")
                 .queryParam("CTX_AREA_NK100", "{nk}").encode().buildAndExpand(fk, nk).toUri();
         return read(uri, "TTTC8434R", input, token, next);
+    }
+
+    Page dailyOrders(KisCredentials input, Token token, LocalDate date, String fk, String nk, boolean next) {
+        String day = date.format(DateTimeFormatter.BASIC_ISO_DATE);
+        URI uri = UriComponentsBuilder.fromUri(origin)
+                .path("/uapi/domestic-stock/v1/trading/inquire-daily-ccld")
+                .queryParam("CANO", input.accountNumber()).queryParam("ACNT_PRDT_CD", input.productCode())
+                .queryParam("INQR_STRT_DT", day).queryParam("INQR_END_DT", day)
+                .queryParam("SLL_BUY_DVSN_CD", "00").queryParam("CCLD_DVSN", "00")
+                .queryParam("INQR_DVSN", "00").queryParam("INQR_DVSN_3", "00")
+                .queryParam("INQR_DVSN_1", "").queryParam("PDNO", "")
+                .queryParam("ORD_GNO_BRNO", "").queryParam("ODNO", "").queryParam("EXCG_ID_DVSN_CD", "ALL")
+                .queryParam("CTX_AREA_FK100", "{fk}").queryParam("CTX_AREA_NK100", "{nk}")
+                .encode().buildAndExpand(fk, nk).toUri();
+        return read(uri, "TTTC0081R", input, token, next);
     }
 
     Page buyableAmount(KisCredentials input, Token token, String symbol, Long limitPriceKrw) {
@@ -128,30 +149,33 @@ class KisGateway {
         try {
             var response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
             int status = response.statusCode();
-            if (status == 429 || status == 503) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
-            if (status == 504) throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT);
             JsonNode body;
             try {
                 body = json.readTree(response.body());
             } catch (tools.jackson.core.JacksonException e) {
-                if (status == 401 || status == 403) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-                throw invalid();
+                body = null;
             }
-            if ((status == 401 || status == 403) && (body == null || !body.isObject())) {
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            boolean parsed = body != null && body.isObject();
+            String code = parsed ? body.path("msg_cd").asString(body.path("error_code").asString("")) : "";
+            boolean rejected = "EGW00121".equals(code) || "EGW00123".equals(code);
+            boolean limited = "EGW00201".equals(code) || "EGW00133".equals(code);
+            boolean denied = "EGW00122".equals(code) || "EGW00102".equals(code) || "EGW00103".equals(code);
+            boolean success = parsed && (issuance ? body.hasNonNull("access_token")
+                    : "0".equals(body.path("rt_cd").asString("")));
+            if (status != 200 || !success || rejected || limited || denied) {
+                // 거래 ID는 서버가 정한 상수만 사용한다. 원문과 외부 메시지는 로그에 남기지 않는다.
+                log.warn("KIS tr_id={} msg_cd={}", request.headers().firstValue("tr_id").orElse("TOKEN"),
+                        code.matches("[A-Z]{2,5}[0-9]{3,5}") ? code : "UNKNOWN");
             }
-            if (body == null || !body.isObject()) throw invalid();
-            String code = body.path("msg_cd").asString(body.path("error_code").asString(""));
-            if ("EGW00201".equals(code) || "EGW00133".equals(code)) {
+            if (status == 429 || status == 503 || limited) {
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
             }
-            if (!issuance && "EGW00123".equals(code)) throw new TokenExpired();
-            if (status == 401 || status == 403 || status == 400 && issuance
-                    || "EGW00121".equals(code) || "EGW00122".equals(code)
-                    || "EGW00102".equals(code) || "EGW00103".equals(code)) {
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            if (status == 504) throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT);
+            if (!issuance && rejected) throw new TokenRejected();
+            if (status == 401 || status == 403 || status == 400 && issuance || denied || rejected) {
+                throw new AccessDenied(AccessDenied.Reason.KIS_AUTH_FAILED);
             }
-            if (status != 200 || !issuance && !"0".equals(required(body, "rt_cd"))) throw invalid();
+            if (status != 200 || !success) throw invalid();
             return new Page(body, response.headers().firstValue("tr_cont").orElse("").trim());
         } catch (HttpTimeoutException e) {
             throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT);
@@ -159,6 +183,14 @@ class KisGateway {
             Thread.currentThread().interrupt();
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         } catch (IOException e) {
+            throw invalid();
+        }
+    }
+
+    static BigDecimal decimal(JsonNode row, String field) {
+        try {
+            return new BigDecimal(required(row, field));
+        } catch (NumberFormatException e) {
             throw invalid();
         }
     }
