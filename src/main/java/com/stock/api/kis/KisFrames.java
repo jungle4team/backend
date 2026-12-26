@@ -4,6 +4,7 @@ import com.stock.api.market.recovery.MarketRecovery.Channel;
 import com.stock.api.market.model.TradeTick;
 import com.stock.api.market.model.OrderBook;
 import java.util.Map;
+import java.util.function.Function;
 import tools.jackson.databind.ObjectMapper;
 
 final class KisFrames {
@@ -17,20 +18,29 @@ final class KisFrames {
     }
 
     static String subscription(String approval, String symbol, Channel channel) {
+        return subscription(approval, symbol, channel, true);
+    }
+
+    static String subscription(String approval, String symbol, Channel channel, boolean register) {
         String tr = channel == Channel.TRADE ? "H0STCNT0" : "H0STASP0";
         return JSON.writeValueAsString(Map.of(
                 "header", Map.of("approval_key", approval, "custtype", "P",
-                        "tr_type", "1", "content-type", "utf-8"),
+                        "tr_type", register ? "1" : "2", "content-type", "utf-8"),
                 "body", Map.of("input", Map.of("tr_id", tr, "tr_key", symbol))));
     }
 
     static void read(String message, String symbol, Receiver receiver) {
+        route(message, receiver, key -> symbol.equals(key) ? receiver : null);
+    }
+
+    /** Dispatch each record in a batch independently. Unkeyed errors belong to the connection. */
+    static void route(String message, Receiver connection, Function<String, Receiver> lookup) {
         if (message.startsWith("{")) {
             var json = JSON.readTree(message);
             var header = json.path("header");
             String tr = header.path("tr_id").asString("");
             if (tr.equals("PINGPONG")) {
-                receiver.pong(message);
+                connection.pong(message);
                 return;
             }
             Channel channel = channel(tr);
@@ -39,7 +49,8 @@ final class KisFrames {
             boolean success = "0".equals(body.path("rt_cd").asString(""))
                     && "OPSP0000".equals(body.path("msg_cd").asString(""));
             String key = header.path("tr_key").asString("");
-            if (symbol.equals(key) || (!success && key.isEmpty())) receiver.ack(channel, success);
+            var receiver = key.isEmpty() && !success ? connection : lookup.apply(key);
+            if (receiver != null) receiver.ack(channel, success);
             return;
         }
         String[] parts = message.split("\\|", 4);
@@ -53,7 +64,8 @@ final class KisFrames {
             throw new IllegalArgumentException("Unexpected KIS record layout");
         }
         for (int i = 0; i < fields.length; i += width) {
-            if (!symbol.equals(fields[i])) continue;
+            var receiver = lookup.apply(fields[i]);
+            if (receiver == null) continue;
             var row = new KisQuote(fields, i);
             if (channel == Channel.TRADE) receiver.trade(row.trade());
             else receiver.book(row.book());
