@@ -226,4 +226,53 @@ class MarketRecoveryTest {
             id = other.poll().generation();
         }
     }
+
+    @Test void independentTradeUsesOnlyTradeBaselineAndChecksContinuityAfterSilence() {
+        var policy = new Policy(5000, 10000, 30000, 5000);
+        feed = new MarketRecovery(policy, () -> now, DAY, Channel.TRADE);
+        long id = feed.poll().generation();
+        feed.subscribed(id, Channel.BOOK, false);
+        assertEquals(State.SUBSCRIBING, feed.state());
+        feed.subscribed(id, Channel.TRADE, true);
+        var initial = feed.poll();
+        assertEquals(Action.FETCH_SNAPSHOT, initial.action());
+        assertFalse(feed.trade(id, tick(101, 1)));
+        feed.snapshot(initial, 100);
+        assertTrue(feed.trade(id, tick(102, 1)));
+        assertEquals(State.LIVE, feed.state());
+        assertFalse(feed.canEvaluate(id));
+        assertFalse(feed.book(id, book()));
+        now = 12000;
+        feed.heartbeat(id);
+        assertEquals(State.STALE, feed.state());
+        assertTrue(feed.trade(id, tick(103, 1)));
+        assertNull(feed.poll());
+        assertFalse(feed.trade(id, tick(105, 1)));
+        var repair = feed.poll();
+        assertEquals(Action.FETCH_SNAPSHOT, repair.action());
+        feed.snapshot(repair, 105);
+        assertTrue(feed.trade(id, tick(106, 1)));
+        assertEquals(Freshness.FRESH, feed.status().freshness());
+    }
+
+    @Test void independentBookRecoversOnFirstFrameWithoutTradeOrRest() {
+        feed = new MarketRecovery(new Policy(5000, 10000, 30000, 5000), () -> now, DAY, Channel.BOOK);
+        long id = feed.poll().generation();
+        feed.subscribed(id, Channel.BOOK, true);
+        assertNull(feed.poll());
+        assertFalse(feed.trade(id, tick(100, 1)));
+        assertTrue(feed.book(id, book()));
+        assertEquals(Freshness.FRESH, feed.status().freshness());
+        assertFalse(feed.canEvaluate(id));
+        feed.disconnected(id);
+        assertEquals(Action.CLOSE, feed.poll().action());
+        now = 1000;
+        long next = feed.poll().generation();
+        feed.subscribed(next, Channel.BOOK, true);
+        assertFalse(feed.book(id, book()));
+        assertEquals(Freshness.RECOVERING, feed.status().freshness());
+        assertTrue(feed.book(next, book()));
+        assertEquals(State.LIVE, feed.state());
+        assertNull(feed.poll());
+    }
 }
