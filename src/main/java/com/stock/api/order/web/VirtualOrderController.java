@@ -2,6 +2,7 @@ package com.stock.api.order.web;
 
 import com.stock.api.common.ApiError;
 import com.stock.api.common.ApiResponse;
+import com.stock.api.market.model.StockSymbol;
 import com.stock.api.order.application.OrderDraft.Terms;
 import com.stock.api.order.application.OrderJournal.Entry;
 import com.stock.api.order.application.VirtualOrderService;
@@ -37,8 +38,8 @@ public final class VirtualOrderController {
     public VirtualOrderController(VirtualOrderService service) { this.service = service; }
 
     private static Terms validate(Terms terms) {
-        if (terms == null || terms.clientOrderId() == null || terms.symbol() == null || terms.side() == null
-                || !terms.symbol().matches("[0-9]{6}") || terms.limitPrice() <= 0 || terms.quantity() <= 0
+        if (terms == null || terms.clientOrderId() == null || terms.side() == null
+                || !StockSymbol.valid(terms.symbol()) || terms.limitPrice() <= 0 || terms.quantity() <= 0
                 || terms.quantity() > Long.MAX_VALUE / terms.limitPrice())
             throw new IllegalArgumentException("Invalid terms");
         return terms;
