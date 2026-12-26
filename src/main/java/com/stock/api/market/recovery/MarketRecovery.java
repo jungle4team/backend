@@ -231,8 +231,9 @@ public final class MarketRecovery {
         long now = clock.getAsLong();
         if (!received(id, now) || !tradingDay.equals(tick.date())) return false;
         if (lastTradeTime != null && tick.time().isBefore(lastTradeTime)) return false;
-        lastTradeTime = tick.time();
         if (tick.phase() != MarketPhase.REGULAR) {
+            // A halt can be valid even when the cumulative volume has not changed.
+            lastTradeTime = tick.time();
             observe(tick.phase(), now);
             return true;
         }
@@ -263,6 +264,8 @@ public final class MarketRecovery {
             needsSnapshot = true;
             return false;
         }
+        // Rejected and buffered rows must not move the live ordering fence.
+        lastTradeTime = tick.time();
         volume = cumulative;
         tradeAt = now;
         hasTrade = true;
