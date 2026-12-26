@@ -17,7 +17,8 @@ final class KisChartRegistry {
     private final LongSupplier millis;
     private final Policy policy;
     private final Set<KisChartSubscription> charts = new HashSet<>();
-    private final Map<SubscriptionKey, MarketEvent.Book> latest = new HashMap<>();
+    private record CachedBook(MarketEvent.Book event, long seenAt) {}
+    private final Map<SubscriptionKey, CachedBook> latest = new HashMap<>();
 
     KisChartRegistry(MarketDataProvider feed, long scope, Policy policy, LongSupplier millis) {
         this.feed = feed;
@@ -45,15 +46,17 @@ final class KisChartRegistry {
     }
 
     void book(MarketEvent.Book event) {
-        latest.put(event.key(), event);
+        latest.put(event.key(), new CachedBook(event, millis.getAsLong()));
         for (var chart : charts) chart.onBook(event.key());
     }
 
     void forget(SubscriptionKey key) { latest.remove(key); }
 
     Optional<MarketEvent.Book> latestBook(Lease lease) {
-        var event = latest.get(lease.key());
-        if (event == null || !lease.isCurrent(event.generation()) || event.status().freshness() != Freshness.FRESH)
+        var cached = latest.get(lease.key());
+        if (cached == null || millis.getAsLong() - cached.seenAt() >= policy.channelMs()) return Optional.empty();
+        var event = cached.event();
+        if (!lease.isCurrent(event.generation()) || event.status().freshness() != Freshness.FRESH)
             return Optional.empty();
         var book = event.book();
         var ask = book.asks().getFirst();

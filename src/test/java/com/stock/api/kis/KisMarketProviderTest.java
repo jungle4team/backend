@@ -446,4 +446,28 @@ class KisMarketProviderTest {
         sendBook(Venue.NXT, true);
         assertNotEquals(old.generation(), chart.view().book().orElseThrow().generation());
     }
+
+    @Test void activeNxtTrafficDoesNotRefreshKrxPricesOrCauseFalseKrxOutages() {
+        var chart = chart(5);
+        var lease = feed.acquire(TRADES);
+        sendTrade(Venue.KRX, 101);
+        var original = (MarketEvent.Trade) received.getLast();
+        assertTrue(lease.canEvaluate(original.generation()));
+        for (int i = 0; i < 5; i++) {
+            ms.addAndGet(25_000);
+            sendTrade(Venue.NXT, 101 + i);
+            feed.tick();
+        }
+        assertEquals(BookState.STALE, chart.view().state());
+        assertTrue(lease.isCurrent(original.generation()));
+        assertFalse(lease.canEvaluate(original.generation()));
+        assertFalse(received.stream().anyMatch(MarketGap.class::isInstance));
+        sendTrade(Venue.KRX, 102);
+        assertEquals(original.generation(), ((MarketEvent.Trade) received.getLast()).generation());
+        assertFalse(lease.canEvaluate(original.generation()));
+        sendBook(Venue.KRX, true);
+        assertTrue(lease.canEvaluate(original.generation()));
+        verify(client, times(3)).snapshot(any(), any(), any(), any());
+        assertEquals(1, peers.size());
+    }
 }

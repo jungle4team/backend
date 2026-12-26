@@ -215,7 +215,7 @@ public final class KisMarketProvider implements MarketDataProvider {
         final KisFrames.Route route;
         final SubscriptionKey key;
         final MarketRecovery recovery;
-        long local, generation, updated, retryAfter;
+        long local, generation, updated, retryAfter, socketSignal;
         int users;
         boolean gapReported, registered, retry, twoSided;
 
@@ -248,6 +248,12 @@ public final class KisMarketProvider implements MarketDataProvider {
         }
 
         void poll() {
+            // Other markets may keep the shared transport busy for minutes while this venue is quiet.
+            // A transport heartbeat never updates tradeAt/bookAt or permits a stale order evaluation.
+            if (active.lastFrame != socketSignal) {
+                socketSignal = active.lastFrame;
+                recovery.heartbeat(local);
+            }
             for (var cmd = recovery.poll(); cmd != null; cmd = recovery.poll()) {
                 switch (cmd.action()) {
                     case CLOSE -> gap();
