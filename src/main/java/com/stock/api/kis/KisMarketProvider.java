@@ -10,7 +10,6 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.LocalDate;
-import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.LongSupplier;
@@ -30,7 +29,7 @@ public final class KisMarketProvider implements MarketDataProvider {
     private final int capacity;
     private final ScheduledExecutorService timer;
     private final Map<KisFrames.Route, Slot> slots = new LinkedHashMap<>();
-    private final Set<KisChartSubscription> charts = new HashSet<>();
+    private final KisChartRegistry charts;
     private final Deque<Request> queue = new ArrayDeque<>();
     private record Request(Slot slot, boolean register) {}
     private Request pending;
@@ -69,6 +68,7 @@ public final class KisMarketProvider implements MarketDataProvider {
         this.capacity = capacity;
         this.clock = clock;
         this.millis = millis;
+        charts = new KisChartRegistry(this, accountId, policy, millis);
         retryAt = sendAt = millis.getAsLong();
         timer = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("kis-account").factory());
         client.track(this);
@@ -85,25 +85,7 @@ public final class KisMarketProvider implements MarketDataProvider {
 
     /** Hold the three trade feeds for the tab lifetime. Only the displayed book changes. */
     public synchronized KisChartSubscription openChart(MarketKey initial) {
-        var chart = new KisChartSubscription(this, initial);
-        charts.add(chart);
-        return chart;
-    }
-
-    void removeChart(KisChartSubscription chart) { charts.remove(chart); }
-    long bookDeadline() { return millis.getAsLong() + policy.responseMs(); }
-
-    Optional<MarketEvent.Book> latestBook(Lease lease) {
-        var market = lease.key().market();
-        var slot = slots.get(new KisFrames.Route(market.symbol(), market.venue(), Channel.BOOK));
-        if (slot == null || slot.book == null || !slot.twoSided || !lease.isCurrent(slot.book.generation())
-                || slot.recovery.status().freshness() != Freshness.FRESH)
-            return Optional.empty();
-        var quotedAt = market.tradingDay().atTime(slot.book.book().time()).atZone(KST).toInstant();
-        var age = Duration.between(quotedAt, clock.instant());
-        if (quotedAt.isAfter(slot.book.receivedAt()) || age.isNegative() || age.toMillis() >= policy.channelMs())
-            return Optional.empty();
-        return Optional.of(slot.book);
+        return charts.open(initial);
     }
 
     @Override public synchronized Lease acquire(SubscriptionKey key) {
@@ -141,6 +123,7 @@ public final class KisMarketProvider implements MarketDataProvider {
                     released = true;
                     if (--owned.users > 0) return;
                     slots.remove(route, owned);
+                    charts.forget(key);
                     owned.recovery.stop();
                     if (slots.isEmpty()) detach();
                     else if (active != null) {
@@ -165,7 +148,7 @@ public final class KisMarketProvider implements MarketDataProvider {
         if (closed || slots.isEmpty()) return;
         long now = millis.getAsLong();
         try {
-            for (var chart : charts) chart.expire(now);
+            charts.expire();
             if (active == null) {
                 if (now < retryAt) return;
                 active = new Connection();
@@ -221,7 +204,7 @@ public final class KisMarketProvider implements MarketDataProvider {
         if (closed) return;
         closed = true;
         timer.shutdownNow();
-        List.copyOf(charts).forEach(KisChartSubscription::close);
+        charts.close();
         detach();
         slots.values().forEach(s -> s.recovery.stop());
         slots.clear();
@@ -232,7 +215,6 @@ public final class KisMarketProvider implements MarketDataProvider {
         final KisFrames.Route route;
         final SubscriptionKey key;
         final MarketRecovery recovery;
-        MarketEvent.Book book;
         long local, generation, updated, retryAfter;
         int users;
         boolean gapReported, registered, retry, twoSided;
@@ -315,9 +297,9 @@ public final class KisMarketProvider implements MarketDataProvider {
             updated = millis.getAsLong();
             twoSided = book.hasBothSides() && book.asks().getFirst().price() > book.bids().getFirst().price()
                     && book.asks().getFirst().quantity() > 0 && book.bids().getFirst().quantity() > 0;
-            this.book = new MarketEvent.Book(key, generation, clock.instant(), status(), book);
-            for (var chart : charts) chart.onBook(key);
-            publisher.publishEvent(this.book);
+            var event = new MarketEvent.Book(key, generation, clock.instant(), status(), book);
+            charts.book(event);
+            publisher.publishEvent(event);
         }
 
         public void ack(Channel c, boolean ok) { acknowledge(this, c, true, ok); }
@@ -333,7 +315,7 @@ public final class KisMarketProvider implements MarketDataProvider {
             queue.removeIf(r -> r.slot == slot);
             slot.retryAfter = millis.getAsLong() + 5000;
             slot.retry = true;
-            for (var chart : charts) chart.rejected(slot.key);
+            charts.rejected(slot.key);
             return;
         }
         if (pending.register != registering) return;

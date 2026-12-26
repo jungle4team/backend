@@ -4,6 +4,7 @@ import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.recovery.MarketRecovery.Channel;
 import com.stock.api.market.stream.MarketEvent;
+import com.stock.api.market.stream.MarketDataProvider;
 import com.stock.api.market.stream.MarketSubscriptions.Lease;
 import com.stock.api.market.stream.SubscriptionKey;
 import java.time.LocalDate;
@@ -15,7 +16,8 @@ public final class KisChartSubscription implements AutoCloseable {
     public enum BookState { WAITING, READY, STALE, NO_CAPACITY, REJECTED, TIMED_OUT }
     public record View(Venue selected, BookState state, Optional<MarketEvent.Book> book) {}
 
-    private final KisMarketProvider feed;
+    private final MarketDataProvider feed;
+    private final KisChartRegistry registry;
     private final String symbol;
     private final LocalDate day;
     private final EnumMap<Venue, Lease> trades = new EnumMap<>(Venue.class);
@@ -25,8 +27,9 @@ public final class KisChartSubscription implements AutoCloseable {
     private long deadline;
     private boolean closed;
 
-    KisChartSubscription(KisMarketProvider feed, MarketKey initial) {
-        this.feed = feed;
+    KisChartSubscription(KisChartRegistry registry, MarketKey initial) {
+        this.registry = registry;
+        this.feed = registry.feed;
         symbol = initial.symbol();
         day = initial.tradingDay();
         try {
@@ -39,7 +42,7 @@ public final class KisChartSubscription implements AutoCloseable {
     }
 
     private SubscriptionKey key(Venue venue, Channel channel) {
-        return new SubscriptionKey(feed.accountId(), new MarketKey(symbol, venue, day), channel);
+        return new SubscriptionKey(registry.scope, new MarketKey(symbol, venue, day), channel, feed.source());
     }
 
     /** Changing the visible venue never releases a trade lease. Re-select to retry a failed book. */
@@ -56,7 +59,7 @@ public final class KisChartSubscription implements AutoCloseable {
                 try {
                     candidate = feed.acquire(target);
                     state = BookState.WAITING;
-                    deadline = feed.bookDeadline();
+                    deadline = registry.deadline();
                     promoteIfReady();
                 } catch (KisMarketProvider.CapacityExceeded limit) {
                     state = BookState.NO_CAPACITY;
@@ -71,7 +74,7 @@ public final class KisChartSubscription implements AutoCloseable {
         synchronized (feed) {
             requireOpen();
             if (state != BookState.READY) return new View(selected, state, Optional.empty());
-            var book = feed.latestBook(active);
+            var book = registry.latestBook(active);
             return new View(selected, book.isPresent() ? BookState.READY : BookState.STALE, book);
         }
     }
@@ -89,7 +92,7 @@ public final class KisChartSubscription implements AutoCloseable {
     }
 
     private void promoteIfReady() {
-        if (feed.latestBook(candidate).isEmpty()) return;
+        if (registry.latestBook(candidate).isEmpty()) return;
         var previous = active;
         active = candidate;
         candidate = null;
@@ -124,7 +127,7 @@ public final class KisChartSubscription implements AutoCloseable {
         synchronized (feed) {
             if (closed) return;
             closed = true;
-            feed.removeChart(this);
+            registry.remove(this);
             discardCandidate();
             if (active != null) active.close();
             trades.values().forEach(Lease::close);

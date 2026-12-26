@@ -113,7 +113,9 @@ class MarketDataProviderTest {
             assertEquals(List.of(10L, 501L, 880L, 99L, 9L, 11L),
                     events.stream().map(e -> e.tick().cumulativeVolume()).toList());
             assertFalse(events.get(4).status().canEvaluate());
-            assertTrue(events.getLast().status().canEvaluate());
+            assertEquals(com.stock.api.market.recovery.MarketRecovery.Freshness.FRESH,
+                    events.getLast().status().freshness());
+            assertFalse(events.getLast().status().canEvaluate(), "A trade-only chart must not authorize orders");
         }
     }
 
@@ -209,6 +211,38 @@ class MarketDataProviderTest {
             assertNull(replay.failure());
             assertEquals(56118, counts[0]);
             assertEquals(26919, counts[1]);
+        }
+    }
+
+    @Test void chartUsesThreeReplayTradesAndOnlyRetainsThePreviousBookUntilSwitch() throws Exception {
+        var events = new ArrayList<MarketEvent>();
+        var path = tape(row(0, 1, Venue.KRX, "005930", false, 9),
+                row(0, 1, Venue.NXT, "005930", false, 10),
+                trade(1, 1, 10), row(1, 1, Venue.NXT, "005930", true, 11),
+                row(1, 1, Venue.INTEGRATED, "005930", true, 21),
+                row(2, 1, Venue.KRX, "005930", false, 10),
+                row(3, 1, Venue.NXT, "005930", false, 11),
+                row(4, 1, Venue.KRX, "005930", false, 10),
+                trade(5, 1, 11), trade(30, 1, 12));
+        try (var replay = new ReplayMarketProvider(path, 1, POLICY, e -> events.add((MarketEvent) e));
+             var chart = replay.openChart(SAMSUNG)) {
+            replay.advance(Duration.ofSeconds(1));
+            assertEquals(4, events.size());
+            assertEquals(BOOKS, chart.view().book().orElseThrow().key());
+            assertTrue(events.stream().filter(MarketEvent.Trade.class::isInstance)
+                    .map(MarketEvent.Trade.class::cast).allMatch(chart::accepts));
+            assertEquals(KisChartSubscription.BookState.WAITING, chart.select(Venue.NXT).state());
+            replay.advance(Duration.ofSeconds(1));
+            assertEquals(BOOKS, events.getLast().key());
+            assertTrue(chart.view().book().isEmpty());
+            replay.advance(Duration.ofSeconds(3));
+            assertEquals(Venue.NXT, chart.view().book().orElseThrow().key().market().venue());
+            assertEquals(7, events.size());
+            assertEquals(TRADES, events.getLast().key());
+            assertFalse(events.getLast().status().canEvaluate());
+            chart.select(Venue.INTEGRATED);
+            replay.advance(Duration.ofSeconds(13));
+            assertEquals(KisChartSubscription.BookState.TIMED_OUT, chart.view().state());
         }
     }
 }

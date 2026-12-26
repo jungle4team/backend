@@ -43,6 +43,7 @@ public final class ReplayMarketProvider implements MarketDataProvider {
     private final Map<SubscriptionKey, Integer> subscriptions = new HashMap<>();
     private final Map<MarketKey, ReplayState> states = new HashMap<>();
     private final Policy policy;
+    private final KisChartRegistry charts;
     private Row next;
     private long generation;
     private ScheduledExecutorService player;
@@ -73,6 +74,7 @@ public final class ReplayMarketProvider implements MarketDataProvider {
                 if (next == null) throw new IllegalArgumentException("No frames at or after start");
             }
             clock = new ReplayClock(next.at());
+            charts = new KisChartRegistry(this, scope, policy, clock::millis);
         } catch (RuntimeException e) {
             input.close();
             throw e;
@@ -105,6 +107,10 @@ public final class ReplayMarketProvider implements MarketDataProvider {
         }
     }
 
+    public synchronized KisChartSubscription openChart(MarketKey initial) {
+        return charts.open(initial);
+    }
+
     @Override public synchronized Lease acquire(SubscriptionKey key) {
         if (closed || finished()) throw new IllegalStateException("Inactive playback");
         if (key.source() != source() || key.accountId() != scope || !tradingDay.equals(key.market().tradingDay()))
@@ -121,7 +127,7 @@ public final class ReplayMarketProvider implements MarketDataProvider {
             public boolean canEvaluate(long id) {
                 synchronized (ReplayMarketProvider.this) {
                     var state = states.get(key.market());
-                    return isCurrent(id) && state != null && state.status().canEvaluate();
+                    return isCurrent(id) && state != null && state.status(key.channel()).canEvaluate();
                 }
             }
             public void close() {
@@ -129,6 +135,11 @@ public final class ReplayMarketProvider implements MarketDataProvider {
                     if (released) return;
                     released = true;
                     subscriptions.computeIfPresent(key, (k, n) -> n == 1 ? null : n - 1);
+                    if (!subscriptions.containsKey(key)) {
+                        charts.forget(key);
+                        var state = states.get(key.market());
+                        if (state != null) state.release(key.channel());
+                    }
                 }
             }
         };
@@ -172,6 +183,7 @@ public final class ReplayMarketProvider implements MarketDataProvider {
         try {
             while (!closed && next != null && !next.at().isAfter(target)) {
                 clock.advanceTo(next.at());
+                charts.expire();
                 if (generation != next.gen()) {
                     generation = next.gen();
                     states.clear();
@@ -182,7 +194,10 @@ public final class ReplayMarketProvider implements MarketDataProvider {
             if (next == null) {
                 pause();
                 input.close();
-            } else if (!closed) clock.advanceTo(target);
+            } else if (!closed) {
+                clock.advanceTo(target);
+                charts.expire();
+            }
         } catch (IOException e) {
             fail(new UncheckedIOException(e));
         } catch (RuntimeException e) {
@@ -198,6 +213,9 @@ public final class ReplayMarketProvider implements MarketDataProvider {
 
     private void publish(Row row) {
         var market = new MarketKey(row.fields()[0], row.venue(), tradingDay);
+        var channel = "trade".equals(row.type()) ? Channel.TRADE : Channel.BOOK;
+        var key = new SubscriptionKey(scope, market, channel, source());
+        if (!subscriptions.containsKey(key)) return;
         var state = states.computeIfAbsent(market, ignored -> new ReplayState());
         var quote = new KisQuote(row.fields(), 0);
         if ("trade".equals(row.type())) {
@@ -205,15 +223,13 @@ public final class ReplayMarketProvider implements MarketDataProvider {
             if (!tradingDay.equals(tick.date()) || tick.price() <= 0 || tick.quantity() <= 0
                     || tick.cumulativeVolume() < tick.quantity()) throw new IllegalArgumentException("Invalid tick");
             var status = state.trade(tick);
-            var key = new SubscriptionKey(scope, market, Channel.TRADE, source());
-            if (subscriptions.containsKey(key)) publisher.publishEvent(
-                    new MarketEvent.Trade(key, generation, row.at(), status, tick));
+            publisher.publishEvent(new MarketEvent.Trade(key, generation, row.at(), status, tick));
         } else {
-            var book = quote.book();
+            var book = quote.book(row.venue());
             state.book(book);
-            var key = new SubscriptionKey(scope, market, Channel.BOOK, source());
-            if (subscriptions.containsKey(key)) publisher.publishEvent(
-                    new MarketEvent.Book(key, generation, row.at(), state.status(), book));
+            var event = new MarketEvent.Book(key, generation, row.at(), state.status(channel), book);
+            charts.book(event);
+            publisher.publishEvent(event);
         }
     }
 
@@ -221,40 +237,50 @@ public final class ReplayMarketProvider implements MarketDataProvider {
     private final class ReplayState {
         private long volume = -1;
         private Instant tradeAt, bookAt;
-        private MarketPhase phase = MarketPhase.UNKNOWN;
+        private MarketPhase tradePhase = MarketPhase.UNKNOWN, bookPhase = MarketPhase.UNKNOWN;
         private boolean twoSided;
 
         Status trade(TradeTick tick) {
             // Retain out-of-order rows for candle reconstruction, but never trigger from them.
             if (tick.phase() == MarketPhase.REGULAR && tick.cumulativeVolume() <= volume)
-                return new Status(Connection.CONNECTED, phase, Freshness.STALE, false);
+                return new Status(Connection.CONNECTED, tradePhase, Freshness.STALE, false);
             boolean gap = volume >= 0 && tick.cumulativeVolume() - volume != tick.quantity();
             volume = Math.max(volume, tick.cumulativeVolume());
-            phase = tick.phase();
-            if (gap || phase != MarketPhase.REGULAR) {
-                tradeAt = bookAt = null;
-            } else tradeAt = clock.instant();
-            return status();
+            tradePhase = tick.phase();
+            if (gap || tradePhase != MarketPhase.REGULAR) twoSided = false;
+            tradeAt = gap ? null : clock.instant();
+            return status(Channel.TRADE);
         }
 
         void book(OrderBook book) {
-            if (phase == MarketPhase.HALTED) return;
-            phase = book.phase();
-            twoSided = book.hasBothSides();
-            if (phase != MarketPhase.REGULAR) tradeAt = bookAt = null;
-            else bookAt = clock.instant();
+            bookPhase = book.phase();
+            twoSided = book.hasBothSides() && book.asks().getFirst().price() > book.bids().getFirst().price()
+                    && book.asks().getFirst().quantity() > 0 && book.bids().getFirst().quantity() > 0;
+            bookAt = clock.instant();
         }
 
-        Status status() {
-            boolean ready = tradeAt != null && bookAt != null;
+        void release(Channel channel) {
+            if (channel == Channel.TRADE) {
+                tradeAt = null;
+                volume = -1;
+            } else bookAt = null;
+        }
+
+        Status status(Channel channel) {
+            var last = channel == Channel.TRADE ? tradeAt : bookAt;
+            var phase = channel == Channel.TRADE ? tradePhase : bookPhase;
+            var freshness = last == null ? Freshness.RECOVERING
+                    : Duration.between(last, clock.instant()).toMillis() >= policy.channelMs()
+                    ? Freshness.STALE : Freshness.FRESH;
+            boolean ready = tradeAt != null && bookAt != null && twoSided
+                    && tradePhase == MarketPhase.REGULAR && bookPhase == MarketPhase.REGULAR;
             if (ready) {
                 long tradeAge = Duration.between(tradeAt, clock.instant()).toMillis();
                 long bookAge = Duration.between(bookAt, clock.instant()).toMillis();
                 ready = Math.min(tradeAge, bookAge) < policy.quietMs()
                         && Math.max(tradeAge, bookAge) < policy.channelMs();
             }
-            return new Status(Connection.CONNECTED, phase, ready ? Freshness.FRESH : Freshness.RECOVERING,
-                    ready && twoSided && phase == MarketPhase.REGULAR);
+            return new Status(Connection.CONNECTED, phase, freshness, ready);
         }
     }
 
@@ -262,6 +288,7 @@ public final class ReplayMarketProvider implements MarketDataProvider {
         if (closed) return;
         closed = true;
         pause();
+        charts.close();
         subscriptions.clear();
         states.clear();
         try { input.close(); }

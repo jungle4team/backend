@@ -6,6 +6,8 @@
 
 ### 차트 탭
 
+`KisMarketProvider`와 `ReplayMarketProvider` 모두 아래 호출을 지원한다. 녹화 재생은 같은 파일의 구독 채널만 사용한다. 호가 전환 제한 시간도 재생 시계로 계산하므로 일시 정지 중에는 줄어들지 않는다. 파일에 해당 시장이 없으면 다른 시장 호가로 대체하지 않는다.
+
 ```java
 // 탭이 닫힐 때까지 이 객체를 유지한다. 공급자와 영업일은 서버에서 결정한다.
 var chart = provider.openChart(new MarketKey("005930", MarketKey.Venue.KRX, tradingDay));
