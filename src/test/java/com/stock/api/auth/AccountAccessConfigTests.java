@@ -2,7 +2,7 @@ package com.stock.api.auth;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import com.stock.api.common.AccessDenied;
+import com.stock.api.common.exception.AccessDenied;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;

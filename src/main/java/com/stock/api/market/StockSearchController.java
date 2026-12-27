@@ -1,7 +1,7 @@
 package com.stock.api.market;
 
-import com.stock.api.common.ApiError;
-import com.stock.api.common.ApiResponse;
+import com.stock.api.common.response.ApiError;
+import com.stock.api.common.response.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
