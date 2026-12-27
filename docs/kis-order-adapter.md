@@ -5,7 +5,7 @@
 ## 전송 범위
 
 - KRX 지정가는 KisLiveOrders → LiveOrderGuard → KisOrderChannels → KisOrderAdapter → KisOrderHttp 순서로 검증한다. 검증된 로그인·잠금·장 상태 정책과 공유 채널의 forUser 함수를 서버에서 주입해야 한다.
-- KRX 시장가와 정정·취소의 HTTP 요청 형식, 주문 키와 잔량 확인은 [모의 HTTP 테스트](../src/test/java/com/stock/api/kis/KisOrderHttpTest.java)에서 확인했다. KisLiveActions와 JdbcLiveActions가 V9 원장에 초안과 원주문 관계를 저장한다. 전송 전 사용자 확인과 한도 재검증을 거치며 같은 계좌의 지정가 주문과 전송 순서를 공유한다.
+- KRX 시장가와 정정·취소의 HTTP 요청 형식, 주문 키와 잔량 확인은 [모의 HTTP 테스트](../src/test/java/com/stock/api/kis/KisOrderHttpTest.java)에서 확인했다. KisLiveActions와 JdbcLiveActions가 V10 원장에 초안과 원주문 관계를 저장한다. 전송 전 사용자 확인과 한도 재검증을 거치며 같은 계좌의 지정가 주문과 전송 순서를 공유한다.
 
 ## D와 F의 연결 지점
 

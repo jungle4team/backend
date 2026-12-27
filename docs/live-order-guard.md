@@ -1,15 +1,25 @@
 # 실전 주문 전 검증
 
-`LiveOrderGuard`는 서버 내부에서만 생성한다. KisLiveOrders에서 가드와 전송 채널을 연결하며 자동 등록하지 않는다. 기본 `Checks.mode()`는 DISABLED다. 서버가 인증 세션과 실행 환경을 확인해 명시적으로 LIVE를 반환하는 경우에만 호출한다. 재생·가상 세션은 각 전용 서비스에서 끝내고 실패해도 실전으로 전환하지 않는다. 클라이언트가 모드나 계좌 경로를 지정할 수 없다.
+`LiveOrderGuard`는 서버 내부에서만 생성한다. 명시적으로 활성화한 local 환경에서 KisLiveOrders가 가드와 계좌별 전송 채널을 연결한다. 기본 `Checks.mode()`는 DISABLED다. 서버가 인증 세션과 실행 환경을 확인해 명시적으로 LIVE를 반환하는 경우에만 호출한다. 재생·가상 세션은 각 전용 서비스에서 끝내고 실패해도 실전으로 전환하지 않는다. 클라이언트가 모드나 계좌 경로를 지정할 수 없다.
 
 ## KRX 거래일과 장 상태
 
-[기능명세서의 장 마감 처리](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b#bf416ff2a1144e39bd66518ab0dfab3f)에 따라 실전 주문은 서울 시각과 현재 장 상태를 검사한다. 녹화 시연은 기존 재생 시계를 사용한다. [자동 잠금](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b#c66b2fbfc3664c03a174c372a90355ce)은 30분 미사용 시 잠그고 재인증 시 해제하는 별도 요구사항이다. 이 변경은 잠금 처리나 인증 수명을 변경하지 않는다.
+[기능명세서의 장 마감 처리](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b#bf416ff2a1144e39bd66518ab0dfab3f)에 따라 실전 주문은 서울 시각과 현재 장 상태를 검사한다. 녹화 시연은 기존 재생 시계를 사용한다. [자동 잠금](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b#c66b2fbfc3664c03a174c372a90355ce)은 로그인 세션에서 30분 동안 주문 활동이 없으면 작동한다. 인증과 CSRF 검사를 통과한 본인 계좌의 초안·제출 요청을 활동으로 센다. 시세·알림·조회는 시간을 연장하지 않는다. 만료되면 HTTP 403 ORDER_LOCKED를 반환한다. 재인증이 성공하면 로그인 담당 경로에서 새 AccountSession을 발급해야 한다. 계좌의 서버 잠금은 그대로 유지된다.
 
 1. [KrxOrderMarket](../src/main/java/com/stock/api/auth/KrxOrderMarket.java)은 주문 계좌에서 [국내휴장일조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/chk_holiday/chk_holiday.py)의 당일 opnd_yn을 검사한다. Y일 때만 다음 단계로 진행한다. 한국 거래일과 주문 거래일도 일치해야 한다.
-2. 서버에 확인된 정규장 시간표를 날짜별로 설정한다. 예를 들어 테스트에서는 `market.krx.sessions[2026-12-24].open=09:00`과 `market.krx.sessions[2026-12-24].close=15:30`을 사용한다. 시작 시각은 포함하고 종료 시각은 제외한다. 실제 시간표는 배포 설정에 포함하지 않았다. 누락된 날은 차단하고 다음 개장 시각도 근거가 없으면 null을 반환한다.
+2. 서버에 확인된 정규장 시간표를 날짜별로 설정한다. 예를 들어 테스트에서는 `market.krx.sessions[2026-12-24].open=09:00`과 `market.krx.sessions[2026-12-24].close=15:30`을 사용한다. 시작 시각은 포함하고 종료 시각은 제외한다. [시간표](../src/main/resources/krx-regular-sessions.properties)는 [KRX 정규장](https://regulation.krx.co.kr/contents/RGL/03/03010100/RGL03010100T1.jsp)과 [연말·연초 일정](https://kind.krx.co.kr/external/2026/12/17/000119/20261216003059/99303.htm)에 따라 2026-12-28~30 및 2027-01-04~06의 6거래일을 제공한다. 1월 4일은 10시 개장이다. 기간 연장이나 공지 변경 시 날짜별 설정을 추가·수정한다. 누락된 날은 차단하고 다음 개장 시각도 근거가 없으면 null을 반환한다.
 3. 한투 현재가로 일시 정지 여부와 상·하한가를 읽고, [호가 응답](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_asking_price_exp_ccn/chk_inquire_asking_price_exp_ccn.py)에서 장 운영 코드와 호가 접수 시각을 확인한다. 종목과 응답에 포함된 영업일을 대조한다. 날짜가 생략된 경우에도 당일의 동일 계좌·종목 KRX 실시간 체결과 호가 구독이 모두 정상이어야 한다.
 4. 지정가·시장가·정정·취소 제출 시 주문 가능량 등 사전 조회와 함께 시세를 다시 읽는다. 전송 슬롯을 확보한 뒤에는 외부 조회 없이 현시각·시세 경과 시간·공급자 상태·계좌·한도를 재검사한다. 신선도는 현재가 요청 시작과 호가 시각 중 이른 쪽을 사용한다. 장 마감, 거래 정지, 단절, 시세 복구 중이거나 응답이 불확실하면 전송하지 않는다.
+
+5. 시장가 신규·정정은 초안, 제출 사전 검사, 가능량 조회 후 전송 준비 단계에서 KRX 종목·영업일에 맞는 VI를 조회한다. 발동이면 409 VI_ACTIVE로 지정가 확인을 안내한다. 미확인·빈 응답·조회 실패는 409 VI_UNCONFIRMED로 차단한다. 실제 장중 빈 결과가 의미하는 바는 검증 대상이다. 취소와 지정가에는 이 VI 검사를 적용하지 않는다.
+
+## 서버 정책
+
+[LiveTradingConfiguration](../src/main/java/com/stock/api/auth/LiveTradingConfiguration.java)은 local에서 orders.live.enabled가 true일 때만 등록하며 prod·demo·mock-orders와 함께 실행하지 않는다. 기본은 비활성이다. 계좌마다 전송 채널을 재사용한다. orders.live.max-age 기본값은 3초이며 양수로 최대 5초까지 허용한다. orders.live.refusal-codes에 등록한 명확한 거부 코드만 확정 거부로 해석한다. 기본 목록은 비어 있다.
+
+- [V12](../src/main/resources/db/migration/V12__live_trading_permissions.sql)은 권한 데이터를 자동 생성하지 않는다. 내부 운영 정책에서 회원·거래일별 live_buy_limits, 실계좌별 live_trading_permissions와 종목별 live_symbol_limits를 관리한다. 권한이 없거나 locked가 true면 차단한다. 외부 주문 요청으로 잠금과 한도를 변경할 수 없다.
+- 허용 종목이어도 활성 종목 마스터에서 KOSPI·KOSDAQ 보통주 또는 우선주 한 건으로 확인해야 한다. 주문 수량은 종목별 상한 이내여야 한다. 지정가는 [유가증권시장](https://regulation.krx.co.kr/contents/RGL/03/03010100/RGL03010100T3.jsp)과 [코스닥시장](https://regulation.krx.co.kr/contents/RGL/03/03020100/RGL03020100.jsp)의 가격대별 호가 단위를 사용한다.
+- 당일 권한과 세션 상태를 전송 직전 다시 검사한다. 잠금 상태에서도 주문 결과 조회와 [접수 대조](live-receipt-recovery.md)가 가능하다. 새 취소 요청은 기존 정책대로 잠금을 검사한다.
 
 ## 연결 계약
 
@@ -32,4 +42,4 @@
 2. 잔고 조회 후 매수·매도 모두 `requireClaim`으로 해당 초안과 SUBMITTING 상태를 재확인한다. 매수 시 `limitsForClaim`은 선점한 초안이 여전히 유효한지 확인하고 최신 정책·손실·사용량을 읽는다. 사용량에서 **자기 예약 금액과 횟수만 제외**하고 다른 예약은 유지한다. 다시 예약하지 않는다. 시장과 소유권·잠금·모드·만료도 재검사한다. 전송 전 실패는 아직 동일한 선점이 유효할 때만 `blocked`로 종결한다. 이미 UNKNOWN이거나 접수된 주문의 예약은 해제하지 않는다.
 3. 전송은 한 번만 한다. 응답 불일치나 예외는 UNKNOWN으로 남기고 예약을 유지한다. 기록 실패로 남은 SUBMITTING도 같은 키로 재제출하지 않는다. `record`는 접수 참조를 주문 키와 함께 유일하게 저장하고 체결 대조 전까지 예약을 유지한다. 명시적 거부도 키를 재사용할 수 없다. 커밋 결과가 불명확한 경우 `unknown`은 이미 저장된 접수·거부·체결 상태를 덮어쓰지 않는다. 어댑터 메모리의 중복 방지는 재시작이나 다중 인스턴스에 적용되지 않는다. 복구 담당 서비스가 `find`로 조회하며 조회 결과가 비어도 재전송하지 않는다.
 
-[DB 저널과 매수 한도](minhee-storage.md)는 JdbcLiveOrderJournal이 구현한다. 계좌·시세 어댑터, 인증된 제출 진입점, 한투 전송 및 복구 서비스 연결은 남아 있다. 검증과 외부 전송 사이의 상태 변경을 원자적으로 묶을 수 없으므로 전송 단계에서 대기열에 넣거나 자동 재시도하지 않는다. 단위 테스트는 메모리 대역으로 호출 순서를 검사한다. PostgreSQL 테스트는 중복 선점과 동시 한도 검사를 확인한다. 실제 한투 전송은 수행하지 않는다.
+[DB 저널과 매수 한도](minhee-storage.md)는 JdbcLiveOrderJournal이 구현한다. 계좌·시세 어댑터와 제출·복구 경로는 [통합 조건](after27-integration.md)을 따른다. 검증과 외부 전송 사이의 상태 변경을 원자적으로 묶을 수 없으므로 전송 단계에서 대기열에 넣거나 자동 재시도하지 않는다. 단위 테스트는 메모리 대역으로 호출 순서를 검사한다. PostgreSQL 테스트는 중복 선점과 동시 한도 검사를 확인한다. 실제 한투 전송은 수행하지 않는다.

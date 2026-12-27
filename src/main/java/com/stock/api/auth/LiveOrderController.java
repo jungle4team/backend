@@ -81,6 +81,7 @@ public final class LiveOrderController {
             account = new BrokerAccount(accountId);
             if (mode() != Mode.LIVE) throw new SecurityException();
             accounts.requireOwnedAccount(currentUserId(), accountId);
+            if ("POST".equals(http.getMethod()) && !login.beginOrderInteraction()) throw new OrderIdle();
             changes = new KisLiveActions(this, accounts, actions, server.clock(), server.maxAge(), reads, server.channels());
             orders = new KisLiveOrders(this, accounts, limits, server.clock(), server.maxAge(), reads, server.channels()::forUser);
         }
@@ -93,7 +94,7 @@ public final class LiveOrderController {
         }
         public Mode mode() { return server.rules().mode(); }
         public boolean tradingLocked(long userId, BrokerAccount target) {
-            return !account.equals(target) || server.rules().locked(userId, target);
+            return login.ordersLocked() || !account.equals(target) || server.rules().locked(userId, target);
         }
         public Market market(long userId, BrokerAccount target, MarketKey key, long price) {
             return prepareMarket(userId, target, key, price).get();
@@ -192,6 +193,12 @@ public final class LiveOrderController {
     @ExceptionHandler(OutcomeUnknown.class)
     @ResponseStatus(HttpStatus.CONFLICT)
     ApiError unknown() { return new ApiError(409, "OUTCOME_UNKNOWN", "접수 여부를 확인 중입니다. 다시 전송하지 마세요."); }
+
+    private static final class OrderIdle extends SecurityException {}
+
+    @ExceptionHandler(OrderIdle.class)
+    @ResponseStatus(HttpStatus.FORBIDDEN)
+    ApiError idle() { return new ApiError(403, "ORDER_LOCKED", "30분 동안 주문 활동이 없어 잠겼습니다. 다시 인증해 주세요."); }
 
     @ExceptionHandler(SecurityException.class)
     @ResponseStatus(HttpStatus.FORBIDDEN)
