@@ -103,6 +103,9 @@ class KisOrderFlowTest {
         policy = new KisLiveOrders.Policy() {
             public Mode mode() { return mode; }
             public long currentUserId() { return owner; }
+            public java.util.function.Supplier<Market> prepareMarketPrice(long user, BrokerAccount broker, MarketKey key) {
+                return () -> market(user, broker, key, 0);
+            }
             public boolean tradingLocked(long user, BrokerAccount broker) { return locked; }
             public Market market(long user, BrokerAccount broker, MarketKey key, long price) {
                 return new Market(key,true,MarketPhase.REGULAR,NOW.plusSeconds(300),true,NOW,
@@ -382,11 +385,111 @@ class KisOrderFlowTest {
         }
     }
 
-    private void quote(String code) {
+    private static final String PORTFOLIO = """
+            {"rt_cd":"0","output1":[
+              {"pdno":"0001A0","prdt_name":"A","hldg_qty":"5","pchs_avg_pric":"70000","prpr":"70000",
+               "fltt_rt":"0","evlu_pfls_amt":"0","evlu_pfls_rt":"0","evlu_amt":"350000"},
+              {"pdno":"005930","prdt_name":"B","hldg_qty":"1","pchs_avg_pric":"100000","prpr":"100000",
+               "fltt_rt":"0","evlu_pfls_amt":"0","evlu_pfls_rt":"0","evlu_amt":"100000"}],
+             "output2":[{"dnca_tot_amt":"550000","prvs_rcdl_excc_amt":"550000","tot_evlu_amt":"1000000",
+               "evlu_amt_smtl_amt":"450000","evlu_pfls_smtl_amt":"0"}]}
+            """;
+
+    @Test void limitReviewRepricesExistingSharesAndFreezesFirstBalanceForRetryAndSubmit() throws Exception {
+        var session = new MockHttpSession();
+        var member = new AccountSession(owner, true);
+        session.setAttribute(AccountSession.ATTRIBUTE, member);
+        String endpoint = "/api/accounts/" + account.id() + "/live-orders";
+        String terms = """
+                {"clientOrderId":"%s","tradingDay":"2026-12-24","kind":"LIMIT",
+                 "symbol":"0001A0","side":"BUY","quantity":2,"limitPrice":71000}
+                """.formatted(UUID.randomUUID());
+        kis.reply(PORTFOLIO);
+        var postDraft = post(endpoint+"/drafts").session(session).header("X-CSRF-TOKEN",member.csrfToken())
+                .contentType("application/json").content(terms);
+        var result = mvc.perform(postDraft).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.review.expectedAmount").value(142000))
+                .andExpect(jsonPath("$.data.review.estimatedPrice").value(71000))
+                .andExpect(jsonPath("$.data.review.projectedWeightPercent").value(49.45)).andReturn();
+        var review = json.readTree(result.getResponse().getContentAsString()).at("/data/review");
+        String path = endpoint + "/" + review.path("id").asString();
+        mvc.perform(postDraft).andExpect(status().isOk()).andExpect(content().json(result.getResponse().getContentAsString()));
+        mvc.perform(get(path).session(session)).andExpect(status().isOk())
+                .andExpect(content().json(result.getResponse().getContentAsString()));
+        assertEquals(1,kis.requests.size());
+        assertTrue(kis.requests.getFirst().contains("TTTC8434R"));
+        for (String tampered : List.of(review.toString().replace("142000","142001"),
+                review.toString().replace("49.45","49.46"))) {
+            mvc.perform(post(path+"/submit").session(session).header("X-CSRF-TOKEN",member.csrfToken())
+                    .contentType("application/json").content("{\"review\":"+tampered+",\"confirmed\":true}"))
+                    .andExpect(status().isConflict());
+        }
+        assertEquals(1,kis.requests.size());
+    }
+
+    @Test void unpricedHoldingsAndInsufficientSharesNeverBecomeInventedWeights() {
+        kis.reply(MockKisConfig.EMPTY);
+        kis.reply(PORTFOLIO);
+        kis.reply(PORTFOLIO.replace("450000","460000"));
+        kis.reply(PORTFOLIO);
+        for (var candidate : List.of(
+                new LimitOrder(nextKey(),order.symbol(),DAY,Side.BUY,70000,1),
+                new LimitOrder(nextKey(),order.symbol(),DAY,Side.SELL,70000,6),
+                new LimitOrder(nextKey(),order.symbol(),DAY,Side.SELL,70000,1),
+                new LimitOrder(nextKey(),order.symbol(),DAY,Side.BUY,70000,8))) {
+            var saved = service.draftForReview(candidate);
+            var preview = new JdbcLiveActions(database).find(owner,saved.id()).orElseThrow().preview();
+            assertEquals(70000L, preview.estimatedPrice());
+            assertNull(preview.projectedWeightPercent());
+        }
+        kis.reply("{}");
+        assertThrows(ResponseStatusException.class, () -> service.draftForReview(order));
+        assertTrue(journal.find(owner,order.key()).isEmpty());
+    }
+
+    @Test void fullSaleIsZeroAndFirstPurchasePreservesOtherHoldings() {
+        var journal = new JdbcLiveActions(database);
+        kis.reply(PORTFOLIO);
+        var sale = service.draftForReview(new LimitOrder(nextKey(),order.symbol(),DAY,Side.SELL,70000,5));
+        assertEquals("0.00", journal.find(owner,sale.id()).orElseThrow().preview().projectedWeightPercent().toPlainString());
+        kis.reply(PORTFOLIO);
+        var buy = service.draftForReview(new LimitOrder(nextKey(),"000660",DAY,Side.BUY,70000,2));
+        assertEquals("14.00", journal.find(owner,buy.id()).orElseThrow().preview().projectedWeightPercent().toPlainString());
+    }
+
+    @Test void revisedQuantityAloneIsProjectedAndCancellationHasNoFillEstimate() {
+        var parent = service.draft(order);
+        capacity(10,10);
+        service.submit(parent.id(),order,true);
+        kis.reset();
+        try (var channels = kis.channels(resolver,vault,tokens,json,fixed)) {
+            var actions = actions(channels);
+            for (var price : List.<KisOrder.Price>of(new KisOrder.Limit(71000), KisOrder.Market.INSTANCE)) {
+                kis.reply(PORTFOLIO);
+                var revision = actions.draftForReview(new KisOrder.Revise(nextKey(), DAY, order.key(), price, 2));
+                var preview = revision.preview();
+                assertEquals(price instanceof KisOrder.Limit ? 71000 : 70000, preview.estimatedPrice());
+                assertEquals(price instanceof KisOrder.Limit ? "49.45" : "49.00",
+                        preview.projectedWeightPercent().toPlainString());
+            }
+            var cancel = actions.draftForReview(new KisOrder.Cancel(nextKey(),DAY,order.key(),2));
+            assertNull(cancel.preview().estimatedPrice());
+            assertNull(cancel.preview().projectedWeightPercent());
+            assertEquals(2,kis.requests.size());
+        }
+    }
+
+    private void quote(String code) { quote(code, false); }
+
+    private void quote(String code, boolean marketPrice) {
         kis.reply("""
                 {"rt_cd":"0","output":{"stck_shrn_iscd":"0001A0","stck_prpr":"70000","stck_oprc":"70000",
                 "stck_hgpr":"71000","stck_lwpr":"69000","acml_vol":"32","temp_stop_yn":"N",
                 "stck_mxpr":"90000","stck_llam":"50000"}}
+                """);
+        if (marketPrice) kis.reply("""
+                {"rt_cd":"0","output":[{"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
+                 "cntg_vi_hour":"093000","vi_cncl_hour":"093200","vi_cls_code":"N"}]}
                 """);
         kis.reply("""
                 {"rt_cd":"0","output1":{"new_mkop_cls_code":"%s","aspr_acpt_hour":"100000"},
@@ -411,9 +514,14 @@ class KisOrderFlowTest {
         kis.reply("""
                 {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"Y"}]}
                 """);
-        quote("20");
+        quote("20", true);
+        kis.reply(PORTFOLIO);
         var result = mvc.perform(post(endpoint+"/drafts").session(session).header("X-CSRF-TOKEN",member.csrfToken())
                 .contentType("application/json").content(terms)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.review.estimatedPrice").value(70000))
+                .andExpect(jsonPath("$.data.review.riskPrice").value(90000))
+                .andExpect(jsonPath("$.data.review.expectedAmount").value(140000))
+                .andExpect(jsonPath("$.data.review.projectedWeightPercent").value(21))
                 .andExpect(jsonPath("$.data.state").value("DRAFT")).andReturn();
         var review = json.readTree(result.getResponse().getContentAsString()).at("/data/review");
         var path = endpoint + "/" + review.path("id").asString();
@@ -422,14 +530,14 @@ class KisOrderFlowTest {
             mvc.perform(post(path+"/submit").session(session).header("X-CSRF-TOKEN",member.csrfToken())
                     .contentType("application/json").content(invalid)).andExpect(status().isConflict());
         }
-        assertEquals(3,kis.requests.size());
+        assertEquals(5,kis.requests.size());
         assertTrue(kis.requests.getFirst().contains("BASS_DT=20261224"));
         assertTrue(kis.requests.getFirst().contains("CTCA0903R"));
-        assertTrue(kis.requests.getLast().contains("FHKST01010200"));
-        assertTrue(kis.requests.getLast().contains("FID_COND_MRKT_DIV_CODE=J"));
-        quote("20");
+        assertTrue(kis.requests.get(3).contains("FHKST01010200"));
+        assertTrue(kis.requests.get(3).contains("FID_COND_MRKT_DIV_CODE=J"));
+        quote("20", true);
         sellingPower();
-        quote("20");
+        quote("20", true);
         accepted(7);
         mvc.perform(post(path+"/submit").session(session).header("X-CSRF-TOKEN",member.csrfToken())
                 .contentType("application/json").content(body)).andExpect(status().isOk())
@@ -438,7 +546,8 @@ class KisOrderFlowTest {
                 .andExpect(jsonPath("$.data.review.terms.side").value("SELL"));
         mvc.perform(post(path+"/submit").session(session).header("X-CSRF-TOKEN",member.csrfToken())
                 .contentType("application/json").content(body)).andExpect(status().isConflict());
-        assertEquals(9,kis.requests.size());
+        assertEquals(13,kis.requests.size());
+        assertEquals(3,kis.requests.stream().filter(x -> x.contains("FHPST01390000")).count());
         assertTrue(kis.requests.getLast().contains("TTTC0011U"));
 
         // A second order enters closing auction while the capacity read is in progress.
@@ -446,6 +555,7 @@ class KisOrderFlowTest {
                 {"clientOrderId":"%s","tradingDay":"2026-12-24","kind":"LIMIT",
                  "symbol":"0001A0","side":"SELL","quantity":2,"limitPrice":70000}
                 """.formatted(UUID.randomUUID());
+        kis.reply(MockKisConfig.EMPTY);
         var draft = mvc.perform(post(endpoint+"/drafts").session(session).header("X-CSRF-TOKEN",member.csrfToken())
                 .contentType("application/json").content(limit)).andExpect(status().isOk()).andReturn();
         var limitReview = json.readTree(draft.getResponse().getContentAsString()).at("/data/review");

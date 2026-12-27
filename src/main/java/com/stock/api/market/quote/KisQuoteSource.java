@@ -9,12 +9,14 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Profile;
+import org.springframework.context.annotation.PropertySource;
 import org.springframework.stereotype.Component;
 
 /** Share only exchange dates. All instrument reads retain the requesting owner's account. */
 @Component
 @Profile("local & !prod & !demo")
 @EnableConfigurationProperties(KrxSessions.class)
+@PropertySource("classpath:krx-regular-sessions.properties")
 public final class KisQuoteSource {
     private final KisAuthenticatedClient reads;
     private final KrxCalendar calendar;

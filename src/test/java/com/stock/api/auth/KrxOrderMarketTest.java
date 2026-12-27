@@ -27,6 +27,8 @@ class KrxOrderMarketTest {
     private final ObjectMapper json = new ObjectMapper();
     private String openDay = "Y", code = "20", halt = "N", bookTime = "100000";
     private String priceDate = "20261224", bookDate = "20261224";
+    private String viRows = "[]";
+    private boolean marketPrice;
     private boolean connected = true;
     private int calls;
     private KrxSessions sessions = new KrxSessions(Map.of(DAY,
@@ -43,6 +45,7 @@ class KrxOrderMarketTest {
                 case HOLIDAY -> """
                         {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"%s","bzdy_yn":"Y"}]}
                         """.formatted(openDay);
+                case VI -> "{\"rt_cd\":\"0\",\"output\":" + viRows + "}";
                 case PRICE -> """
                         {"rt_cd":"0","output":{"stck_shrn_iscd":"0001A0","stck_prpr":"70500","stck_oprc":"70000",
                         "stck_hgpr":"71000","stck_lwpr":"66000","acml_vol":"10","stck_mxpr":"90000",
@@ -68,6 +71,8 @@ class KrxOrderMarketTest {
         LiveMarketHealth health = (user, account, market) ->
                 connected && user == 35 && account == ACCOUNT.id() && KEY.equals(market);
         var service = new KrxOrderMarket(new KisQuoteSource(reads,sessions),sessions,Optional.of(health));
+        if (marketPrice) return service.prepareMarketPrice(35,ACCOUNT,key,
+                new LiveOrderController.Server(rules,clock,Duration.ofSeconds(3),null));
         return service.prepare(35,ACCOUNT,key,70000,
                 new LiveOrderController.Server(rules,clock,Duration.ofSeconds(3),null));
     }
@@ -137,5 +142,24 @@ class KrxOrderMarketTest {
         priceDate = "";
         bookDate = "20261223";
         assertThrows(IllegalStateException.class,() -> at(10,0,0));
+    }
+
+    @Test void marketPriceRequiresCurrentExplicitReleaseAndDoesNotReuseThePreviousObservation() {
+        marketPrice = true;
+        assertFalse(assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).active);
+        String row = """
+                [{"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
+                 "cntg_vi_hour":"093000","vi_cncl_hour":"%s","vi_cls_code":"%s"}]
+                """;
+        viRows = row.formatted("093200","N");
+        assertTrue(at(10,0,0).allowed());
+        viRows = row.formatted("000000","Y");
+        assertTrue(assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).active);
+        viRows = row.formatted("000000","N");
+        assertFalse(assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).active);
+        viRows = row.formatted("093200","N").replace("0001A0","005930");
+        assertFalse(assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).active);
+        marketPrice = false;
+        assertTrue(at(10,0,0).allowed());
     }
 }

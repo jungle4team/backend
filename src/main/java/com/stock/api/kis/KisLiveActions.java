@@ -4,6 +4,7 @@ import com.stock.api.auth.KisAccountResolver;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketPhase;
 import com.stock.api.order.guard.JdbcLiveActions;
+import com.stock.api.order.guard.LiveOrderPreview;
 import com.stock.api.order.guard.JdbcLiveActions.Entry;
 import com.stock.api.order.guard.LiveOrderGuard.Market;
 import com.stock.api.order.guard.LiveOrderGuard.Mode;
@@ -18,7 +19,7 @@ import java.util.UUID;
 /** Server composition for KRX market and change orders. Policy and market data never come from the request. */
 public final class KisLiveActions {
     public record Review(UUID id, KisOrder command, String symbol, Side side, long riskPrice, Instant expiresAt) {}
-    public record View(Review review, State state) {}
+    public record View(Review review, State state, LiveOrderPreview preview) {}
 
     private final KisLiveOrders.Policy policy;
     private final KisAccountResolver accounts;
@@ -57,7 +58,7 @@ public final class KisLiveActions {
 
     private static View view(Entry entry) {
         return new View(new Review(entry.id(), entry.command(), entry.symbol(), entry.side(), entry.riskPrice(),
-                entry.createdAt().plus(Duration.ofMinutes(5))), entry.state());
+                entry.createdAt().plus(Duration.ofMinutes(5))), entry.state(), entry.preview());
     }
 
     public View find(UUID id) {
@@ -71,19 +72,49 @@ public final class KisLiveActions {
         return command instanceof Revise revision && revision.price() instanceof Limit price ? price.won() : 0;
     }
 
+    private java.util.function.Supplier<Market> prepareForCommand(long user, BrokerAccount account, MarketKey key, KisOrder command) {
+        if (!(command instanceof Cancel) && limit(command) == 0)
+            return policy.prepareMarketPrice(user, account, key);
+        return policy.prepareMarket(user, account, key, limit(command));
+    }
+
     public View draft(KisOrder command) {
+        return draft(command, false);
+    }
+
+    public View draftForReview(KisOrder command) {
+        return draft(command, true);
+    }
+
+    private View draft(KisOrder command, boolean includePreview) {
         long user = principal();
         var account = authorize(user, command);
         if (command instanceof Cash cash && cash.price() instanceof Limit)
             throw new IllegalArgumentException("Use the limit order service");
-        String symbol = command instanceof Cash cash ? cash.symbol() :
-                journal.find(user, ((Change) command).original())
-                        .orElseThrow(() -> new SecurityException("Unknown original")).symbol();
+        String symbol;
+        Side side;
+        if (command instanceof Cash cash) {
+            symbol = cash.symbol();
+            side = cash.side();
+        } else {
+            var parent = journal.find(user, ((Change) command).original())
+                    .orElseThrow(() -> new SecurityException("Unknown original"));
+            symbol = parent.symbol();
+            side = parent.side();
+        }
         var key = new MarketKey(symbol, MarketKey.Venue.KRX, command.tradingDay());
-        Market market = policy.market(user, account, key, limit(command));
+        Market market = prepareForCommand(user, account, key, command).get();
         long risk = command instanceof Cancel ? 0 : limit(command) > 0 ? limit(command) : market.maxPrice();
         checkMarket(market, key, command, risk, clock.instant());
-        return view(journal.draft(user, command, risk, clock.instant()));
+        var preview = LiveOrderPreview.NONE;
+        if (includePreview && !(command instanceof Cancel)) {
+            var balance = reads.executeRead(user, account.id(), new KisReadRequest.Balance());
+            authorize(user, command);
+            checkMarket(market, key, command, risk, clock.instant());
+            long price = limit(command) > 0 ? limit(command) : market.lastPrice();
+            preview = LiveOrderPreview.estimate(balance, symbol, side, command.quantity(), price);
+        }
+        return view(journal.draft(user, command, risk, clock.instant(), preview));
     }
 
     public View submit(Review reviewed, boolean confirmed) {
@@ -95,7 +126,7 @@ public final class KisLiveActions {
             throw new IllegalStateException("Review the order");
         var account = authorize(user, command);
         var key = new MarketKey(draft.symbol(), MarketKey.Venue.KRX, command.tradingDay());
-        checkMarket(policy.market(user, account, key, limit(command)), key, command, draft.riskPrice(), clock.instant());
+        checkMarket(prepareForCommand(user, account, key, command).get(), key, command, draft.riskPrice(), clock.instant());
         if (!journal.claim(draft, clock.instant())) throw new IllegalStateException("Order unavailable");
         class Dispatch {
             boolean started;
@@ -103,7 +134,7 @@ public final class KisLiveActions {
                 authorize(user, command);
                 journal.requireClaim(draft, clock.instant());
                 var capacity = capacity(draft, account, key);
-                var preparedMarket = policy.prepareMarket(user, account, key, limit(command));
+                var preparedMarket = prepareForCommand(user, account, key, command);
                 return () -> {
                     var market = preparedMarket.get();
                     authorize(user, command);

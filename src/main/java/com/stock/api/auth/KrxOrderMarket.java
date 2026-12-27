@@ -21,6 +21,21 @@ record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<Live
 
     Supplier<Market> prepare(long user, BrokerAccount account, MarketKey key, long limit,
                              LiveOrderController.Server server) {
+        return prepare(user, account, key, limit, server, false);
+    }
+
+    static final class InterruptedMarket extends IllegalStateException {
+        final boolean active;
+        InterruptedMarket(boolean active) { this.active = active; }
+    }
+
+    Supplier<Market> prepareMarketPrice(long user, BrokerAccount account, MarketKey key,
+                                        LiveOrderController.Server server) {
+        return prepare(user, account, key, 0, server, true);
+    }
+
+    private Supplier<Market> prepare(long user, BrokerAccount account, MarketKey key, long limit,
+                                     LiveOrderController.Server server, boolean marketPrice) {
         var clock = server.clock();
         var day = key.tradingDay();
         if (key.venue() != MarketKey.Venue.KRX || !day.equals(LocalDate.now(clock.withZone(SEOUL))))
@@ -41,6 +56,22 @@ record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<Live
                 || price.lowerLimitPrice() == null || price.upperLimitPrice() == null
                 || price.price() < price.lowerLimitPrice() || price.price() > price.upperLimitPrice())
             throw new IllegalStateException("Price or trading status unavailable");
+        if (marketPrice) {
+            // Check before the local dispatch permit. Its age is bounded by the earlier start instant.
+            com.stock.api.market.quote.QuoteController.ViStatus vi;
+            try {
+                vi = client.viStatus();
+            } catch (SecurityException denied) {
+                throw denied;
+            } catch (RuntimeException unavailable) {
+                throw new InterruptedMarket(false);
+            }
+            if (vi == null || !key.symbol().equals(vi.symbol()) || vi.venue() != key.venue()
+                    || !day.equals(vi.tradingDay()) || vi.fetchedAt() == null
+                    || vi.fetchedAt().toInstant().isBefore(start) || vi.fetchedAt().toInstant().isAfter(clock.instant())
+                    || vi.active() == null) throw new InterruptedMarket(false);
+            if (vi.active()) throw new InterruptedMarket(true);
+        }
         var status = client.session();
         if (status == null || status.phase() != MarketPhase.REGULAR || status.quoteTime() == null
                 || status.tradingDay() != null && !day.equals(status.tradingDay()))
