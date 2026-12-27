@@ -1,9 +1,11 @@
 package com.stock.api.auth;
 
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
+@Profile("!demo")
 class SocialUserService {
     private static final String GOOGLE = "GOOGLE";
     private final UserRepository users;
