@@ -166,6 +166,47 @@ class KisReconciliationTest {
         assertEquals(3, sends);
     }
 
+    @Test void parentFillsCannotProveTransferToLostRevision() {
+        possible = 10;
+        var revision = new Revise(key(), day, buy.key(), new Limit(69000), 2);
+        var lookup = lost(revision);
+        var filled = changed(2, 0, 0, 0);
+        for (var parent : List.of(parent(0, 0), parent(0, 1), parent(8, 0))) {
+            assertThrows(IllegalArgumentException.class, () -> adapter.reconcile(lookup, pair(filled, parent)));
+            assertEquals(Unknown.INSTANCE, adapter.find(revision.key()).orElseThrow());
+            assertTrue(adapter.findKey(child).isEmpty());
+            assertThrows(OutcomeUnknown.class, () -> adapter.submit(revision));
+            assertThrows(IllegalStateException.class, () -> adapter.submit(cancel));
+        }
+        var confirmed = pair(filled, parent(3, 2));
+        assertEquals(new Accepted(child), adapter.reconcile(lookup, confirmed));
+        assertEquals(new Accepted(child), adapter.reconcile(lookup, confirmed));
+        assertEquals(new Accepted(child), adapter.submit(revision));
+        assertEquals(revision.key(), adapter.findKey(child).orElseThrow());
+        assertEquals(2, sends);
+        assertEquals(1, reads);
+        // The confirmed balance already excludes the transferred shares.
+        possible = 3;
+        assertThrows(OutcomeUnknown.class, () -> adapter.submit(new Cancel(key(), day, buy.key(), 3)));
+        assertEquals(3, sends);
+    }
+
+    @Test void previousCancellationCannotAlsoConfirmALostRevision() {
+        response = new Response("0", "OK", root.branch(), root.orderNumber());
+        adapter.submit(buy);
+        response = new Response("0", "OK", "06012", "0000000003");
+        assertInstanceOf(Accepted.class, adapter.submit(cancel));
+        possible = 4;
+        response = null;
+        var revision = new Revise(key(), day, buy.key(), Market.INSTANCE, 2);
+        assertThrows(OutcomeUnknown.class, () -> adapter.submit(revision));
+        var lookup = adapter.beginReconciliation(revision, child);
+        var pending = changed(0, 2, 0, 0);
+        assertThrows(IllegalArgumentException.class, () -> adapter.reconcile(lookup, pair(pending, parent(2, 2))));
+        assertEquals(Unknown.INSTANCE, adapter.find(revision.key()).orElseThrow());
+        assertEquals(new Accepted(child), adapter.reconcile(lookup, pair(pending, parent(2, 4))));
+    }
+
     @Test void revisionHasIndependentRemainingCapAndCannotReopenOnReplay() {
         var revision = new Revise(key(), day, buy.key(), new Limit(69000), 2);
         var lookup = lost(revision);
