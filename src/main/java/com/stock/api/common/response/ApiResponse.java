@@ -1,4 +1,4 @@
-package com.stock.api.common;
+package com.stock.api.common.response;
 
 import java.util.Objects;
 

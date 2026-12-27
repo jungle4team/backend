@@ -1,6 +1,6 @@
 package com.stock.api.auth;
 
-import com.stock.api.common.AccessDenied;
+import com.stock.api.common.exception.AccessDenied;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.nio.charset.StandardCharsets;

@@ -77,4 +77,6 @@ public ApiResponse<HealthResponse> health() {
 
 한투 응답 오류는 서버에서 `KIS tr_id=TTTC8434R msg_cd=APBK1234` 형식으로 확인한다(가상 예시). 거래 ID는 서버가 선택한 값이며 발급 요청은 `TOKEN`으로 표시한다. 오류 코드는 영문 대문자 2~5자와 숫자 3~5자 형식만 기록한다. 코드 누락·형식 오류는 `UNKNOWN`으로 처리한다. 외부 응답 원문과 메시지, 키, 토큰, 계좌번호, 요청 URL은 남기지 않는다.
 
+오류 코드를 추가하거나 변경할 때는 같은 PR에서 위 표에 HTTP 상태, 코드, 발생 조건을 반영하고 해당 API의 Swagger 응답과 테스트를 함께 갱신한다.
+
 컨트롤러에서 예상한 실패는 `throw new ResponseStatusException(HttpStatus.NOT_FOUND);`처럼 상태를 지정한다. 예외 메시지, SQL, 사용자 입력값은 응답에 포함하지 않는다. 이 형식은 Spring MVC에서 처리한 예외에 적용된다. 인증 필터에서 발생하는 401·403은 본문 없이 올 수 있으므로 HTTP 상태를 먼저 확인한다.
