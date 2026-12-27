@@ -136,6 +136,11 @@ class StockMasterStore {
                 SELECT EXISTS (SELECT 1 FROM etf_stage t LEFT JOIN sectors c ON c.code = t.sector_code
                                WHERE t.sector_code IS NOT NULL AND c.id IS NULL)
                 """, Boolean.class))) throw new RejectedSnapshot("ETF 섹터 코드가 DB에 없음");
+        // 같은 시장·코드가 다른 유형으로 재사용돼도 stocks.id는 유지된다.
+        jdbc.update("""
+                DELETE FROM etf_profiles p USING stocks s
+                WHERE p.stock_id = s.id AND s.is_active AND s.stock_type <> 'ETF'
+                """);
         jdbc.update("""
                 INSERT INTO etf_profiles AS p (stock_id, isin, listing_name, index_name, multiplier, asset_type,
                         region, strategy, sector_id, basis, needs_review, as_of)

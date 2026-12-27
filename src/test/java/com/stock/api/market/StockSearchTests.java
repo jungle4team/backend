@@ -136,6 +136,41 @@ class StockSearchTests {
         }
     }
 
+    @Test void removesEtfProfileWhenCodeIsReusedForCommonStock() throws Exception {
+        var etf = new Listing("091160", "KR7091160002", "KODEX 반도체", StockType.ETF);
+        var original = new Snapshot(Market.KOSPI, DATE, List.of(etf));
+        store.replace(original, KOSDAQ);
+        long id = db.queryForObject("SELECT id FROM stocks WHERE symbol='091160'", Long.class);
+        String profiles = "SELECT count(*) FROM etf_profiles WHERE stock_id = ?";
+        assertEquals(1, db.queryForObject(profiles, Integer.class, id));
+
+        var common = new Listing(etf.symbol(), "KR7091160001", "일반주", StockType.COMMON);
+        store.replace(new Snapshot(Market.KOSPI, DATE, List.of(common)), KOSDAQ);
+        assertEquals(0, db.queryForObject(profiles, Integer.class, id));
+        mvc.perform(get("/api/stocks").param("query", etf.symbol()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].id").value(id))
+                .andExpect(jsonPath("$.data[0].stockType").value("COMMON"))
+                .andExpect(jsonPath("$.data[0].etf").value(org.hamcrest.Matchers.nullValue()));
+
+        store.replace(original, KOSDAQ);
+        assertEquals(1, db.queryForObject(profiles, Integer.class, id));
+        mvc.perform(get("/api/stocks").param("query", etf.symbol()))
+                .andExpect(jsonPath("$.data[0].sector.code").value("SEMICONDUCTOR"));
+    }
+
+    @Test void refreshEtfsCleansExistingNonEtfProfileAndKeepsInactiveEtfHistory() {
+        var etf = new Listing("091160", "KR7091160002", "KODEX 반도체", StockType.ETF);
+        var inactive = new Listing("069500", "KR7069500007", "KODEX 200", StockType.ETF);
+        store.replace(new Snapshot(Market.KOSPI, DATE, List.of(etf, inactive)), KOSDAQ);
+        // 이전 버전에서 이미 유형이 바뀌었지만 프로필이 남은 상태를 재현한다.
+        db.update("UPDATE stocks SET stock_type='COMMON' WHERE symbol='091160'");
+        db.update("UPDATE stocks SET is_active=false WHERE symbol='069500'");
+        store.refreshEtfs();
+        assertEquals(List.of("069500"), db.queryForList("""
+                SELECT s.symbol FROM etf_profiles p JOIN stocks s ON s.id = p.stock_id
+                """, String.class));
+    }
+
     @Test void refreshKeepsIdsAndHistoryAcrossRenameDelistingAndRelisting() throws Exception {
         store.replace(KOSPI, KOSDAQ);
         String idSql = "SELECT id FROM stocks WHERE symbol = '005935'";
