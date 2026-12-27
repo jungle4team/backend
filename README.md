@@ -1,6 +1,6 @@
 # backend
 
-[DB 설계와 ERD](docs/database.md) · [환경변수와 오류 응답](docs/runtime.md)
+[DB 설계와 ERD](docs/database.md) · [환경변수와 오류 응답](docs/runtime.md) · [다중 종목·시장 구독](docs/market-subscriptions.md) · [실시간 시세 복구](docs/market-recovery.md) · [가상 주문과 잔고 계약](docs/virtual-order-contract.md)
 
 ## 협업 기준
 
