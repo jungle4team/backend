@@ -21,3 +21,17 @@ spring:
 market:
   websocket:
     enabled: false
+
+---
+# Quote-only simulation never connects to the recorded-order schema.
+spring:
+  config:
+    activate:
+      on-profile: "!mock-orders"
+  flyway:
+    enabled: false
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration
+      - org.springframework.boot.data.jpa.autoconfigure.DataJpaRepositoriesAutoConfiguration
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
