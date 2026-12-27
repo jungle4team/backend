@@ -50,8 +50,12 @@ class KisMarketProviderTest {
     private KisMarketProvider feed = provider(4);
 
     private KisMarketProvider provider(int capacity) {
+        return provider(capacity, 5000);
+    }
+
+    private KisMarketProvider provider(int capacity, long quietMs) {
         return new KisMarketProvider(client, 42, "key", "secret",
-            new Policy(5000, 10000, 90000, 12000), () -> access,
+            new Policy(quietMs, 10000, 90000, 12000), () -> access,
             received::add, capacity, clock, ms::get, false);
     }
 
@@ -297,6 +301,48 @@ class KisMarketProviderTest {
         assertEquals(start.plusMillis(detectionMs + 1950), clock.instant());
         report.publishEntry("virtualMillis", "detected=" + detectionMs + ", subscribed=" + acknowledged
                 + ", ready=" + (ms.get() - origin));
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {1000, 5000})
+    void heartbeatsDoNotRenewQuotesAndSparseTradesStillExpire(long quietMs) {
+        feed.close();
+        feed = provider(4, quietMs);
+        var trades = feed.acquire(TRADES);
+        feed.acquire(key(Venue.KRX, Channel.BOOK));
+        feed.tick();
+        pair("005930", true);
+        currentFrame(true, 101);
+        currentFrame(false, 0);
+        long generation = ((MarketEvent.Trade) received.getFirst()).generation();
+        var socket = sockets.getFirst();
+        when(socket.sendPong(any())).thenReturn(CompletableFuture.completedFuture(socket));
+
+        advance(quietMs - 1);
+        peers.getFirst().onText(socket, "{\"header\":{\"tr_id\":\"PINGPONG\"}}", true);
+        verify(socket).sendPong(any());
+        assertTrue(trades.canEvaluate(generation));
+        advance(1);
+        assertFalse(trades.canEvaluate(generation));
+
+        // A thinly traded stock may keep publishing valid books without a single new trade.
+        for (long age = quietMs; age < 10_000; age += 1000) {
+            currentFrame(false, 0);
+            assertTrue(trades.canEvaluate(generation));
+            advance(1000);
+        }
+        currentFrame(false, 0);
+        assertFalse(trades.canEvaluate(generation));
+        assertTrue(trades.isCurrent(generation));
+        currentFrame(true, 102);
+        assertTrue(trades.canEvaluate(generation));
+
+        // An indicative auction quote cannot authorize evaluation even with both ages at zero.
+        String auction = frame("005930", false, 0).replace("090001^0^", "090012^C^");
+        peers.getFirst().onText(socket, auction, true);
+        assertFalse(trades.canEvaluate(generation));
+        assertTrue(trades.isCurrent(generation));
+        verify(socket, never()).abort();
     }
 
     @Test void missingBookExpiresWithoutReconnectingWhileTradesContinue() {

@@ -22,10 +22,6 @@ import tools.jackson.databind.JsonNode;
 
 /** 한 번의 인증된 조회에만 사용한다. 페이지 상태는 재시도 때 처음부터 다시 만든다. */
 final class KisReadSession {
-    JsonNode quote(KisReadRequest.QuotePage request) {
-        return gateway.quote(input, token, request).body();
-    }
-
     private record Cursor(String fk, String nk) {}
     private final KisGateway gateway;
     private final KisCredentials input;
@@ -37,14 +33,14 @@ final class KisReadSession {
         this.token = token;
     }
 
-    Price currentPrice(Market market, String symbol) {
-        var output = gateway.currentPrice(input, token, market, symbol).body().path("output");
+    static Price currentPrice(Page page, Market market, String symbol) {
+        var output = page.body().path("output");
         if (!symbol.equals(required(output, "stck_shrn_iscd"))) throw invalid();
         return new Price(market, symbol, decimal(output, "stck_prpr"));
     }
 
-    Quote detailedQuote(Market market, String symbol) {
-        var row = singleOutput(gateway.currentPrice(input, token, market, symbol));
+    static Quote detailedQuote(Page page, Market market, String symbol) {
+        var row = singleOutput(page);
         if (row.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         if (!symbol.equals(required(row, "stck_shrn_iscd"))) throw invalid();
         long price = quoteNumber(row, "stck_prpr");
@@ -124,7 +120,7 @@ final class KisReadSession {
     }
 
     // 단일 종목 결과만 허용한다. 불완전한 응답을 주문 가능량 0으로 해석하지 않는다.
-    private JsonNode singleOutput(Page page) {
+    private static JsonNode singleOutput(Page page) {
         switch (page.continuation()) {
             case "", "D", "E" -> {}
             default -> throw invalid();

@@ -35,7 +35,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @AutoConfigureMockMvc
-@SpringBootTest(properties={"orders.live.enabled=true", "market.krx.sessions[2026-12-24].open=09:00",
+@SpringBootTest(properties={"orders.live.enabled=true", "market.server.sharing-enabled=true",
+        "market.server.app-key=market-key", "market.server.app-secret=market-secret", "market.krx.sessions[2026-12-24].open=09:00",
         "market.krx.sessions[2026-12-24].close=15:30"})
 @ActiveProfiles("local")
 @Import({MockKisConfig.class,KisOrderFlowTest.Wiring.class})
@@ -50,7 +51,7 @@ class KisOrderFlowTest {
 
         @Bean
         LiveMarketHealth testFeed() {
-            return (user, account, key) -> key.equals(new MarketKey("0001A0",MarketKey.Venue.KRX,DAY));
+            return (user, key) -> key.equals(new MarketKey("0001A0",MarketKey.Venue.KRX,DAY));
         }
 
         @Bean @Primary
@@ -67,6 +68,7 @@ class KisOrderFlowTest {
     @Autowired KisAuthenticatedClient reads;
     @Autowired KisVault vault;
     @Autowired KisTokenProvider tokens;
+    @Autowired KisServerQuotes quotes;
     @Autowired MockKisConfig.Stub kis;
     @Autowired JdbcLiveOrderJournal journal;
     @Autowired JdbcLiveInbox inbox;
@@ -88,7 +90,7 @@ class KisOrderFlowTest {
 
     @BeforeEach void setup() {
         owner = users.findOrCreateGoogleUserId(UUID.randomUUID().toString());
-        kis.reset();
+        MockKisConfig.prepareQuotes(quotes, kis);
         kis.reply(MockKisConfig.TOKEN);
         kis.reply(MockKisConfig.EMPTY);
         account = new BrokerAccount(accounts.connect(owner, new KisCredentials("REAL",
@@ -780,6 +782,8 @@ class KisOrderFlowTest {
                     .contentType("application/json").content(invalid)).andExpect(status().isConflict());
         }
         assertEquals(5,kis.requests.size());
+        assertTrue(kis.requests.subList(0, 4).stream().allMatch(r -> r.contains("Bearer market-token")));
+        assertTrue(kis.requests.get(4).contains("Bearer sample-token"));
         assertTrue(kis.requests.getFirst().contains("BASS_DT=20261224"));
         assertTrue(kis.requests.getFirst().contains("CTCA0903R"));
         assertTrue(kis.requests.get(3).contains("FHKST01010200"));

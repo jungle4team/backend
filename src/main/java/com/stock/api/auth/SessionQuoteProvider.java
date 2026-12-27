@@ -15,7 +15,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Component
 @Profile("local & !prod & !demo")
-record SessionQuoteProvider(HttpServletRequest request, HttpServletResponse response, KisAccountResolver accounts,
+record SessionQuoteProvider(HttpServletRequest request, HttpServletResponse response,
                             KisQuoteSource source) implements QuoteClientProvider {
     @Override public Optional<Client> forCurrentUser(String symbol, Venue venue) {
         response.setHeader("Cache-Control", "no-store");
@@ -23,8 +23,6 @@ record SessionQuoteProvider(HttpServletRequest request, HttpServletResponse resp
         if (session == null || !(session.getAttribute(AccountSession.ATTRIBUTE) instanceof AccountSession login))
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         if (!login.consented()) throw new AccessDenied(AccessDenied.Reason.CONSENT_REQUIRED);
-        long account = accounts.requireSingleActive(login.userId());
-        accounts.requireOwnedAccount(login.userId(), account);
-        return Optional.of(source.bind(login.userId(), account, symbol, venue, Clock.systemUTC()));
+        return Optional.of(source.bind(symbol, venue, Clock.systemUTC()));
     }
 }

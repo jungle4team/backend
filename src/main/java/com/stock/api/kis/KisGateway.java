@@ -66,6 +66,10 @@ class KisGateway {
 
     Token issue(KisCredentials input) {
         if (!KisCredentials.REAL.equals(input.environment())) throw new IllegalArgumentException();
+        return issueKey(new KisServerQuotes.Keys(input.appKey(), input.appSecret()));
+    }
+
+    Token issueKey(KisServerQuotes.Keys input) {
         byte[] payload = json.writeValueAsBytes(Map.of("grant_type", "client_credentials",
                 "appkey", input.appKey(), "appsecret", input.appSecret()));
         var request = request(origin.resolve("/oauth2/tokenP"))
@@ -129,7 +133,7 @@ class KisGateway {
         return read(uri, "TTTC8408R", input, token, false);
     }
 
-    Page currentPrice(KisCredentials input, Token token, KisReadRequest.Market market, String symbol) {
+    Page currentPrice(KisServerQuotes.Keys input, Token token, KisReadRequest.Market market, String symbol) {
         String code = switch (market) {
             case KRX -> "J";
             case NXT -> "NX";
@@ -142,7 +146,7 @@ class KisGateway {
         return read(uri, "FHKST01010100", input, token, false);
     }
 
-    Page quote(KisCredentials input, Token token, KisReadRequest.QuotePage page) {
+    Page quote(KisServerQuotes.Keys input, Token token, KisReadRequest.QuotePage page) {
         var builder = UriComponentsBuilder.fromUri(origin).path(page.endpoint().path());
         page.query().forEach((name, value) -> builder.queryParam(name, value));
         return read(builder.build().encode().toUri(), page.endpoint().trId(), input, token, false);
@@ -150,6 +154,10 @@ class KisGateway {
 
     private Page read(URI uri, String transaction, KisCredentials input, Token token, boolean next) {
         if (!KisCredentials.REAL.equals(input.environment())) throw new IllegalArgumentException();
+        return read(uri, transaction, new KisServerQuotes.Keys(input.appKey(), input.appSecret()), token, next);
+    }
+
+    private Page read(URI uri, String transaction, KisServerQuotes.Keys input, Token token, boolean next) {
         var request = request(uri).header("authorization", "Bearer " + token.value())
                 .header("appkey", input.appKey()).header("appsecret", input.appSecret())
                 .header("tr_id", transaction).header("custtype", "P")

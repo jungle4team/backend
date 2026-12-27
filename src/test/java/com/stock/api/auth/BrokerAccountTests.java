@@ -33,7 +33,8 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.ObjectMapper;
 
-@SpringBootTest
+@SpringBootTest(properties = {"market.server.sharing-enabled=true", "market.server.app-key=market-key",
+        "market.server.app-secret=market-secret"})
 @ActiveProfiles("local")
 @Import(MockKisConfig.class)
 @AutoConfigureMockMvc
@@ -53,6 +54,7 @@ class BrokerAccountTests {
             """;
     @Autowired MockMvc mvc;
     @Autowired Stub kis;
+    @Autowired com.stock.api.kis.KisServerQuotes quotes;
     @Autowired SocialUserService users;
     @Autowired BrokerAccountService accounts;
     @Autowired JdbcTemplate db;
@@ -69,7 +71,7 @@ class BrokerAccountTests {
     }
 
     @BeforeEach void setup() {
-        kis.reset();
+        MockKisConfig.prepareQuotes(quotes, kis);
         member = member(true);
     }
 
@@ -109,11 +111,10 @@ class BrokerAccountTests {
         return json.readTree(response.getContentAsByteArray()).path("data").path("accountId").asLong();
     }
 
-    @Test void authenticatedQuoteRoutesUseTheOwnersKisAccountAndReuseOnlyExchangeDates() throws Exception {
+    @Test void consentedUsersWithoutAccountsReadServerQuotesAndShareExchangeDates() throws Exception {
         var url = "/api/stocks/0001A0/market-calendar?venue=KRX";
         mvc.perform(get(url)).andExpect(status().isUnauthorized());
         mvc.perform(get(url).session(session(member(false)))).andExpect(status().isForbidden());
-        link();
         kis.reset();
         var today = LocalDate.now(ZoneId.of("Asia/Seoul"));
         kis.reply("""
@@ -124,7 +125,7 @@ class BrokerAccountTests {
                     .andExpect(header().string("Cache-Control","no-store"))
                     .andExpect(jsonPath("$.data.date").value(today.toString()))
                     .andExpect(jsonPath("$.data.openDay").value(false));
-        mvc.perform(get(url).session(session(member(true)))).andExpect(status().isNotFound());
+        mvc.perform(get(url).session(session(member(true)))).andExpect(status().isOk());
         assertEquals(1,kis.requests.size());
         assertTrue(kis.requests.getFirst().contains("chk-holiday"));
         kis.reply("""
@@ -134,7 +135,7 @@ class BrokerAccountTests {
         mvc.perform(get("/api/stocks/0001A0/market-status?venue=KRX").session(session(member)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.phase").value("CLOSING"));
         assertTrue(kis.requests.getLast().contains("FID_INPUT_ISCD=0001A0"));
-        assertTrue(kis.requests.getLast().contains("Bearer sample-token"));
+        assertTrue(kis.requests.getLast().contains("Bearer market-token"));
     }
 
     @Test void sessionConsentCsrfAndInputAreRequiredBeforeKis() throws Exception {
@@ -479,7 +480,7 @@ class BrokerAccountTests {
                 .andExpect(jsonPath("$.data").doesNotExist());
     }
 
-    @Test void balanceAndPriceShareAuthAndOnlyUseApprovedReads() throws Exception {
+    @Test void accountBoundLegacyPriceReadsUseOnlyTheServerGrant() throws Exception {
         long id = link();
         kis.reset();
         var codes = Map.of(Market.KRX, "J", Market.NXT, "NX", Market.INTEGRATED, "UN");
@@ -491,7 +492,7 @@ class BrokerAccountTests {
             assertTrue(request.startsWith("GET /uapi/domestic-stock/v1/quotations/inquire-price?"
                     + "FID_COND_MRKT_DIV_CODE=" + codes.get(market) + "&FID_INPUT_ISCD=005930 "));
             assertTrue(request.contains("FHKST01010100"));
-            assertTrue(request.contains("Bearer sample-token"));
+            assertTrue(request.contains("Bearer market-token"));
             assertFalse(request.contains("00123456"));
         }
         assertEquals(3, kis.requests.size());
@@ -521,13 +522,13 @@ class BrokerAccountTests {
         assertEquals(2, kis.requests.size());
     }
 
-    @Test void detailedQuoteUsesReconnectedAccountWithoutReusingOldToken() throws Exception {
+    @Test void reconnectingPersonalAccountCannotReplaceTheServerQuoteToken() throws Exception {
         long id = link();
         var request = new DetailedQuote(Market.INTEGRATED, "0001A0");
         String reply = QUOTE.replace("005930", "0001A0");
         kis.reply(reply);
         client.executeRead(member.userId(), id, request);
-        assertTrue(kis.requests.getLast().contains("Bearer sample-token"));
+        assertTrue(kis.requests.getLast().contains("Bearer market-token"));
 
         kis.reset();
         kis.reply(TOKEN.replace("sample-token", "next-token"));
@@ -539,7 +540,7 @@ class BrokerAccountTests {
         assertEquals(Market.INTEGRATED, quote.market());
         assertEquals("0001A0", quote.symbol());
         assertEquals(3, kis.requests.size());
-        assertTrue(kis.requests.getLast().contains("Bearer next-token"));
+        assertTrue(kis.requests.getLast().contains("Bearer market-token"));
     }
 
     @Test void detailedQuoteUsesOneAuthenticatedPriceRequestPerMarket() throws Exception {
@@ -557,7 +558,7 @@ class BrokerAccountTests {
             assertTrue(request.startsWith("GET /uapi/domestic-stock/v1/quotations/inquire-price?"
                     + "FID_COND_MRKT_DIV_CODE=" + codes.get(market) + "&FID_INPUT_ISCD=005930 "));
             assertTrue(request.contains("FHKST01010100"));
-            assertTrue(request.contains("Bearer sample-token"));
+            assertTrue(request.contains("Bearer market-token"));
             assertFalse(json.writeValueAsString(quote).contains("private-details"));
         }
         assertEquals(3, kis.requests.size());
@@ -637,7 +638,7 @@ class BrokerAccountTests {
             assertEquals(HttpStatus.BAD_GATEWAY, error.getStatusCode());
             assertEquals(1, kis.requests.size());
             assertTrue(kis.requests.getFirst().contains("FID_INPUT_ISCD=005930"));
-            assertTrue(kis.requests.getFirst().contains("Bearer sample-token"));
+            assertTrue(kis.requests.getFirst().contains("Bearer market-token"));
         }
     }
 
@@ -737,7 +738,7 @@ class BrokerAccountTests {
         assertEquals(HttpStatus.BAD_GATEWAY, partial.getStatusCode());
     }
 
-    @Test void priceRenewalIsReusedByBalanceAndDoesNotRetryTimeouts() throws Exception {
+    @Test void marketRenewalDoesNotAffectBalanceAndDoesNotRetryTimeouts() throws Exception {
         long id = link();
         kis.reset();
         var request = new CurrentPrice(Market.KRX, "005930");
@@ -751,7 +752,7 @@ class BrokerAccountTests {
         assertTrue(kis.requests.get(1).startsWith("POST /oauth2/tokenP "));
         assertTrue(kis.requests.get(2).contains("Bearer new-token"));
         assertTrue(kis.requests.get(3).contains("TTTC8434R"));
-        assertTrue(kis.requests.get(3).contains("Bearer new-token"));
+        assertTrue(kis.requests.get(3).contains("Bearer sample-token"));
         kis.reply(504, "", "");
         var error = assertThrows(ResponseStatusException.class,
                 () -> client.executeRead(member.userId(), id, request));

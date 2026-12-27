@@ -80,6 +80,13 @@ public final class KisChartSubscription implements AutoCloseable {
         }
     }
 
+    boolean displays(MarketKey market) {
+        synchronized (feed) {
+            return !closed && selected == market.venue() && symbol.equals(market.symbol())
+                    && day.equals(market.tradingDay());
+        }
+    }
+
     public boolean accepts(MarketEvent.Trade event) {
         return accepts(event.key(), event.generation());
     }

@@ -75,6 +75,18 @@ public class MockKisConfig {
         @Override public void close() { server.stop(0); queue.close(); }
     }
 
+    public static void prepareQuotes(KisServerQuotes quotes, Stub kis) {
+        kis.reset();
+        kis.reply(TOKEN.replace("sample-token", "market-token"));
+        var token = quotes.token();
+        if (kis.requests.isEmpty()) {
+            quotes.reject(token);
+            quotes.token();
+        }
+        org.junit.jupiter.api.Assertions.assertTrue(kis.requests.getFirst().contains("market-key"));
+        kis.reset();
+    }
+
     @Bean Stub stub() throws IOException { return new Stub(); }
 
     @Bean @Primary

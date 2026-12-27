@@ -1,6 +1,5 @@
 package com.stock.api.market.quote;
 
-import com.stock.api.kis.KisAuthenticatedClient;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import org.junit.jupiter.api.Test;
@@ -11,7 +10,7 @@ import static org.mockito.Mockito.mock;
 class KrxSessionsTest {
     private final ApplicationContextRunner context = new ApplicationContextRunner()
             .withPropertyValues("spring.profiles.active=local")
-            .withBean(KisAuthenticatedClient.class, () -> mock(KisAuthenticatedClient.class))
+            .withBean(KisQuoteSource.Reads.class, () -> mock(KisQuoteSource.Reads.class))
             .withUserConfiguration(KisQuoteSource.class);
 
     @Test void bindsConfirmedRegularSessionsAndLeavesUnlistedDatesClosed() {

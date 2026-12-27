@@ -40,7 +40,7 @@ record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<Live
         var day = key.tradingDay();
         if (key.venue() != MarketKey.Venue.KRX || !day.equals(LocalDate.now(clock.withZone(SEOUL))))
             throw new IllegalStateException("Invalid KRX trading date");
-        var client = source.bind(user, account.id(), key.symbol(), key.venue(), clock);
+        var client = source.bind(key.symbol(), key.venue(), clock);
         var calendar = client.calendar();
         if (!day.equals(calendar.date()) || !Boolean.TRUE.equals(calendar.openDay()))
             throw new IllegalStateException("Exchange closed or calendar unknown");
@@ -83,7 +83,7 @@ record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<Live
         var oldest = quote.isBefore(start) ? quote : start;
         return () -> {
             var limits = server.rules().limits(user, account, key, limit);
-            boolean current = health.isPresent() && health.get().eligible(user, account.id(), key);
+            boolean current = health.isPresent() && health.get().eligible(user, key);
             var now = clock.instant();
             if (!current || now.isBefore(status.fetchedAt().toInstant()) || !now.isBefore(end)
                     || Duration.between(oldest, now).compareTo(server.maxAge()) >= 0)
