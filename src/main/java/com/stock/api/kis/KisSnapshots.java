@@ -1,5 +1,6 @@
 package com.stock.api.kis;
 
+import com.stock.api.market.model.MarketKey.Venue;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -42,18 +43,32 @@ final class KisSnapshots {
     }
 
     CompletableFuture<Long> fetch() {
+        return fetch(Venue.KRX, true);
+    }
+
+    CompletableFuture<Long> tradeVolume(Venue venue) {
+        return fetch(venue, false);
+    }
+
+    private CompletableFuture<Long> fetch(Venue venue, boolean withBook) {
+        String market = switch (venue) {
+            case KRX -> "J";
+            case NXT -> "NX";
+            case INTEGRATED -> "UN";
+        };
         return accessToken.get().thenCompose(token -> {
             if (token == null || token.isBlank() || !day.equals(LocalDate.now(clock))) {
                 throw new IllegalStateException("Invalid KIS session");
             }
-            var price = get(token, "inquire-price", "FHKST01010100");
-            var book = get(token, "inquire-asking-price-exp-ccn", "FHKST01010200");
+            var price = get(token, market, "inquire-price", "FHKST01010100").thenApply(this::volume);
+            if (!withBook) return price;
+            var book = get(token, market, "inquire-asking-price-exp-ccn", "FHKST01010200");
             return price.thenCombine(book, this::validate);
         });
     }
 
-    private CompletableFuture<JsonNode> get(String token, String path, String id) {
-        var uri = URI.create(BASE + path + "?FID_COND_MRKT_DIV_CODE=J&FID_INPUT_ISCD=" + symbol);
+    private CompletableFuture<JsonNode> get(String token, String market, String path, String id) {
+        var uri = URI.create(BASE + path + "?FID_COND_MRKT_DIV_CODE=" + market + "&FID_INPUT_ISCD=" + symbol);
         var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5))
                 .headers("authorization", "Bearer " + token, "appkey", key, "appsecret", secret,
                         "tr_id", id, "custtype", "P", "content-type", "application/json")
@@ -82,18 +97,22 @@ final class KisSnapshots {
         return Long.parseLong(value);
     }
 
-    private long validate(JsonNode price, JsonNode book) {
+    private long volume(JsonNode price) {
         var trade = price.path("output");
-        var levels = book.path("output1");
         checkIdentity(trade);
+        if (!day.equals(LocalDate.now(clock)) || number(trade, "stck_prpr") == 0
+                || !"N".equals(trade.path("temp_stop_yn").asString("")))
+            throw new IllegalArgumentException("Unusable trade checkpoint");
+        return number(trade, "acml_vol");
+    }
+
+    private long validate(long cumulative, JsonNode book) {
+        var levels = book.path("output1");
         checkIdentity(book.path("output2"));
         LocalTime.parse(levels.path("aspr_acpt_hour").asString(""), TIME);
         long ask = number(levels, "askp1"), bid = number(levels, "bidp1");
-        if (!day.equals(LocalDate.now(clock)) || number(trade, "stck_prpr") == 0
-                || !"N".equals(trade.path("temp_stop_yn").asString(""))
-                || (ask > 0 && bid > ask)) {
+        if (!day.equals(LocalDate.now(clock)) || (ask > 0 && bid > ask))
             throw new IllegalArgumentException("Unusable quote");
-        }
-        return number(trade, "acml_vol");
+        return cumulative;
     }
 }
