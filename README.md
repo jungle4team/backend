@@ -86,6 +86,11 @@ PostgreSQL을 켜고 backend 폴더에서 [TagMvcTests](src/test/java/com/stock/
 - 보호된 API는 세션 쿠키를 사용한다. 변경 요청에는 `GET /api/auth/me`에서 받은 `X-CSRF-TOKEN`을 보낸다. 인증 필터의 401·403은 본문이 없을 수 있다.
 - 컨트롤러에 `@Operation(summary = "서버 상태 확인", tags = "공통")`처럼 기능과 도메인을 적고, 응답 필드는 구체적인 DTO로 선언한다.
 
+### 국내 종목 검색
+
+- `GET /api/stocks?query=삼성전자`, `GET /api/stocks?stockType=ETF&limit=20&offset=0`으로 활성 종목을 검색한다. `market`, `stockType`, `sectorCode` 필터를 조합할 수 있다. [요청·응답 및 갱신 규칙](docs/stocks.md)을 참고한다.
+- 최초 실행 시 한투의 공개 코스피·코스닥 마스터를 내려받아 팀 섹터 자료와 함께 PostgreSQL에 저장한다. 매일 한국 시간 07시에 갱신한다. 검색 요청은 DB만 조회하며 로그인·개인 키가 필요 없다.
+
 ### Swagger 실행
 
 PostgreSQL을 켜고 backend 폴더에서 `./gradlew bootRun --args='--spring.profiles.active=local'`을 실행한다.
@@ -182,7 +187,8 @@ java scripts/SetupKisKeys.java
 | --- | --- | --- |
 | `V1` | 동연 · `auth` | `V1__create_users.sql` 회원 테이블 생성 |
 | `V2` | 동연 · `auth` | `V2__create_broker_accounts.sql` 계좌와 암호화된 인증 정보. V1 선행 |
-| `V3~V12` | 선행 작업 | #17 V3, #19 V4~V8, #24 V9. V10~V12는 #25에 기록된 로컬 통합 검증 범위다. 병합 전에 실제 적용 순서를 확인한다 |
+| `V3` | 동연 · `market` | `V3__create_stock_catalog.sql` 종목·섹터·시장별 동기화 기록. V2 다음 적용 |
+| `V4~V12` | 선행 작업 | #19 V4~V8, #24 V9, #27 V10~V12. 병합 전에 develop 반영 순서를 확인한다 |
 | `V13` | 동연 · `auth` | `V13__split_social_accounts.sql` 회원과 로그인 수단 분리. 공유 DB 적용 전 선행 버전과 병합 순서를 다시 확인한다 |
 | `V14` | 동연 · `auth` | `V14__signup_profile_and_consent.sql` 회원별 프로필과 약관 항목별 결정 저장 |
 
