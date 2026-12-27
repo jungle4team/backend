@@ -37,6 +37,8 @@ public final class KisOrderAdapter {
     private final Map<Key, Long> unresolvedChanges = new HashMap<>();
     private final Map<Key, Lookup> lookups = new HashMap<>();
     private final Map<Key, Long> remainingCaps = new HashMap<>();
+    // Parent reductions already observed or reserved by accepted changes. Never reuse them as evidence.
+    private final Map<Key, Long> accountedReductions = new HashMap<>();
     private boolean submitting;
 
     public KisOrderAdapter(BrokerAccount account, Clock clock, KisOrderTransport transport,
@@ -106,14 +108,16 @@ public final class KisOrderAdapter {
             Snapshot parent = evidence.original().orElseThrow(() -> new IllegalArgumentException("Missing parent"));
             checkSnapshot(attempts.get(change.original()).command(), parentReference(change), parent);
             long before = unresolvedChanges.get(change.original());
-            long maximum = order.denied() ? before : before - command.quantity();
-            if (parent.denied() || parent.remaining() > maximum
+            long required = order.denied() ? 0 : change.quantity();
+            // Both fills and transfers reduce remaining. Only new non-fill reductions can back a change.
+            long reduction = parent.canceled() - accountedReductions.getOrDefault(change.original(), 0L);
+            if (parent.denied() || parent.remaining() > before - required || reduction < required
                     || parent.remaining() > remainingCaps.get(change.original())
-                    || (change instanceof Cancel && !order.denied()
-                        && (order.canceled() != command.quantity() || parent.canceled() < command.quantity())))
+                    || (change instanceof Cancel && order.canceled() != required))
                 throw new IllegalArgumentException("Inconsistent change confirmation");
             // The confirmed parent already reflects the change. Never subtract it a second time.
             remainingCaps.put(change.original(), parent.remaining());
+            accountedReductions.put(change.original(), parent.canceled());
             unresolvedChanges.remove(change.original());
         } else if (evidence.original().isPresent()) {
             throw new IllegalArgumentException("Unexpected parent");
@@ -121,7 +125,10 @@ public final class KisOrderAdapter {
         Result result = order.denied() ? new ConfirmedRejection(lookup.reference) : new Accepted(lookup.reference);
         pendingReferences.remove(lookup.reference);
         keys.put(lookup.reference, key);
-        if (!order.denied() && !(command instanceof Cancel)) remainingCaps.put(key, order.remaining());
+        if (!order.denied() && !(command instanceof Cancel)) {
+            remainingCaps.put(key, order.remaining());
+            accountedReductions.put(key, order.canceled());
+        }
         attempts.put(key, new Attempt(command, result));
         lookup.applied = evidence;
         return result;
@@ -196,8 +203,10 @@ public final class KisOrderAdapter {
             if (pendingReferences.containsKey(accepted.reference()) || keys.putIfAbsent(accepted.reference(), key) != null)
                 throw new OutcomeUnknown(null);
             if (!(command instanceof Cancel)) remainingCaps.put(key, command.quantity());
-            if (command instanceof Change change)
+            if (command instanceof Change change) {
                 remainingCaps.compute(change.original(), (id, cap) -> cap - change.quantity());
+                accountedReductions.merge(change.original(), change.quantity(), Math::addExact);
+            }
         }
         if (command instanceof Change change) unresolvedChanges.remove(change.original());
         attempts.put(key, new Attempt(command, result));
