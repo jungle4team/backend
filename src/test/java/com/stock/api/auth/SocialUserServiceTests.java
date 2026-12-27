@@ -25,16 +25,16 @@ class SocialUserServiceTests {
         assertNotNull(id);
         assertEquals(id, service.findOrCreateGoogleUserId(subject));
         assertEquals(id, jdbc.queryForObject("""
-                SELECT id FROM users
+                SELECT id FROM users JOIN social_accounts ON users.id = social_accounts.user_id
                 WHERE provider = 'GOOGLE' AND provider_user_id = ?
-                  AND created_at IS NOT NULL AND kis_connected_at IS NULL
+                  AND created_at IS NOT NULL AND kis_connected_at IS NULL AND status = 'PENDING'
                 """, Long.class, subject));
     }
 
     @Test
     void 다른_구글_계정과_다른_제공자의_계정을_구분한다() {
-        users.insertIfAbsent("OTHER", subject);
-        Long other = users.findByProviderAndProviderUserId("OTHER", subject).orElseThrow().getId();
+        Long other = users.save(new User()).getId();
+        users.link("OTHER", subject, other);
         Long google = service.findOrCreateGoogleUserId(subject);
 
         assertNotEquals(other, google);
@@ -42,10 +42,23 @@ class SocialUserServiceTests {
     }
 
     @Test
-    void 중복_등록을_시도해도_기존_회원이_유지된다() {
-        Long id = service.findOrCreateGoogleUserId(subject);
-        users.insertIfAbsent("GOOGLE", subject);
-        assertEquals(id, service.findOrCreateGoogleUserId(subject));
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    void simultaneousFirstLoginsCreateOnlyOneMember() throws Exception {
+        var start = new java.util.concurrent.CyclicBarrier(6);
+        try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var attempts = java.util.stream.IntStream.range(0, 6).mapToObj(i -> pool.submit(() -> {
+                start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                return service.findOrCreateGoogleUserId(subject);
+            })).toList();
+            Long id = attempts.getFirst().get();
+            for (var attempt : attempts) assertEquals(id, attempt.get());
+            assertEquals(1, jdbc.queryForObject(
+                    "SELECT count(*) FROM social_accounts WHERE provider = 'GOOGLE' AND provider_user_id = ?",
+                    Integer.class, subject));
+        } finally {
+            jdbc.update("DELETE FROM users WHERE id IN (SELECT user_id FROM social_accounts WHERE provider_user_id=?)",
+                    subject);
+        }
     }
 
     @Test

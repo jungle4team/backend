@@ -18,6 +18,8 @@
 
 ```mermaid
 erDiagram
+    users ||--o{ social_accounts : authenticates
+    users ||--o| user_profiles : has
     users ||--o{ broker_accounts : owns
     broker_accounts ||--o| broker_account_credentials : authenticates
     users ||--o{ watchlists : saves
@@ -66,7 +68,10 @@ erDiagram
 
 | 테이블 | 담당 | 주요 컬럼 | 제약과 조회 기준 |
 | --- | --- | --- | --- |
-| users | 동연 | provider, provider_user_id, kis_connected_at? | UNIQUE(provider, provider_user_id). 이메일로 계정을 합치지 않는다 |
+| users | 동연 | status, kis_connected_at?, created_at | 내부 회원 ID를 유지한다. 신규 회원은 PENDING이며 가입 완료는 ACTIVE, 탈퇴는 WITHDRAWN이다 |
+| user_profiles | 동연 | user_id, nickname, investment_style, interests, registered_at | [V14](../src/main/resources/db/migration/V14__signup_profile_and_consent.sql). 회원 ID가 PK이자 FK이다. 관심 분야는 선택 순서의 text[]다 |
+| user_consents | 동연 | user_id, version, kind, accepted, decided_at | 회원·약관 버전·항목 복합 PK. 가입할 때 필수 2건과 선택 3건을 저장한다. 선택 항목은 생략하면 false다 |
+| social_accounts | 동연 | provider, provider_user_id, user_id | PK(provider, provider_user_id). user_id는 users.id를 참조한다. 구글은 검증된 sub로 구분하며 이메일로 계정을 합치지 않는다 |
 | broker_accounts | 동연 | user_id, broker, is_mock, account_ref, disconnected_at? | UNIQUE(user_id, broker, is_mock, account_ref). account_ref는 원문과 무관한 임의 UUID |
 | broker_account_credentials | 동연 | broker_account_id, account_fingerprint, key_version, nonce, ciphertext | 별도 id 없이 계좌 FK를 PK로 사용한다. UNIQUE(account_fingerprint), UNIQUE(key_version, nonce). 연결 해제 시 삭제한다 |
 | sectors | 동연 | code, name | UNIQUE(code). 팀 섹터 분류 |
@@ -100,7 +105,6 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 | 테이블 | 담당 | 주요 컬럼 | 제약과 동작 |
 | --- | --- | --- | --- |
 | user_settings | 동연 | user_id, onboarding_step, automation_paused, trading_locked_at? | UNIQUE(user_id). 마지막 완료 단계와 잠금 상태를 복원한다 |
-| user_consents | 동연 | user_id, kind, version, accepted, decided_at | 약관·위험·행동 기록별 변경 이력. 선택 동의는 기본 거부 |
 | order_limits | 동연·민희 | broker_account_id, kind, limit_value, effective_at | 계좌·항목·적용 시각으로 현재 한도와 변경 예정값을 구분한다 |
 | order_drafts | 민희 | broker_account_id, stock_id, side, quantity, order_type, limit_price?, expires_at, version | 수정 시 버전을 증가시키고 제출 시 현재 버전과 만료 확인 |
 | conditional_orders | 민희 | broker_account_id, stock_id, side, direction, trigger_price, limit_price, quantity, expires_at, status, confirmed_at | 사용자 확인 후 지정가만 저장. 조건과 주문값은 변경 불가. 만료 후 재개 금지 |
@@ -117,6 +121,9 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 - 계좌를 해제하면 그 계좌의 예약과 감시를 중단한다. 감시용 잔고는 더 이상 사용하지 않는다. 회원 전체와 개별 계좌의 범위가 섞이지 않도록 한다.
 
 ## 기능 구현 시 지킬 사항
+
+- [V13](../src/main/resources/db/migration/V13__split_social_accounts.sql)은 기존 회원의 제공자와 식별자를 내부 회원 ID와 함께 옮긴 뒤 users의 두 컬럼을 제거한다. V1과 V2 및 기존 계좌 FK를 유지한다. V1에는 가입 완료 근거가 없으므로 기존 회원도 PENDING으로 시작한다.
+- 이전 애플리케이션이 users의 제공자 컬럼에 의존하므로 구버전 쓰기를 중지하고 백업한 뒤 적용한다. 적용 전후 회원 수와 이전한 연결 수, 계좌 소유자를 확인한다. [로그인 브랜치 실행 조건](google-login.md)을 먼저 확인한다.
 
 - 테이블명은 복수형, 컬럼명은 snake_case로 쓴다. 시각은 TIMESTAMPTZ, 금액은 NUMERIC과 Java BigDecimal을 쓴다. 수량과 가격은 양수로 제한한다. 상태는 VARCHAR와 CHECK로 허용값을 명시한다.
 - `orders`의 소유자는 연결 계좌에서 결정한다. 중복 요청은 같은 client_order_id로 조회하고, 다른 내용으로 재사용하면 409를 반환한다. 증권사 응답이 끊기면 접수 여부를 확인하기 전까지 재주문하지 않는다. 계좌 연결을 끊어도 주문·체결 기록은 연쇄 삭제하지 않는다.
