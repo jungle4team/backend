@@ -34,6 +34,8 @@ class MarketReplayTest implements KisFrames.Receiver {
         assertEquals(value("stck_prpr"), tick.price());
         assertEquals(value("acml_vol"), tick.cumulativeVolume());
         assertEquals(value("cntg_vol"), tick.quantity());
+        assertEquals(0, new java.math.BigDecimal(expected.get("prdy_ctrt").asString()).compareTo(tick.changePercent()));
+        assertEquals(0, new java.math.BigDecimal(expected.get("cttr").asString()).compareTo(tick.tradeStrengthPercent()));
         assertEquals(value("vi_stnd_prc"), tick.viReferencePrice());
         assertEquals(LocalDate.of(2026, 12, 24), tick.date());
         assertEquals(MarketPhase.REGULAR, tick.phase());
@@ -52,6 +54,10 @@ class MarketReplayTest implements KisFrames.Receiver {
         }
         assertEquals(value("total_askp_rsqn"), book.totalAskQuantity());
         assertEquals(value("total_bidp_rsqn"), book.totalBidQuantity());
+        var ratio = book.quantityRatio();
+        double ask = 100.0 * book.totalAskQuantity() / (book.totalAskQuantity() + book.totalBidQuantity());
+        assertEquals(ask, ratio.askPercent().doubleValue(), 0.005001);
+        assertEquals(100 - ask, ratio.bidPercent().doubleValue(), 0.005001);
         assertEquals(value("antc_cnpr"), book.expectedPrice());
         assertEquals(value("antc_cnqn"), book.expectedQuantity());
         assertEquals(value("acml_vol"), book.cumulativeVolume());

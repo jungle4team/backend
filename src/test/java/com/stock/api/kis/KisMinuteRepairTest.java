@@ -1,6 +1,11 @@
 package com.stock.api.kis;
 
 import java.time.*;
+import com.stock.api.kis.ratelimit.KisRestExecutor;
+import com.stock.api.kis.ratelimit.KisRestTransport;
+import java.net.http.HttpClient;
+import java.util.Map;
+import static org.mockito.Mockito.*;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -24,6 +29,19 @@ class KisMinuteRepairTest {
         return JSON.readTree("""
                 {"rt_cd":"0","output1":{"acml_vol":"%d"},"output2":[%s]}
                 """.formatted(cumulative, String.join(",", rows)));
+    }
+
+    @Test void closedSharedQueueCannotFallThroughToDirectHttp() {
+        var http = mock(HttpClient.class);
+        when(http.followRedirects()).thenReturn(HttpClient.Redirect.NEVER);
+        var second = Duration.ofSeconds(1);
+        var executor = new KisRestExecutor(Map.of("a", new KisRestExecutor.Policy(1, second, 1, second)));
+        var repair = new KisMinuteRepair(http, clock, "test", "fixture", () -> "token",
+                () -> {}, new KisRestTransport(executor, "a"));
+        executor.close();
+        assertTrue(repair.load(SAMSUNG, first, first).isEmpty());
+        verify(http).followRedirects();
+        verifyNoMoreInteractions(http);
     }
 
     @Test void paginatesBackwardsAndSubtractsOnlyTheOpenMinuteFromFirstSnapshot() {

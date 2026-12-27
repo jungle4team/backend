@@ -44,6 +44,10 @@ public final class MockOrderServer implements AutoCloseable {
         http.start();
     }
 
+    public boolean confirms(Receipt receipt) {
+        return orders.find(receipt.order().key()).filter(receipt::equals).isPresent();
+    }
+
     public int port() { return http.getAddress().getPort(); }
     public List<Receipt> onBook(MarketEvent.Book event) {
         if (feed == null) throw new IllegalStateException("No market feed");

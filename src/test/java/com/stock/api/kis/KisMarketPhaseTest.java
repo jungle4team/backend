@@ -95,7 +95,7 @@ class KisMarketPhaseTest implements KisFrames.Receiver {
         assertFalse(feed.canEvaluate(1));
         assertTrue(feed.trade(1, new TradeTick("005930", LocalDate.of(2026, 12, 24),
                 java.time.LocalTime.of(15, 20, 1), 100, 1, 102, 100, "20", "N", "0", "2",
-                MarketPhase.REGULAR)));
+                MarketPhase.REGULAR, null, null)));
         assertTrue(feed.canEvaluate(1));
     }
 

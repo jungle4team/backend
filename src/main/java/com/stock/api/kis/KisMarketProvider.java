@@ -124,6 +124,7 @@ public final class KisMarketProvider implements MarketDataProvider {
                     if (--owned.users > 0) return;
                     slots.remove(route, owned);
                     charts.forget(key);
+                    owned.checkpoint = null;
                     owned.recovery.stop();
                     if (slots.isEmpty()) detach();
                     else if (active != null) {
@@ -141,7 +142,7 @@ public final class KisMarketProvider implements MarketDataProvider {
         var trades = slots.get(new KisFrames.Route(market.symbol(), market.venue(), Channel.TRADE));
         var books = slots.get(new KisFrames.Route(market.symbol(), market.venue(), Channel.BOOK));
         return trades != null && books != null && trades.regular() && books.regular() && books.twoSided
-                && millis.getAsLong() - Math.max(trades.updated, books.updated) < policy.quietMs();
+                && (trades.recovery.hasRecentQuote() || books.recovery.hasRecentQuote());
     }
 
     synchronized void tick() {
@@ -194,6 +195,7 @@ public final class KisMarketProvider implements MarketDataProvider {
         retryAt = millis.getAsLong() + Math.min(30_000L, 1000L << Math.min(failures, 5));
         failures = Math.min(5, failures + 1);
         for (var slot : List.copyOf(slots.values())) {
+            slot.checkpoint = null;
             slot.registered = slot.retry = false;
             slot.recovery.disconnected(slot.local);
             slot.gap();
@@ -215,14 +217,15 @@ public final class KisMarketProvider implements MarketDataProvider {
         final KisFrames.Route route;
         final SubscriptionKey key;
         final MarketRecovery recovery;
-        long local, generation, updated, retryAfter, socketSignal;
+        long local, generation, retryAfter, socketSignal;
         int users;
         boolean gapReported, registered, retry, twoSided;
+        Checkpoint checkpoint;
 
         Slot(KisFrames.Route route, SubscriptionKey key) {
             this.route = route;
             this.key = key;
-            recovery = new MarketRecovery(policy, millis, key.market().tradingDay(), key.channel());
+            recovery = new MarketRecovery(policy, millis, key.market().tradingDay(), key.channel(), clock);
         }
 
         boolean current() {
@@ -256,43 +259,97 @@ public final class KisMarketProvider implements MarketDataProvider {
             }
             for (var cmd = recovery.poll(); cmd != null; cmd = recovery.poll()) {
                 switch (cmd.action()) {
-                    case CLOSE -> gap();
+                    case CLOSE -> {
+                        checkpoint = null;
+                        gap();
+                    }
                     case CONNECT_AND_SUBSCRIBE -> {
                         local = cmd.generation();
                         generation = ++sequence;
                         recovery.opened(local);
                         recovery.subscribed(local, key.channel(), true);
                     }
-                    case FETCH_SNAPSHOT -> refresh(cmd);
+                    case FETCH_SNAPSHOT -> checkpoint = new Checkpoint(cmd);
                 }
             }
+            // Demand may change without either REST response arriving.
+            if (checkpoint != null) checkpoint.advance();
         }
 
-        void refresh(MarketRecovery.Command cmd) {
-            var owner = active;
-            CompletableFuture<Long> snapshot;
-            try {
-                snapshot = Objects.requireNonNull(client.snapshot(key.market(), appKey, secret, token));
-            } catch (RuntimeException unavailable) {
-                recovery.snapshotFailed(cmd);
-                return;
-            }
-            snapshot.whenComplete((volume, err) -> {
-                synchronized (KisMarketProvider.this) {
-                    if (active != owner || !current()) return;
-                    if (err != null || volume == null) recovery.snapshotFailed(cmd);
-                    else recovery.snapshot(cmd, volume);
+        // Trade ACK can precede book ACK. Count held subscriptions, including those being restored.
+        private Slot matchingBook() {
+            var market = key.market();
+            var book = slots.get(new KisFrames.Route(market.symbol(), market.venue(), Channel.BOOK));
+            return book != null && book.key.market().equals(market) ? book : null;
+        }
+
+        /** One price fence per recovery command. Book ownership can change independently. */
+        private final class Checkpoint {
+            final MarketRecovery.Command command;
+            CompletableFuture<String> access;
+            CompletableFuture<Long> price;
+            Slot book;
+            CompletableFuture<Void> validation;
+            CompletableFuture<?> waiting;
+
+            Checkpoint(MarketRecovery.Command command) { this.command = command; }
+
+            private boolean ready(CompletableFuture<?> response) {
+                if (response.isDone()) return true;
+                if (waiting != response) {
+                    waiting = response;
+                    response.whenComplete((ignored, error) -> {
+                        synchronized (KisMarketProvider.this) {
+                            if (checkpoint == this && waiting == response) advance();
+                        }
+                    });
                 }
-            });
+                return false;
+            }
+
+            private void checkBook(Slot demand) {
+                book = demand;
+                validation = demand == null ? null
+                        : Objects.requireNonNull(client.bookSnapshot(key.market(), appKey, secret, () -> access));
+            }
+
+            void advance() {
+                if (!current() || recovery.state() != State.RECOVERING) {
+                    checkpoint = null;
+                    return;
+                }
+                try {
+                    if (price == null) {
+                        // Poll the shared token future without retaining disconnected slots on it.
+                        if (access == null) access = token.get();
+                        if (!access.isDone()) return;
+                        access.getNow(null);
+                        price = client.snapshot(key.market(), appKey, secret, () -> access);
+                        if (!price.isCompletedExceptionally()) checkBook(matchingBook());
+                    }
+                    if (!ready(price)) return;
+                    long volume = price.getNow(null);
+                    // Coalesce demand changes while price is pending, then validate only the current book.
+                    var demand = matchingBook();
+                    if (book != demand) checkBook(demand);
+                    if (validation != null) {
+                        if (!ready(validation)) return;
+                        validation.getNow(null);
+                    }
+                    checkpoint = null;
+                    recovery.snapshot(command, volume);
+                } catch (RuntimeException unavailable) {
+                    checkpoint = null;
+                    recovery.snapshotFailed(command);
+                }
+            }
         }
 
         public void trade(TradeTick tick) {
-            if (!current() || tick.price() <= 0 || tick.quantity() <= 0 || tick.cumulativeVolume() < tick.quantity())
-                return;
+            if (!current()) return;
             var before = recovery.state();
             if (recovery.trade(local, tick)) {
                 gapReported = false;
-                updated = millis.getAsLong();
                 publisher.publishEvent(new MarketEvent.Trade(key, generation, clock.instant(), status(), tick));
             } else if ((before == State.LIVE || before == State.STALE) && recovery.state() == State.RECOVERING)
                 gap();
@@ -300,9 +357,7 @@ public final class KisMarketProvider implements MarketDataProvider {
 
         public void book(OrderBook book) {
             if (!current() || !recovery.book(local, book)) return;
-            updated = millis.getAsLong();
-            twoSided = book.hasBothSides() && book.asks().getFirst().price() > book.bids().getFirst().price()
-                    && book.asks().getFirst().quantity() > 0 && book.bids().getFirst().quantity() > 0;
+            twoSided = book.hasExecutableTop();
             var event = new MarketEvent.Book(key, generation, clock.instant(), status(), book);
             charts.book(event);
             publisher.publishEvent(event);

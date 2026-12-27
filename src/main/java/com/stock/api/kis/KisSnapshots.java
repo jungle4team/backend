@@ -1,10 +1,11 @@
 package com.stock.api.kis;
 
 import com.stock.api.market.model.MarketKey.Venue;
+import com.stock.api.kis.ratelimit.KisRestExecutor.Priority;
+import com.stock.api.kis.ratelimit.KisRestTransport;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -23,6 +24,7 @@ final class KisSnapshots {
             "https://openapi.koreainvestment.com:9443/uapi/domestic-stock/v1/quotations/";
     private static final DateTimeFormatter TIME =
             DateTimeFormatter.ofPattern("HHmmss").withResolverStyle(ResolverStyle.STRICT);
+    private final KisRestTransport transport;
     private final HttpClient http;
     private final ObjectMapper json;
     private final Clock clock;
@@ -32,6 +34,13 @@ final class KisSnapshots {
 
     KisSnapshots(HttpClient http, ObjectMapper json, Clock clock, LocalDate day, String symbol,
                  String key, String secret, Supplier<CompletableFuture<String>> accessToken) {
+        this(http, json, clock, day, symbol, key, secret, accessToken, KisRestTransport.shared());
+    }
+
+    KisSnapshots(HttpClient http, ObjectMapper json, Clock clock, LocalDate day, String symbol,
+                 String key, String secret, Supplier<CompletableFuture<String>> accessToken,
+                 KisRestTransport transport) {
+        this.transport = Objects.requireNonNull(transport);
         this.http = http;
         this.json = json;
         this.clock = clock;
@@ -43,39 +52,45 @@ final class KisSnapshots {
     }
 
     CompletableFuture<Long> fetch() {
-        return fetch(Venue.KRX, true);
+        return accessToken.get().thenCompose(token -> {
+            var price = price(token, Venue.KRX);
+            return price.thenCombine(book(token, Venue.KRX), (volume, ignored) -> volume);
+        });
     }
 
-    CompletableFuture<Long> tradeVolume(Venue venue) {
-        return fetch(venue, false);
+    CompletableFuture<Long> price(Venue venue) {
+        return accessToken.get().thenCompose(token -> price(token, venue));
     }
 
-    private CompletableFuture<Long> fetch(Venue venue, boolean withBook) {
+    CompletableFuture<Void> book(Venue venue) {
+        return accessToken.get().thenCompose(token -> book(token, venue));
+    }
+
+    private CompletableFuture<Long> price(String token, Venue venue) {
+        return get(token, venue, "inquire-price", "FHKST01010100").thenApply(this::volume);
+    }
+
+    private CompletableFuture<Void> book(String token, Venue venue) {
+        return get(token, venue, "inquire-asking-price-exp-ccn", "FHKST01010200").thenAccept(this::validate);
+    }
+
+    private CompletableFuture<JsonNode> get(String token, Venue venue, String path, String id) {
+        if (token == null || token.isBlank() || !day.equals(LocalDate.now(clock)))
+            throw new IllegalStateException("Invalid KIS session");
         String market = switch (venue) {
             case KRX -> "J";
             case NXT -> "NX";
             case INTEGRATED -> "UN";
         };
-        return accessToken.get().thenCompose(token -> {
-            if (token == null || token.isBlank() || !day.equals(LocalDate.now(clock))) {
-                throw new IllegalStateException("Invalid KIS session");
-            }
-            var price = get(token, market, "inquire-price", "FHKST01010100").thenApply(this::volume);
-            if (!withBook) return price;
-            var book = get(token, market, "inquire-asking-price-exp-ccn", "FHKST01010200");
-            return price.thenCombine(book, this::validate);
-        });
-    }
-
-    private CompletableFuture<JsonNode> get(String token, String market, String path, String id) {
         var uri = URI.create(BASE + path + "?FID_COND_MRKT_DIV_CODE=" + market + "&FID_INPUT_ISCD=" + symbol);
-        var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5))
+        var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(4))
                 .headers("authorization", "Bearer " + token, "appkey", key, "appsecret", secret,
                         "tr_id", id, "custtype", "P", "content-type", "application/json")
                 .GET().build();
-        return http.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenApply(response -> {
-            if (response.statusCode() != 200) throw new IllegalStateException("Quote request failed");
-            var data = json.readTree(response.body());
+        return transport.send(http, json, request, Priority.QUERY, Duration.ofSeconds(8))
+                .result().toCompletableFuture().thenApply(response -> {
+            if (response.status() != 200) throw new IllegalStateException("Quote request failed");
+            var data = response.body();
             if (!"0".equals(data.path("rt_cd").asString(""))) {
                 throw new IllegalStateException("Quote rejected");
             }
@@ -106,13 +121,12 @@ final class KisSnapshots {
         return number(trade, "acml_vol");
     }
 
-    private long validate(long cumulative, JsonNode book) {
+    private void validate(JsonNode book) {
         var levels = book.path("output1");
         checkIdentity(book.path("output2"));
         LocalTime.parse(levels.path("aspr_acpt_hour").asString(""), TIME);
         long ask = number(levels, "askp1"), bid = number(levels, "bidp1");
         if (!day.equals(LocalDate.now(clock)) || (ask > 0 && bid > ask))
             throw new IllegalArgumentException("Unusable quote");
-        return cumulative;
     }
 }
