@@ -3,6 +3,7 @@ package com.stock.api.kis;
 import com.stock.api.kis.KisLayout.Book;
 import com.stock.api.kis.KisLayout.Trade;
 import com.stock.api.market.model.MarketPhase;
+import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.model.OrderBook;
 import com.stock.api.market.model.TradeTick;
 import java.time.LocalDate;
@@ -14,7 +15,7 @@ import java.util.List;
 
 import static com.stock.api.market.model.MarketPhase.*;
 
-/** A single record in a possibly batched, caret-delimited KRX frame. */
+/** A single record in a possibly batched, caret-delimited domestic quote frame. */
 record KisQuote(String[] fields, int offset) {
     private static final DateTimeFormatter TIME =
             DateTimeFormatter.ofPattern("HHmmss").withResolverStyle(ResolverStyle.STRICT);
@@ -71,7 +72,13 @@ record KisQuote(String[] fields, int offset) {
     }
 
     OrderBook book() {
-        String hour = get(Book.HOUR_CLS_CODE), market = get(Book.MARKET_CLS_CODE);
+        return book(Venue.KRX);
+    }
+
+    OrderBook book(Venue venue) {
+        // Only KRX has MARKET_CLS_CODE here. Non-KRX suffixes contain midpoint/auction data.
+        String hour = get(Book.HOUR_CLS_CODE);
+        String market = venue == Venue.KRX ? get(Book.MARKET_CLS_CODE) : "";
         return new OrderBook(get(Book.MKSC_SHRN_ISCD), LocalTime.parse(get(Book.BSOP_HOUR), TIME),
                 levels(Book.ASKP1, Book.ASKP_RSQN1), levels(Book.BIDP1, Book.BIDP_RSQN1),
                 number(Book.TOTAL_ASKP_RSQN), number(Book.TOTAL_BIDP_RSQN),
