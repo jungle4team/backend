@@ -16,7 +16,7 @@ import static com.stock.api.market.candle.MinuteCandle.State.*;
 import static com.stock.api.market.stream.MarketFixture.*;
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(properties = "spring.flyway.enabled=false")
+@SpringBootTest
 class JdbcCandleStoreTest {
     @Autowired DataSource source;
 
