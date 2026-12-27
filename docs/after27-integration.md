@@ -18,8 +18,8 @@
 
 | 경로 | 활성화 조건 | 연결 수명과 제한 |
 | --- | --- | --- |
-| [차트](market-websocket.md) | local에서 `market.websocket.enabled=true`, prod·demo 제외 | /ws/market은 기존 로그인 세션과 필수 동의를 요구한다. 활성 한투 실계좌가 정확히 하나일 때만 허용한다. 여러 종목과 탭이 계좌별 공급자를 공유한다. |
-| [개인 통보](kis-executions.md) | 위 조건에 `market.executions.enabled=true` 추가 | H0STCNI0이 구독 한 칸을 사용한다. 서버에 저장된 HTS ID로만 요청한다. 마지막 인증 시세 세션이 종료되면 수신도 끝난다. |
+| [차트](market-websocket.md) | local에서 시세 전용 키와 공유 설정, `market.websocket.enabled=true`, prod·demo 제외 | /ws/market은 기존 로그인 세션과 필수 동의를 요구한다. 회원들이 서버 공통 시세 공급자를 공유한다. 개인 계좌 연결은 필요하지 않다. |
+| [개인 통보](kis-executions.md) | 위 조건에 `market.executions.enabled=true` 추가 | 활성 실계좌가 하나인 회원의 개인 소켓에 H0STCNI0을 등록한다. 서버에 저장된 HTS ID로만 요청한다. 해당 회원의 마지막 인증 시세 세션이 종료되면 수신도 끝난다. |
 | [실전 주문](live-order-guard.md) | local에서 `orders.live.enabled=true`, prod·demo·mock-orders 제외 | 서버가 LiveOrderController.Server 빈을 제공하고 Rules.mode()가 LIVE여야 한다. LiveTradingConfiguration이 서버 설정과 주문 채널을 제공한다. |
 
 기본 설정은 모두 꺼져 있다. 실전 주문에는 실제 로그인으로 발급한 AccountSession, 유효한 KRX 시세, 거래일별 시간표와 [서버 정책](live-order-guard.md)이 필요하다. V12 적용만으로 주문 권한을 얻을 수 없다. 거래 버튼 활성화나 운영 전환의 근거로 모의 시험 결과를 사용하지 않는다.
