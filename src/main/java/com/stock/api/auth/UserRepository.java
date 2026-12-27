@@ -7,13 +7,19 @@ import org.springframework.data.repository.Repository;
 import org.springframework.data.repository.query.Param;
 
 interface UserRepository extends Repository<User, Long> {
-    Optional<User> findByProviderAndProviderUserId(String provider, String providerUserId);
+    User save(User user);
+    Optional<User> findById(Long id);
+
+    @Query(value = """
+            SELECT u.* FROM users u JOIN social_accounts s ON s.user_id = u.id
+            WHERE s.provider = :provider AND s.provider_user_id = :subject
+            """, nativeQuery = true)
+    Optional<User> findSocial(@Param("provider") String provider, @Param("subject") String subject);
 
     @Modifying
     @Query(value = """
-            INSERT INTO users (provider, provider_user_id)
-            VALUES (:provider, :providerUserId)
-            ON CONFLICT (provider, provider_user_id) DO NOTHING
+            INSERT INTO social_accounts (provider, provider_user_id, user_id)
+            VALUES (:provider, :subject, :id)
             """, nativeQuery = true)
-    void insertIfAbsent(@Param("provider") String provider, @Param("providerUserId") String providerUserId);
+    void link(@Param("provider") String provider, @Param("subject") String subject, @Param("id") long id);
 }

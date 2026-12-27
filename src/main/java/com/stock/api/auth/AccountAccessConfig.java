@@ -8,6 +8,7 @@ import java.security.MessageDigest;
 import java.util.Set;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -15,15 +16,30 @@ import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 @Configuration(proxyBeanMethods = false)
-@Profile("local & !prod")
+@Profile("!demo & (google | (local & !prod))")
 class AccountAccessConfig implements WebMvcConfigurer {
-    @Override
-    public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(new SessionGuard()).addPathPatterns("/api/accounts", "/api/accounts/**");
+    static final String USER = "currentUser";
+    private final UserRepository users;
+    private final boolean google;
+
+    AccountAccessConfig(UserRepository users, Environment environment) {
+        this.users = users;
+        this.google = environment.matchesProfiles("google");
     }
 
-    private static final class SessionGuard implements HandlerInterceptor {
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(new SessionGuard(true)).addPathPatterns("/api/accounts", "/api/accounts/**");
+        if (google) registry.addInterceptor(new SessionGuard(false)).addPathPatterns("/api/auth/**");
+    }
+
+    private final class SessionGuard implements HandlerInterceptor {
         private static final Set<String> SAFE_METHODS = Set.of("GET", "HEAD", "OPTIONS");
+        private final boolean requireConsent;
+
+        SessionGuard(boolean requireConsent) {
+            this.requireConsent = requireConsent;
+        }
 
         @Override
         public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
@@ -32,7 +48,20 @@ class AccountAccessConfig implements WebMvcConfigurer {
             if (session == null || !(session.getAttribute(AccountSession.ATTRIBUTE) instanceof AccountSession member)) {
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             }
-            if (!member.consented()) throw new AccessDenied(AccessDenied.Reason.CONSENT_REQUIRED);
+            if (google) {
+                User user = users.findById(member.userId()).orElse(null);
+                if (user == null || user.status() == User.Status.WITHDRAWN) {
+                    session.invalidate();
+                    throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+                }
+                if (requireConsent && user.status() != User.Status.ACTIVE) {
+                    throw new AccessDenied(AccessDenied.Reason.CONSENT_REQUIRED);
+                }
+                request.setAttribute(USER, user);
+            }
+            if (requireConsent && !google && !member.consented()) {
+                throw new AccessDenied(AccessDenied.Reason.CONSENT_REQUIRED);
+            }
             if (!SAFE_METHODS.contains(request.getMethod())) {
                 String header = request.getHeader("X-CSRF-TOKEN");
                 if (header == null || !MessageDigest.isEqual(member.csrfToken().getBytes(StandardCharsets.UTF_8),

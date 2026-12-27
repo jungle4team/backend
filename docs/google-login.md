@@ -1,0 +1,45 @@
+# 구글 로그인과 세션
+
+[백엔드 #6](https://github.com/jungle4team/backend/issues/6) · [프론트 #10](https://github.com/jungle4team/frontend/pull/10)
+
+## 로컬에서 시작하기
+
+1. 이 브랜치의 기준 develop은 Flyway V2까지 포함한다. #17, #19, #24와 #25의 통합 검증본에서 V3~V12를 사용하므로 로그인 변경에는 V13을 배정했다. 개발 중에는 **별도 PostgreSQL DB**를 사용한다. V13을 먼저 적용하면 추후 낮은 버전이 자동 적용되지 않을 수 있다. 공유 DB는 병합 시점에 버전 순서와 기존 앱 종료를 먼저 확인한다.
+2. Google Cloud에서 웹 애플리케이션용 OAuth 클라이언트를 만들고 승인된 리디렉션 URI에 `http://localhost:5173/login/oauth2/code/google`을 등록한다. [Google OIDC 설정](https://developers.google.com/identity/openid-connect/openid-connect)과 [Spring Security 로그인 설정](https://docs.spring.io/spring-security/reference/servlet/oauth2/login/core.html)을 참고한다.
+3. 백엔드 루트의 무시된 `.env`에 아래 항목을 설정한다. DB 이름은 미리 만든 로그인 개발용 DB에 맞춘다. 자격 증명은 프론트 환경변수, 저장소, 로그, 캡처에 넣지 않는다.
+
+```properties
+DB_URL=jdbc:postgresql://localhost:5432/stock_login
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GOOGLE_REDIRECT_URI=http://localhost:5173/login/oauth2/code/google
+```
+
+4. 백엔드에서 `./gradlew bootRun --args='--spring.profiles.active=local,google'`로 실행한다. Windows에서는 `.\gradlew.bat`을 사용한다. 한투 연결 검증에만 별도 [저장 키](accounts.md)가 필요하다.
+5. 브라우저에서 프론트의 `http://localhost:5173/#login`으로 접속한다. Vite는 `/oauth2`, `/login/oauth2`, `/api`를 같은 백엔드(기본 8080)로 전달한다. 로그인 시작과 콜백 모두 같은 브라우저 호스트를 사용한다. `localhost`와 `127.0.0.1`을 섞으면 세션이 이어지지 않는다.
+
+`prod,google`은 HTTPS 콜백과 Secure 쿠키를 사용한다. 운영 환경에서는 DB 및 구글 환경변수를 서버에서 주입한다. `google`이 꺼져 있거나 `demo`가 켜져 있으면 로그인 경로가 활성화되지 않는다. 계좌 API는 현재 `local` 전용이다.
+
+## 프론트 연동
+
+| 요청 | 처리 |
+| --- | --- |
+| `GET /oauth2/authorization/google` | 브라우저 전체 페이지를 이동한다. Spring Security가 state, nonce, PKCE를 포함한 인증 요청을 시작한다. |
+| `GET /login/oauth2/code/google` | 서버에서 코드를 교환하고 ID 토큰을 검증한다. 가입 대기는 `/#signup`, 가입 완료는 `/#stock`, 취소·실패·탈퇴 계정은 `/#login`으로 이동한다. |
+| `GET /api/auth/me` | 로그인 직후와 새로고침 시 쿠키로 현재 상태와 CSRF 토큰을 조회한다. 세션이 없으면 401이다. |
+| `POST /api/auth/logout` | 세션 쿠키와 `X-CSRF-TOKEN`을 보낸다. 성공하면 세션을 무효화하고 본문 없이 204를 반환한다. 토큰 누락·불일치는 403 `CSRF_INVALID`다. |
+
+가입 대기 상태의 응답 예시
+
+```json
+{"data":{"userId":42,"registered":false,"nextStep":"AGREEMENTS","kisConnected":false,"orderLocked":true,"csrfToken":"<session-token>"}}
+```
+
+- 가입 완료 회원은 `registered=true`, `nextStep=STOCK`이다. 신규 회원과 V1에서 옮긴 회원은 기본 `PENDING`이다. 가입·필수 동의 완료를 확인한 서버만 `ACTIVE`로 전환할 수 있다. 약관 제출과 설문 저장은 별도 작업이다. 브라우저의 가입 단계 값으로 권한을 부여하지 않는다.
+- 동의 전에도 내 상태와 로그아웃을 사용할 수 있다. 계좌 접근은 403 `CONSENT_REQUIRED`로 제한한다. `kisConnected`는 활성 실전계좌 연결 표시다. 실전 주문 잠금 해제 절차는 이번 범위에 없어 `orderLocked`는 항상 true다.
+- `csrfToken`은 브라우저 메모리에 유지해 변경 요청의 `X-CSRF-TOKEN`으로 보낸다. 401 또는 로그아웃 후 버린다. 응답에는 `Cache-Control: no-store`를 적용한다. 서버 세션 쿠키는 HttpOnly, SameSite=Lax이며 유휴 만료는 30분이다.
+- 검증된 구글 `sub`만 사용하고 이메일로 연결하지 않는다. 로그인 성공 시 임시 세션을 폐기하고 새 세션에 내부 회원 정보와 CSRF 토큰을 저장한다. Google 토큰은 서비스 세션과 DB에 보관하지 않는다. 콜백 URL의 쿼리 문자열도 접근 로그에서 제외한다.
+
+## 검증
+
+격리된 PostgreSQL에서 `./gradlew build`를 실행한다. `GoogleLoginTests`는 로컬 서버의 서명된 테스트 ID 토큰으로 로그인 필터, 콜백 실패, 세션 교체, 권한, 계좌 연결·조회와 로그아웃을 검사한다. `SocialUserServiceTests`는 동시 최초 로그인을, `SocialAccountMigrationTests`는 일회용 스키마의 기존 회원과 계좌 연결 보존을 검사한다. 실제 구글 계정과 한투 키를 사용하지 않는다.

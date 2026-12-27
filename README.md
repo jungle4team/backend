@@ -83,7 +83,7 @@ PostgreSQL을 켜고 backend 폴더에서 [TagMvcTests](src/test/java/com/stock/
 - 기본 경로는 `/api`다. 리소스는 복수형을 쓰고 여러 단어는 하이픈으로 연결한다. 예시 경로는 `/api/price-alerts/{alertId}`다.
 - JSON 필드는 camelCase로 쓴다. 시각은 시간대가 있는 ISO 8601 형식으로 전달한다. 예시는 `2026-12-24T09:00:00+09:00`이다.
 - JSON 성공 본문은 공통 타입 `ApiResponse<T>`로 한 번만 감싼다. 본문이 없는 성공은 204로 처리한다. 실패는 [공통 오류 응답](docs/runtime.md#mvc-오류-응답)을 따른다.
-- 로그인 병합 후 보호된 API는 세션 쿠키를 사용한다. 변경 요청에는 `X-CSRF-TOKEN`을 보낸다. 인증 필터의 401·403은 본문이 없을 수 있다.
+- 보호된 API는 세션 쿠키를 사용한다. 변경 요청에는 `GET /api/auth/me`에서 받은 `X-CSRF-TOKEN`을 보낸다. 인증 필터의 401·403은 본문이 없을 수 있다.
 - 컨트롤러에 `@Operation(summary = "서버 상태 확인", tags = "공통")`처럼 기능과 도메인을 적고, 응답 필드는 구체적인 DTO로 선언한다.
 
 ### Swagger 실행
@@ -120,7 +120,8 @@ docker run --rm --network infra_default -p 127.0.0.1:8080:8080 \
 - `GET /api/health`로 기동을 확인한다. 프론트에서는 Vite 프록시를 통해 상대 경로 `/api/...`를 호출한다.
 - `auth`에서 요청 DTO에 Jakarta Validation 제약을 지정하고 컨트롤러에 `@Valid @RequestBody`를 사용한다.
 - `auth`의 `SocialUserService.findOrCreateGoogleUserId`는 검증된 구글 ID 토큰의 `sub`로 회원을 찾는다. 처음이면 회원을 등록하고 이후에는 같은 내부 회원 ID를 반환한다. 클라이언트가 보낸 식별자를 직접 전달하지 않는다.
-- 현재는 회원 저장까지 구현했다. 구글 인증과 세션 연결은 아직 지원하지 않는다.
+- [구글 로그인 설정과 API](docs/google-login.md)를 참고해 `local,google`로 실행한다. 프론트의 Google 버튼은 `/oauth2/authorization/google`로 이동한다.
+- 이 브랜치에서는 V13을 적용하기 전에 [마이그레이션 순서](#flyway-마이그레이션-순서)를 확인하고 전용 DB나 스키마를 쓴다. 가입 대기 회원은 약관 제출 기능이 연결되기 전까지 계좌를 조회할 수 없다.
 
 ## 한투 실전계좌 조회
 
@@ -181,7 +182,8 @@ java scripts/SetupKisKeys.java
 | --- | --- | --- |
 | `V1` | 동연 · `auth` | `V1__create_users.sql` 회원 테이블 생성 |
 | `V2` | 동연 · `auth` | `V2__create_broker_accounts.sql` 계좌와 암호화된 인증 정보. V1 선행 |
-| `V3`부터 | 각 기능 담당자 | 병합 순서에 맞춰 다음 번호 사용 |
+| `V3~V12` | 선행 작업 | #17, #19, #24 및 #25의 통합 검증본에서 사용한다. 이 브랜치의 기준 develop에는 V2까지 있다 |
+| `V13` | 동연 · `auth` | `V13__split_social_accounts.sql` 회원과 로그인 수단 분리. 공유 DB 적용 전 선행 버전과 병합 순서를 다시 확인한다 |
 
 1. **작업 시작** — 최신 `develop`과 열린 PR에서 사용 중인 번호를 확인한다. PR 설명에 버전, 파일명, 선행 PR을 적는다. 예를 들어 `V2__create_orders.sql`은 파일명 예시이며 주문 기능에 예약된 번호는 아니다.
 2. **병합 순서** — `V1`을 먼저 병합하고 이후에도 낮은 번호부터 적용한다. 회원 테이블을 참조하는 작업은 로그인 PR을 선행 PR로 표시한다. 높은 번호를 먼저 적용한 DB에서는 뒤늦게 추가한 낮은 버전이 자동 적용되지 않을 수 있다.
