@@ -46,6 +46,7 @@ public final class KisRestExecutor implements AutoCloseable {
 
     private final Map<String, Lane> lanes = new HashMap<>();
     private final LongSupplier clock;
+    private final Runnable beforeHandoff;
     private volatile boolean closed;
 
     public KisRestExecutor(Map<String, Policy> policies) {
@@ -53,6 +54,11 @@ public final class KisRestExecutor implements AutoCloseable {
     }
 
     KisRestExecutor(Map<String, Policy> policies, LongSupplier clock) {
+        this(policies, clock, () -> {});
+    }
+
+    KisRestExecutor(Map<String, Policy> policies, LongSupplier clock, Runnable beforeHandoff) {
+        this.beforeHandoff = Objects.requireNonNull(beforeHandoff);
         this.clock = Objects.requireNonNull(clock);
         if (policies.isEmpty()) throw new IllegalArgumentException("Missing policies");
         policies.forEach((alias, policy) -> {
@@ -96,24 +102,27 @@ public final class KisRestExecutor implements AutoCloseable {
         /** Only work that has not crossed the handoff boundary can be cancelled. */
         public boolean cancel() {
             synchronized (lane) {
-                if (lane.selected == this) lane.selected = null;
-                else if (!lane.orders.remove(this) && !lane.queries.remove(this)) return false;
+                if (!lane.orders.remove(this) && !lane.queries.remove(this)) return false;
                 lane.notifyAll();
             }
             return result.cancel(false);
         }
 
-        private void dispatch() {
+        private void dispatch(ArrayDeque<Ticket<?>> queue) {
             try {
-                long now = clock.getAsLong();
+                beforeHandoff.run();
                 CompletionStage<T> response;
                 lane.handoff.lock();
                 try {
                     synchronized (lane) {
-                        if (closed || lane.selected != this) return;
-                        lane.selected = null;
+                        if (closed || queue.peekFirst() != this) return;
+                        long now = clock.getAsLong();
+                        // A prior response can start a cooldown after take(). Keep the
+                        // ticket in its original FIFO slot and let take() wake on expiry.
+                        if (deadline - now > 0 && lane.resumeAt - now > 0) return;
+                        queue.removeFirst();
+                        if (deadline - now <= 0) throw new QueueTimeout();
                     }
-                    if (deadline - now <= 0) throw new QueueTimeout();
                     response = startAndCharge();
                 } finally {
                     lane.handoff.unlock();
@@ -158,10 +167,6 @@ public final class KisRestExecutor implements AutoCloseable {
         var pending = new ArrayList<Ticket<?>>();
         for (Lane lane : lanes.values()) {
             synchronized (lane) {
-                if (lane.selected != null) {
-                    pending.add(lane.selected);
-                    lane.selected = null;
-                }
                 pending.addAll(lane.orders);
                 pending.addAll(lane.queries);
                 lane.orders.clear();
@@ -181,7 +186,6 @@ public final class KisRestExecutor implements AutoCloseable {
     private final class Lane {
         private final Policy policy;
         private final ReentrantLock handoff = new ReentrantLock();
-        private Ticket<?> selected; // Guarded by the queue monitor until handoff.
         private final ArrayDeque<Long> handoffs = new ArrayDeque<>();
         private final ArrayDeque<Ticket<?>> orders = new ArrayDeque<>();
         private final ArrayDeque<Ticket<?>> queries = new ArrayDeque<>();
@@ -215,7 +219,7 @@ public final class KisRestExecutor implements AutoCloseable {
             }
         }
 
-        // Claim under the lock, then invoke application code and callbacks outside it.
+        // Select here, but claim only at handoff so cancellation and queue capacity stay consistent.
         private synchronized Runnable take() throws InterruptedException {
             while (!closed) {
                 Ticket<?> earliest = earliestDeadline();
@@ -234,8 +238,9 @@ public final class KisRestExecutor implements AutoCloseable {
                     TimeUnit.NANOSECONDS.timedWait(this, Math.min(delay, remaining));
                     continue;
                 }
-                selected = (orders.isEmpty() ? queries : orders).removeFirst();
-                return selected::dispatch;
+                var queue = orders.isEmpty() ? queries : orders;
+                var next = queue.getFirst();
+                return () -> next.dispatch(queue);
             }
             return null;
         }
