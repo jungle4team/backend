@@ -11,7 +11,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 
 @Configuration(proxyBeanMethods = false)
-@Profile("local & !prod")
+@Profile("local & !prod & !demo")
 class AccountOpenApi {
     @Bean
     OpenApiCustomizer accountResponses() {

@@ -8,6 +8,7 @@ CREATE TABLE virtual_orders (
     side varchar(4) NOT NULL CHECK (side IN ('BUY','SELL')),
     limit_price bigint NOT NULL CHECK (limit_price > 0),
     quantity bigint NOT NULL CHECK (quantity > 0),
+    projected_weight_percent numeric(5,2) CHECK (projected_weight_percent BETWEEN 0 AND 100),
     expires_at timestamptz NOT NULL,
     state varchar(20) NOT NULL CHECK (state IN ('DRAFT','SUBMITTING','UNKNOWN','OPEN','PARTIALLY_FILLED','FILLED','CANCELED','REJECTED')),
     cancel_pending boolean NOT NULL DEFAULT false,
@@ -33,5 +34,6 @@ CREATE TABLE virtual_order_events (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     order_id uuid NOT NULL REFERENCES virtual_orders(id),
     event_type varchar(32) NOT NULL,
+    reason_code varchar(32),
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );

@@ -79,6 +79,12 @@ public final class MarketRecovery {
         this(policy, monotonicMillis, tradingDay, EnumSet.of(channel));
     }
 
+    public MarketRecovery(Policy policy, LongSupplier monotonicMillis, LocalDate tradingDay, Channel channel,
+                          Clock exchangeClock) {
+        this(policy, monotonicMillis, tradingDay, channel);
+        this.exchangeClock = Objects.requireNonNull(exchangeClock);
+    }
+
     private MarketRecovery(Policy policy, LongSupplier monotonicMillis, LocalDate tradingDay, EnumSet<Channel> channels) {
         this.channels = channels;
         this.tradingDay = Objects.requireNonNull(tradingDay);
@@ -118,6 +124,14 @@ public final class MarketRecovery {
         return hasTrade && hasBook
                 && now - Math.max(tradeAt, bookAt) < policy.quietMs()
                 && now - Math.min(tradeAt, bookAt) < policy.channelMs();
+    }
+
+    /** Use the same exchange-time ages when two independent channels share a trigger. */
+    public synchronized boolean hasRecentQuote() {
+        long now = clock.getAsLong();
+        expire(now);
+        return state == State.LIVE && ((hasTrade && now - tradeAt < policy.quietMs())
+                || (hasBook && now - bookAt < policy.quietMs()));
     }
 
     /** Returns one command, or null when there is nothing to dispatch. */
@@ -275,7 +289,8 @@ public final class MarketRecovery {
             // A halt can be valid even when the cumulative volume has not changed.
             lastTradeTime = tick.time();
             observe(tick.phase(), now - lag);
-            return true;
+            // State-only notices (including a zero-volume halt) are not trades for candle consumers.
+            return tick.price() > 0 && tick.quantity() > 0 && tick.cumulativeVolume() >= tick.quantity();
         }
 
         long cumulative = tick.cumulativeVolume(), quantity = tick.quantity();

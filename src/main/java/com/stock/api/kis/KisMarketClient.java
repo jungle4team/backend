@@ -1,6 +1,7 @@
 package com.stock.api.kis;
 
 import com.stock.api.market.model.MarketKey;
+import com.stock.api.kis.ratelimit.KisRestTransport;
 import com.stock.api.market.recovery.MarketRecovery;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -33,6 +34,14 @@ public final class KisMarketClient implements AutoCloseable {
     private final Set<KisMarketSession> sessions = ConcurrentHashMap.newKeySet();
     private final Set<KisMarketProvider> providers = ConcurrentHashMap.newKeySet();
     private boolean closed;
+    private final KisRestTransport transport;
+
+    public KisMarketClient() { this(KisRestTransport.shared()); }
+
+    /** Reuse the configured key alias and priority queue across queries and order requests. */
+    public KisMarketClient(KisRestTransport transport) {
+        this.transport = Objects.requireNonNull(transport);
+    }
 
     synchronized void track(KisMarketProvider provider) {
         if (closed) throw new IllegalStateException("Client closed");
@@ -49,8 +58,14 @@ public final class KisMarketClient implements AutoCloseable {
 
     CompletableFuture<Long> snapshot(MarketKey market, String appKey, String secret,
                                      Supplier<CompletableFuture<String>> token) {
-        return new KisSnapshots(http, json, KOREA, market.tradingDay(), market.symbol(), appKey, secret, token)
-                .tradeVolume(market.venue());
+        return new KisSnapshots(http, json, KOREA, market.tradingDay(), market.symbol(), appKey, secret, token, transport)
+                .price(market.venue());
+    }
+
+    CompletableFuture<Void> bookSnapshot(MarketKey market, String appKey, String secret,
+                                         Supplier<CompletableFuture<String>> token) {
+        return new KisSnapshots(http, json, KOREA, market.tradingDay(), market.symbol(), appKey, secret, token, transport)
+                .book(market.venue());
     }
 
     private static final Clock KOREA = Clock.system(ZoneId.of("Asia/Seoul"));
@@ -60,7 +75,7 @@ public final class KisMarketClient implements AutoCloseable {
             MarketRecovery.Policy policy, Supplier<CompletableFuture<String>> accessToken,
             KisMarketSession.Events events) {
         LocalDate day = LocalDate.now(KOREA);
-        var quotes = new KisSnapshots(http, json, KOREA, day, symbol, appKey, secret, accessToken);
+        var quotes = new KisSnapshots(http, json, KOREA, day, symbol, appKey, secret, accessToken, transport);
         return start(symbol, appKey, secret, policy, quotes::fetch, ignored -> events, day);
     }
 
@@ -70,7 +85,7 @@ public final class KisMarketClient implements AutoCloseable {
             ApplicationEventPublisher publisher) {
         LocalDate day = LocalDate.now(KOREA);
         var market = new MarketKey(symbol, MarketKey.Venue.KRX, day);
-        var quotes = new KisSnapshots(http, json, KOREA, day, symbol, appKey, secret, accessToken);
+        var quotes = new KisSnapshots(http, json, KOREA, day, symbol, appKey, secret, accessToken, transport);
         return start(symbol, appKey, secret, policy, quotes::fetch,
                 recovery -> new KisMarketEvents(accountId, market, recovery, KOREA, publisher), day);
     }

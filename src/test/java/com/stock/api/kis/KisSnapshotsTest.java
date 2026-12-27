@@ -75,6 +75,23 @@ class KisSnapshotsTest {
         assertThrows(CompletionException.class, () -> snapshots.fetch().join());
     }
 
+    @Test void bookValidationUsesOnlyRequestedVenue() {
+        for (Venue venue : Venue.values()) {
+            String market = switch (venue) {
+                case KRX -> "J";
+                case NXT -> "NX";
+                case INTEGRATED -> "UN";
+            };
+            reset(http);
+            respond(PRICE, BOOK, 200, market);
+            snapshots.book(venue).join();
+            verify(http).sendAsync(any(), any());
+            reset(http);
+            respond(PRICE, BOOK.replace("005930", "000660"), 200, market);
+            assertThrows(CompletionException.class, () -> snapshots.book(venue).join());
+        }
+    }
+
     @Test void tradeBaselineRequestsOnlyTheSelectedMarketPrice() {
         for (Venue venue : Venue.values()) {
             reset(http);
@@ -83,7 +100,7 @@ class KisSnapshotsTest {
                 case NXT -> "NX";
                 case INTEGRATED -> "UN";
             });
-            assertEquals(6818855L, snapshots.tradeVolume(venue).join());
+            assertEquals(6818855L, snapshots.price(venue).join());
             verify(http).sendAsync(any(), any());
         }
     }

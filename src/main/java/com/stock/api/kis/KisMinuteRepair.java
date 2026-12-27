@@ -1,6 +1,8 @@
 package com.stock.api.kis;
 
 import com.stock.api.market.candle.CandleTimeline;
+import com.stock.api.kis.ratelimit.KisRestExecutor.Priority;
+import com.stock.api.kis.ratelimit.KisRestTransport;
 import com.stock.api.market.candle.MinuteCandle;
 import com.stock.api.market.model.MarketKey;
 import java.io.IOException;
@@ -34,6 +36,12 @@ public final class KisMinuteRepair implements CandleTimeline.HistoryRepair {
     /** beforeRequest shares the authenticated account's REST request budget. */
     public KisMinuteRepair(HttpClient http, Clock clock, String key, String secret, Supplier<String> token,
                            Runnable beforeRequest) {
+        this(http, clock, key, secret, token, beforeRequest, KisRestTransport.shared());
+    }
+
+    public KisMinuteRepair(HttpClient http, Clock clock, String key, String secret, Supplier<String> token,
+                           Runnable beforeRequest, KisRestTransport transport) {
+        Objects.requireNonNull(transport);
         if (http.followRedirects() != HttpClient.Redirect.NEVER) throw new IllegalArgumentException("Redirects disabled");
         this.clock = clock;
         pages = (market, cursor) -> {
@@ -50,9 +58,17 @@ public final class KisMinuteRepair implements CandleTimeline.HistoryRepair {
             var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5))
                     .headers("authorization", "Bearer " + access, "appkey", key, "appsecret", secret,
                             "tr_id", "FHKST03010200", "custtype", "P").GET().build();
-            var response = http.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 200) throw new IOException("Minute request failed");
-            return JSON.readTree(response.body());
+            var ticket = transport.send(http, JSON, request, Priority.QUERY, Duration.ofSeconds(8));
+            try {
+                var response = ticket.result().toCompletableFuture().get();
+                if (response.status() != 200) throw new IOException("Minute request failed");
+                return response.body();
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException unavailable) {
+                throw new IOException("Minute query unavailable");
+            } catch (InterruptedException stop) {
+                ticket.cancel();
+                throw stop;
+            }
         };
     }
 
@@ -66,7 +82,7 @@ public final class KisMinuteRepair implements CandleTimeline.HistoryRepair {
             Thread.currentThread().interrupt();
             return Optional.empty();
         } catch (IOException | IllegalArgumentException | DateTimeException | ArithmeticException
-                 | tools.jackson.core.JacksonException invalid) {
+                 | java.util.concurrent.RejectedExecutionException | tools.jackson.core.JacksonException invalid) {
             return Optional.empty();
         }
     }

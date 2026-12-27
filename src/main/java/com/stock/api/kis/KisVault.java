@@ -11,10 +11,12 @@ import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
 @Component
+@Profile("!demo")
 public class KisVault {
     public record Owner(long userId, UUID accountRef) {}
     public record Sealed(int version, byte[] nonce, byte[] ciphertext, byte[] fingerprint) {}

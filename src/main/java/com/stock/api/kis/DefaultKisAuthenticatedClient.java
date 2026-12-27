@@ -5,7 +5,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 @Service
-@Profile("local & !prod")
+@Profile("local & !prod & !demo")
 final class DefaultKisAuthenticatedClient implements KisAuthenticatedClient {
     private final KisAccountResolver accounts;
     private final KisVault vault;
