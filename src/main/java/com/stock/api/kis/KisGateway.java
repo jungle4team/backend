@@ -1,6 +1,6 @@
 package com.stock.api.kis;
 
-import com.stock.api.common.AccessDenied;
+import com.stock.api.common.exception.AccessDenied;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.URI;

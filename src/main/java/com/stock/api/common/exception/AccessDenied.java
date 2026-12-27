@@ -1,5 +1,6 @@
-package com.stock.api.common;
+package com.stock.api.common.exception;
 
+import com.stock.api.common.response.ApiError;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 

@@ -1,7 +1,7 @@
 package com.stock.api.account;
 
 import com.stock.api.auth.AccountSession;
-import com.stock.api.common.ApiResponse;
+import com.stock.api.common.response.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import org.springframework.context.annotation.Profile;

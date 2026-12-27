@@ -1,5 +1,6 @@
-package com.stock.api.common;
+package com.stock.api.common.exception;
 
+import com.stock.api.common.response.ApiError;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;

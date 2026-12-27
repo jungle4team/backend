@@ -1,7 +1,7 @@
 package com.stock.api.auth;
 
 import com.stock.api.auth.BrokerAccountService.Summary;
-import com.stock.api.common.ApiResponse;
+import com.stock.api.common.response.ApiResponse;
 import com.stock.api.kis.KisCredentials;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
