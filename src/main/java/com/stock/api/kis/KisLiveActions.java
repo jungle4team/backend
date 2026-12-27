@@ -103,8 +103,9 @@ public final class KisLiveActions {
                 authorize(user, command);
                 journal.requireClaim(draft, clock.instant());
                 var capacity = capacity(draft, account, key);
+                var preparedMarket = policy.prepareMarket(user, account, key, limit(command));
                 return () -> {
-                    var market = policy.market(user, account, key, limit(command));
+                    var market = preparedMarket.get();
                     authorize(user, command);
                     journal.requireClaim(draft, clock.instant());
                     if (principal() != user) throw new SecurityException("Session changed");

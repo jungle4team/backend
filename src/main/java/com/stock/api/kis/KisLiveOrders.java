@@ -11,6 +11,7 @@ import com.stock.api.order.port.OrderGateway.LimitOrder;
 import java.time.Duration;
 import java.time.InstantSource;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.function.LongFunction;
 
 /** Explicit server composition only. No HTTP, voice, demo or scheduled submit route. */
@@ -21,6 +22,10 @@ public final class KisLiveOrders {
         long currentUserId();
         boolean tradingLocked(long userId, BrokerAccount account);
         Market market(long userId, BrokerAccount account, MarketKey key, long price);
+        /** Complete broker reads before taking a send permit. Only local checks may run under the permit. */
+        default Supplier<Market> prepareMarket(long user, BrokerAccount account, MarketKey key, long price) {
+            return () -> market(user, account, key, price);
+        }
     }
 
     private final Policy policy;
@@ -72,6 +77,9 @@ public final class KisLiveOrders {
             }
             public Market market(long id, BrokerAccount account, MarketKey key, long price) {
                 return policy.market(id, account, key, price);
+            }
+            public Supplier<Market> prepareMarket(long id, BrokerAccount account, MarketKey key, long price) {
+                return policy.prepareMarket(id, account, key, price);
             }
             public BuyLimits buyLimits(long id, MarketKey key) { return journal.buyLimits(id, key); }
         };

@@ -15,6 +15,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.*;
 import java.util.UUID;
+import java.util.function.Supplier;
 import javax.sql.DataSource;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
@@ -30,9 +31,10 @@ public final class LiveOrderController {
     public interface Rules {
         default Mode mode() { return Mode.DISABLED; }
         boolean locked(long userId, BrokerAccount account);
-        Market market(long userId, BrokerAccount account, MarketKey key, long limitOrZero);
+        Limits limits(long userId, BrokerAccount account, MarketKey key, long limitOrZero);
     }
 
+    public record Limits(boolean allowed, long tickSize, long maxQuantity) {}
     public record Server(Rules rules, Clock clock, Duration maxAge, KisOrderChannels channels) {}
     public enum Kind { LIMIT, MARKET, REVISE_LIMIT, REVISE_MARKET, CANCEL }
     public record Terms(@NotNull UUID clientOrderId, @NotNull LocalDate tradingDay, @NotNull Kind kind,
@@ -43,14 +45,16 @@ public final class LiveOrderController {
     public record Status(Review review, State state) {}
 
     private final Server server;
+    private final KrxOrderMarket marketData;
     private final KisAccountResolver accounts;
     private final JdbcLiveOrderJournal limits;
     private final JdbcLiveActions actions;
     private final KisAuthenticatedClient reads;
 
-    LiveOrderController(Server server, KisAccountResolver accounts, JdbcLiveOrderJournal limits,
+    LiveOrderController(Server server, KrxOrderMarket marketData, KisAccountResolver accounts, JdbcLiveOrderJournal limits,
                         DataSource database, KisAuthenticatedClient reads) {
         this.server = server;
+        this.marketData = marketData;
         this.accounts = accounts;
         this.limits = limits;
         this.actions = new JdbcLiveActions(database);
@@ -85,7 +89,11 @@ public final class LiveOrderController {
             return !account.equals(target) || server.rules().locked(userId, target);
         }
         public Market market(long userId, BrokerAccount target, MarketKey key, long price) {
-            return server.rules().market(userId, target, key, price);
+            return prepareMarket(userId, target, key, price).get();
+        }
+        public Supplier<Market> prepareMarket(long userId, BrokerAccount target, MarketKey key, long price) {
+            if (!account.equals(target) || userId != currentUserId()) throw new SecurityException();
+            return marketData.prepare(userId, target, key, price, server);
         }
 
         KisLiveActions.View load(UUID id) {

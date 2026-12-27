@@ -2,12 +2,19 @@ package com.stock.api.kis;
 
 import com.stock.api.market.candle.CandleStore;
 import com.stock.api.market.candle.CandleTimeline;
+import com.stock.api.market.candle.MinuteCandle;
 import com.stock.api.market.model.MarketKey;
+import com.stock.api.market.stream.MarketCandle;
+import com.stock.api.market.stream.SubscriptionKey;
 import com.stock.api.market.stream.MarketDataProvider.Source;
 import com.stock.api.market.stream.MarketEvent;
 import com.stock.api.market.web.MarketAccess;
 import java.time.*;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Objects;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.Optional;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
@@ -19,6 +26,7 @@ public final class KisChartFeed {
     private final BooleanSupplier active;
     private final CandleStore store;
     private final CandleTimeline.HistoryRepair repair;
+    private final KisMinuteHistory history;
     private final LocalDate day;
     private final long channelMs;
     private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1,
@@ -30,6 +38,7 @@ public final class KisChartFeed {
         this.active = Objects.requireNonNull(active);
         this.store = Objects.requireNonNull(store);
         this.repair = Objects.requireNonNull(repair);
+        this.history = new KisMinuteHistory(provider.clock(), store, repair);
         day = LocalDate.now(provider.clock());
         this.channelMs = channelMs;
         if (store.source() != Source.LIVE || !available()) throw new IllegalArgumentException("Inactive live feed");
@@ -52,7 +61,19 @@ public final class KisChartFeed {
                 }, (market, before, limit) -> {
                     if (!day.equals(market.tradingDay()) || !allowed.getAsBoolean())
                         throw new IllegalStateException("Revoked");
-                    return store.before(market, before, limit);
+                    var rows = history.before(market, before, limit, allowed);
+                    if (!allowed.getAsBoolean()) throw new IllegalStateException("Revoked");
+                    if (before.isPresent()) return rows;
+                    // A second tab can subscribe between trades. Include the latest in-memory
+                    // preview even when no further trade arrives during that minute.
+                    var preview = provider.currentMinute(market);
+                    if (preview.isEmpty()) return rows;
+                    var merged = new TreeMap<LocalTime, MinuteCandle>();
+                    for (var row : rows) merged.put(row.start(), row);
+                    merged.merge(preview.get().start(), preview.get(), (old, next) ->
+                            old.state() == MinuteCandle.State.CONFIRMED || old.volume() > next.volume() ? old : next);
+                    while (merged.size() > limit) merged.pollFirstEntry();
+                    return List.copyOf(merged.values());
                 }, allowed));
     }
 
@@ -62,11 +83,15 @@ public final class KisChartFeed {
     final class Series {
         private final ArrayBlockingQueue<MarketEvent.Trade> ticks = new ArrayBlockingQueue<>(8192);
         private final AtomicReference<Instant> missing = new AtomicReference<>();
+        private final SubscriptionKey key;
         private final CandleTimeline timeline;
+        private volatile MarketCandle latest;
+        private long generation;
         private final ScheduledFuture<?> task;
 
-        Series(MarketKey market) {
-            timeline = new CandleTimeline(market, Source.LIVE, provider.clock(), Duration.ofSeconds(2),
+        Series(SubscriptionKey subscription) {
+            this.key = subscription;
+            timeline = new CandleTimeline(subscription.market(), Source.LIVE, provider.clock(), Duration.ofSeconds(2),
                     (key, from, through) -> {
                         requireActive();
                         var rows = repair.load(key, from, through);
@@ -85,20 +110,46 @@ public final class KisChartFeed {
             missing.accumulateAndGet(at, (prior, next) -> prior == null || next.isBefore(prior) ? next : prior);
         }
 
+        MarketCandle preview() { return latest; }
+
         void release() { task.cancel(true); }
 
+        private void publish(MinuteCandle row) {
+            requireActive();
+            var event = new MarketCandle(key, generation, provider.clock().instant(), row);
+            if (row.state() == MinuteCandle.State.PROVISIONAL) {
+                if (latest != null && latest.generation() == generation && latest.candle().equals(row)) return;
+                if (latest == null || !latest.candle().start().isAfter(row.start())) latest = event;
+            } else if (latest != null && latest.candle().start().equals(row.start())) {
+                latest = null;
+            }
+            provider.publishMinute(event);
+        }
+
         private void requireActive() {
-            if (!available() || task.isCancelled()) throw new CancellationException();
+            if (!available() || task.isCancelled() || generation != provider.candleGeneration(key))
+                throw new CancellationException();
         }
 
         private void flush() {
             try {
                 if (!available() || task.isCancelled()) return;
+                generation = provider.candleGeneration(key);
+                if (generation == 0) return;
+                // Batch at the existing one-second cadence. The socket callback only queues trades.
+                var touched = new TreeSet<LocalTime>();
                 int count = ticks.size();
-                for (int i = 0; i < count; i++) timeline.accept(ticks.remove());
+                for (int i = 0; i < count; i++) {
+                    var event = ticks.remove();
+                    timeline.accept(event);
+                    if (event.generation() == generation)
+                        touched.add(event.tick().time().truncatedTo(ChronoUnit.MINUTES));
+                }
                 var from = missing.getAndSet(null);
                 if (from != null) timeline.gap(from);
-                if (available() && !task.isCancelled()) timeline.advance();
+                for (var minute : touched) timeline.preview(minute).ifPresent(this::publish);
+                requireActive();
+                timeline.advance(this::publish);
             } catch (CancellationException retired) {
                 // Do not persist either confirmed or provisional rows from a retired lookup.
             } catch (RuntimeException failure) {

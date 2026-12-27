@@ -33,7 +33,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @AutoConfigureMockMvc
-@SpringBootTest(properties="orders.live.enabled=true")
+@SpringBootTest(properties={"orders.live.enabled=true", "market.krx.sessions[2026-12-24].open=09:00",
+        "market.krx.sessions[2026-12-24].close=15:30"})
 @ActiveProfiles("local")
 @Import({MockKisConfig.class,KisOrderFlowTest.Wiring.class})
 class KisOrderFlowTest {
@@ -46,13 +47,17 @@ class KisOrderFlowTest {
         }
 
         @Bean
+        LiveMarketHealth testFeed() {
+            return (user, account, key) -> key.equals(new MarketKey("0001A0",MarketKey.Venue.KRX,DAY));
+        }
+
+        @Bean
         LiveOrderController.Server testServer(KisOrderChannels channels) {
             var rules = new LiveOrderController.Rules() {
                 public Mode mode() { return Mode.LIVE; }
                 public boolean locked(long user, BrokerAccount account) { return false; }
-                public Market market(long user, BrokerAccount account, MarketKey key, long price) {
-                    return new Market(key,true,MarketPhase.REGULAR,NOW.plusSeconds(300),true,NOW,
-                            70000,true,50000,90000,100,100);
+                public LiveOrderController.Limits limits(long user, BrokerAccount account, MarketKey key, long price) {
+                    return new LiveOrderController.Limits(true,100,100);
                 }
             };
             return new LiveOrderController.Server(rules, Clock.fixed(NOW,ZoneOffset.UTC), Duration.ofSeconds(3), channels);
@@ -377,6 +382,18 @@ class KisOrderFlowTest {
         }
     }
 
+    private void quote(String code) {
+        kis.reply("""
+                {"rt_cd":"0","output":{"stck_shrn_iscd":"0001A0","stck_prpr":"70000","stck_oprc":"70000",
+                "stck_hgpr":"71000","stck_lwpr":"69000","acml_vol":"32","temp_stop_yn":"N",
+                "stck_mxpr":"90000","stck_llam":"50000"}}
+                """);
+        kis.reply("""
+                {"rt_cd":"0","output1":{"new_mkop_cls_code":"%s","aspr_acpt_hour":"100000"},
+                "output2":{"stck_shrn_iscd":"0001A0"}}
+                """.formatted(code));
+    }
+
     @Test void liveApiChecksSessionCsrfExactTermsAndExplicitConfirmationBeforeMarketPost() throws Exception {
         var session = new MockHttpSession();
         var member = new AccountSession(owner, true);
@@ -390,6 +407,11 @@ class KisOrderFlowTest {
                 .andExpect(status().isUnauthorized());
         mvc.perform(post(endpoint+"/drafts").session(session).contentType("application/json").content(terms))
                 .andExpect(status().isForbidden());
+        assertTrue(kis.requests.isEmpty());
+        kis.reply("""
+                {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"Y"}]}
+                """);
+        quote("20");
         var result = mvc.perform(post(endpoint+"/drafts").session(session).header("X-CSRF-TOKEN",member.csrfToken())
                 .contentType("application/json").content(terms)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.state").value("DRAFT")).andReturn();
@@ -400,8 +422,14 @@ class KisOrderFlowTest {
             mvc.perform(post(path+"/submit").session(session).header("X-CSRF-TOKEN",member.csrfToken())
                     .contentType("application/json").content(invalid)).andExpect(status().isConflict());
         }
-        assertTrue(kis.requests.isEmpty());
+        assertEquals(3,kis.requests.size());
+        assertTrue(kis.requests.getFirst().contains("BASS_DT=20261224"));
+        assertTrue(kis.requests.getFirst().contains("CTCA0903R"));
+        assertTrue(kis.requests.getLast().contains("FHKST01010200"));
+        assertTrue(kis.requests.getLast().contains("FID_COND_MRKT_DIV_CODE=J"));
+        quote("20");
         sellingPower();
+        quote("20");
         accepted(7);
         mvc.perform(post(path+"/submit").session(session).header("X-CSRF-TOKEN",member.csrfToken())
                 .contentType("application/json").content(body)).andExpect(status().isOk())
@@ -410,7 +438,26 @@ class KisOrderFlowTest {
                 .andExpect(jsonPath("$.data.review.terms.side").value("SELL"));
         mvc.perform(post(path+"/submit").session(session).header("X-CSRF-TOKEN",member.csrfToken())
                 .contentType("application/json").content(body)).andExpect(status().isConflict());
-        assertEquals(2,kis.requests.size());
+        assertEquals(9,kis.requests.size());
+        assertTrue(kis.requests.getLast().contains("TTTC0011U"));
+
+        // A second order enters closing auction while the capacity read is in progress.
+        var limit = """
+                {"clientOrderId":"%s","tradingDay":"2026-12-24","kind":"LIMIT",
+                 "symbol":"0001A0","side":"SELL","quantity":2,"limitPrice":70000}
+                """.formatted(UUID.randomUUID());
+        var draft = mvc.perform(post(endpoint+"/drafts").session(session).header("X-CSRF-TOKEN",member.csrfToken())
+                .contentType("application/json").content(limit)).andExpect(status().isOk()).andReturn();
+        var limitReview = json.readTree(draft.getResponse().getContentAsString()).at("/data/review");
+        quote("20");
+        sellingPower();
+        quote("21");
+        mvc.perform(post(endpoint+"/"+limitReview.path("id").asString()+"/submit").session(session)
+                .header("X-CSRF-TOKEN",member.csrfToken()).contentType("application/json")
+                .content("{\"review\":"+limitReview+",\"confirmed\":true}")).andExpect(status().isConflict());
+        assertEquals(1,kis.requests.stream().filter(x -> x.startsWith("POST ")).count());
+        assertEquals(1,kis.requests.stream().filter(x -> x.contains("CTCA0903R")).count());
+        assertTrue(kis.requests.getLast().contains("FHKST01010200"));
     }
 
     @Test void encryptedMarketExecutionReconcilesRestAndPersistsPartialFill() throws Exception {

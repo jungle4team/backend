@@ -10,6 +10,7 @@ import java.net.URI;
 import java.net.http.*;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
+import java.time.format.ResolverStyle;
 import java.util.*;
 import java.util.function.Supplier;
 import tools.jackson.databind.JsonNode;
@@ -21,7 +22,7 @@ public final class KisMinuteRepair implements CandleTimeline.HistoryRepair {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String BASE = "https://openapi.koreainvestment.com:9443/uapi/domestic-stock/v1/"
             + "quotations/inquire-time-itemchartprice";
-    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HHmmss");
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HHmmss").withResolverStyle(ResolverStyle.STRICT);
     private final Clock clock;
     private final Pages pages;
 
@@ -113,8 +114,7 @@ public final class KisMinuteRepair implements CandleTimeline.HistoryRepair {
                     laterBar = true;
                     cumulative = Math.subtractExact(cumulative, volume);
                 } else {
-                    rows.put(time, new MinuteCandle(market, time, number(r, "stck_oprc"), number(r, "stck_hgpr"),
-                            number(r, "stck_lwpr"), number(r, "stck_prpr"), volume, MinuteCandle.State.CONFIRMED));
+                    rows.put(time, confirmed(market, time, r, volume));
                 }
             }
             if (!laterBar || earliest == null || cumulative < 0) return Optional.empty();
@@ -123,6 +123,31 @@ public final class KisMinuteRepair implements CandleTimeline.HistoryRepair {
             cursor = earliest.minusMinutes(1);
         }
         return Optional.empty();
+    }
+
+    /** Read only completed bars at or before the requested cursor. This never establishes a tick checkpoint. */
+    List<MinuteCandle> historyPage(MarketKey market, LocalTime cursor) throws IOException, InterruptedException {
+        var body = pages.fetch(market, cursor);
+        if (!"0".equals(body.path("rt_cd").asString("")) || !body.path("output2").isArray())
+            throw new IOException("Invalid minute history page");
+        var symbol = body.path("output1").path("stck_shrn_iscd");
+        if (!symbol.isMissingNode() && !market.symbol().equals(symbol.asString("")))
+            throw new IOException("Unexpected symbol");
+        var rows = new TreeMap<LocalTime, MinuteCandle>();
+        for (var row : body.path("output2")) {
+            var day = LocalDate.parse(row.path("stck_bsop_date").asString(""), DateTimeFormatter.BASIC_ISO_DATE);
+            if (day.isBefore(market.tradingDay())) continue;
+            var time = LocalTime.parse(row.path("stck_cntg_hour").asString(""), TIME);
+            if (!day.equals(market.tradingDay()) || time.isAfter(cursor) || time.getSecond() != 0
+                    || rows.containsKey(time)) throw new IOException("Invalid history boundary");
+            rows.put(time, confirmed(market, time, row, number(row, "cntg_vol")));
+        }
+        return List.copyOf(rows.values());
+    }
+
+    private static MinuteCandle confirmed(MarketKey market, LocalTime time, JsonNode r, long volume) {
+        return new MinuteCandle(market, time, number(r, "stck_oprc"), number(r, "stck_hgpr"),
+                number(r, "stck_lwpr"), number(r, "stck_prpr"), volume, MinuteCandle.State.CONFIRMED);
     }
 
     private static long number(JsonNode row, String name) {
