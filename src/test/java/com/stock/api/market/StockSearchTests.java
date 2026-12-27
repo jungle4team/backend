@@ -34,7 +34,7 @@ class StockSearchTests {
     @BeforeEach void useIsolatedTables() {
         // 같은 PostgreSQL 연결의 임시 테이블만 사용한다. 기존 개발용 종목은 수정하지 않는다.
         for (String name : List.of("sectors", "stocks", "stock_master_syncs")) {
-            db.execute("CREATE TEMP TABLE " + name + " (LIKE public." + name + " INCLUDING ALL) ON COMMIT DROP");
+            db.execute("CREATE TEMP TABLE " + name + " (LIKE " + name + " INCLUDING ALL) ON COMMIT DROP");
         }
     }
 
