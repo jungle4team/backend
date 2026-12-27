@@ -61,12 +61,12 @@ public final class JdbcLiveOrderJournal implements LiveOrderJournal {
     }
 
     public Optional<Entry> find(long userId, UUID draftId) {
-        return db.query("SELECT * FROM live_orders WHERE user_id=? AND id=?",
+        return db.query("SELECT * FROM live_orders WHERE action_kind='LIMIT' AND user_id=? AND id=?",
                 this::entry, userId, draftId).stream().findFirst();
     }
 
     public Optional<Entry> find(long userId, Key key) {
-        return db.query("SELECT * FROM live_orders WHERE user_id=? AND account_id=? AND client_order_id=?",
+        return db.query("SELECT * FROM live_orders WHERE action_kind='LIMIT' AND user_id=? AND account_id=? AND client_order_id=?",
                 this::entry, userId, accountId(key), key.clientOrderId()).stream().findFirst();
     }
 
@@ -86,11 +86,11 @@ public final class JdbcLiveOrderJournal implements LiveOrderJournal {
     }
 
     private Optional<Entry> lock(Key key) {
-        return db.query("SELECT * FROM live_orders WHERE account_id=? AND client_order_id=? FOR UPDATE",
+        return db.query("SELECT * FROM live_orders WHERE action_kind='LIMIT' AND account_id=? AND client_order_id=? FOR UPDATE",
                 this::entry, accountId(key), key.clientOrderId()).stream().findFirst();
     }
 
-    private void event(UUID id, String type) {
+    void event(UUID id, String type) {
         db.update("INSERT INTO live_order_events(order_id,event_type) VALUES (?,?)", id, type);
         if ("REJECTED".equals(type) || "BLOCKED".equals(type))
             JdbcLiveInbox.append(db, id, Kind.REJECTION, 0);
@@ -131,17 +131,18 @@ public final class JdbcLiveOrderJournal implements LiveOrderJournal {
         return tx.execute(status -> limits(userId, key.tradingDay(), key.symbol(), null));
     }
 
-    private BuyLimits limits(long userId, LocalDate day, String symbol, UUID exclude) {
+    BuyLimits limits(long userId, LocalDate day, String symbol, UUID exclude) {
         // Reserve via state, not a separate counter. Read usage in a *new* READ COMMITTED
         // statement after acquiring the user/day lock so a preceding claim is visible.
         var policy = lockPolicy(userId, day);
         if (policy.isEmpty()) return new BuyLimits(0, 0, 0, true);
         var p = policy.get();
-        // Accepted purchases count at full limit notional for the day, including later cancellations.
+        // Keep the full limit or market estimate reserved for accepted buys, even after cancellation.
+        // Revisions reserve independently. Cancel instructions do not consume another order or amount.
         return db.queryForObject("""
-                SELECT coalesce(sum(limit_price::numeric * quantity),0) AS amount, count(*) AS orders,
+                SELECT coalesce(sum(coalesce(limit_price, market_risk_price)::numeric * quantity),0) AS amount, count(*) AS orders,
                     EXISTS(SELECT 1 FROM live_buy_blocks WHERE user_id=? AND trading_day=? AND symbol=?) AS blocked
-                FROM live_orders WHERE user_id=? AND trading_day=? AND side='BUY'
+                FROM live_orders WHERE user_id=? AND trading_day=? AND side='BUY' AND action_kind<>'CANCEL'
                     AND state NOT IN ('DRAFT','REJECTED') AND id IS DISTINCT FROM ?
                 """, (rs, n) -> new BuyLimits(rs.getBoolean("blocked") ? 0 : p.perOrder(),
                 Math.max(0, p.dailyRemaining() - rs.getBigDecimal("amount").longValueExact()),

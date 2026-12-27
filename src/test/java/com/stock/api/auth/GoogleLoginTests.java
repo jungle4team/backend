@@ -24,7 +24,11 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.http.server.ServletServerHttpRequest;
+import org.springframework.http.server.ServletServerHttpResponse;
 import org.springframework.mock.env.MockEnvironment;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.oauth2.client.registration.*;
 import org.springframework.test.context.ActiveProfiles;
@@ -32,6 +36,7 @@ import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.util.UriComponentsBuilder;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest
@@ -223,6 +228,33 @@ class GoogleLoginTests {
         mvc.perform(get("/api/auth/me").session(login("/#stock"))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.userId").value(old.userId()))
                 .andExpect(jsonPath("$.data.profile.nickname").value("테스트"));
+    }
+
+    @Test void marketAccessFollowsSignupAndLogoutOfTheGoogleSession() throws Exception {
+        var session = login("/#signup");
+        long userId = member(session).userId();
+        var handshake = new AccountMarketHandshake();
+        var handler = new TextWebSocketHandler();
+        var attributes = new HashMap<String, Object>();
+        var request = new MockHttpServletRequest("GET", "/ws/market");
+        request.setSession(session);
+        var servlet = new ServletServerHttpRequest(request);
+        var denied = new MockHttpServletResponse();
+        assertFalse(handshake.beforeHandshake(servlet, new ServletServerHttpResponse(denied), handler, attributes));
+        assertEquals(403, denied.getStatus());
+        assertTrue(attributes.isEmpty());
+
+        mvc.perform(signup(session, SIGNUP)).andExpect(status().isNoContent());
+        var allowed = new ServletServerHttpResponse(new MockHttpServletResponse());
+        assertTrue(handshake.beforeHandshake(servlet, allowed, handler, attributes));
+        var principal = assertInstanceOf(AccountMarketHandshake.Member.class,
+                handshake.determineUser(servlet, handler, attributes));
+        assertEquals(userId, principal.userId());
+        assertTrue(principal.valid());
+
+        mvc.perform(post("/api/auth/logout").session(session).header("X-CSRF-TOKEN", member(session).csrfToken()))
+                .andExpect(status().isNoContent());
+        assertFalse(principal.valid());
     }
 
     @Test void activeMemberUsesSameIdAndSessionForAccountAndBalance() throws Exception {

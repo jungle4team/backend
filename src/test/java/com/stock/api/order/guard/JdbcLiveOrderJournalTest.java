@@ -4,6 +4,9 @@ import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketPhase;
 import com.stock.api.order.guard.LiveOrderGuard.*;
 import com.stock.api.order.guard.LiveOrderSender.*;
+import com.stock.api.order.kis.KisOrder;
+import com.stock.api.order.kis.KisOrderAdapter;
+import com.stock.api.order.kis.KisOrderTransport.Reference;
 import com.stock.api.order.port.AccountReader.Capacity;
 import com.stock.api.order.port.OrderGateway.*;
 import java.math.BigDecimal;
@@ -24,7 +27,7 @@ import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(properties = {"spring.flyway.enabled=false", "spring.datasource.hikari.maximum-pool-size=3",
+@SpringBootTest(properties = {"spring.flyway.enabled=false", "spring.jpa.hibernate.ddl-auto=none", "spring.datasource.hikari.maximum-pool-size=3",
         "spring.datasource.hikari.minimum-idle=1"})
 class JdbcLiveOrderJournalTest {
     private static final Instant NOW = Instant.parse("2026-12-24T01:00:00.999999987Z");
@@ -46,7 +49,9 @@ class JdbcLiveOrderJournalTest {
                 return c;
             }
         };
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V5__live_orders.sql")).execute(isolated);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V5__live_orders.sql"),
+                new ClassPathResource("db/migration/V6__live_executions.sql"),
+                new ClassPathResource("db/migration/V10__live_order_actions.sql")).execute(isolated);
         db = new JdbcTemplate(isolated);
         journal = new JdbcLiveOrderJournal(isolated);
     }
@@ -62,6 +67,85 @@ class JdbcLiveOrderJournalTest {
 
     private List<String> events(Draft draft) {
         return db.queryForList("SELECT event_type FROM live_order_events WHERE order_id=? ORDER BY id", String.class, draft.id());
+    }
+
+    @Test void marketReservesTheSharedBudgetWithoutInventingALimitAndClaimsOnlyOnce() throws Exception {
+        var actions = new JdbcLiveActions(isolated);
+        var key = new Key(ACCOUNT, UUID.randomUUID());
+        var order = new KisOrder.Cash(key, DAY, MARKET.symbol(), Side.BUY, KisOrder.Market.INSTANCE, 2);
+        var draft = actions.draft(1, order, 110, NOW);
+        assertEquals(NOW, draft.createdAt());
+        assertEquals(draft, actions.draft(1, order, 110, NOW.plusSeconds(1)));
+        assertTrue(actions.find(2, key).isEmpty());
+        assertTrue(journal.find(1, key).isEmpty());
+        assertNull(db.queryForObject("SELECT limit_price FROM live_orders WHERE id=?", Long.class, draft.id()));
+        assertThrows(IllegalStateException.class, () -> actions.draft(1, order, 111, NOW));
+        assertFalse(actions.claim(draft, NOW));
+        journal.setBuyLimits(1, DAY, 500, 500, 2, false);
+        assertFalse(actions.claim(draft, NOW.plusSeconds(300)));
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Callable<Boolean> claim = () -> new JdbcLiveActions(isolated).claim(draft, NOW);
+            var results = pool.invokeAll(List.of(claim, claim));
+            assertNotEquals(results.getFirst().get(), results.getLast().get());
+        }
+        actions.requireClaim(draft, NOW);
+        assertFalse(journal.claim(save(ACCOUNT, Side.BUY), NOW));
+        actions.unknown(draft);
+        actions.blocked(draft);
+        var restart = new JdbcLiveActions(isolated);
+        assertEquals(State.UNKNOWN, restart.find(1, key).orElseThrow().state());
+        assertFalse(restart.claim(draft, NOW));
+        assertThrows(IllegalStateException.class, () -> restart.requireClaim(draft, NOW));
+        var reference = new Reference(ACCOUNT, DAY, "00012", "0000000001");
+        restart.record(draft, new KisOrderAdapter.Accepted(reference));
+        assertEquals(reference, actions.find(1, draft.id()).orElseThrow().reference());
+    }
+
+    @Test void changedOrdersUseTheConfirmedParentScopeAndReserveOnlyUnfilledQuantity() {
+        var original = save(ACCOUNT, Side.SELL);
+        var parentKey = original.order().key();
+        var revision = new KisOrder.Revise(new Key(ACCOUNT, UUID.randomUUID()), DAY, parentKey, new KisOrder.Limit(95), 1);
+        var cancel = new KisOrder.Cancel(new Key(ACCOUNT, UUID.randomUUID()), DAY, parentKey, 2);
+        var actions = new JdbcLiveActions(isolated);
+        assertThrows(IllegalStateException.class, () -> actions.draft(1, revision, 95, NOW));
+        assertTrue(journal.claim(original, NOW));
+        journal.record(new Accepted(original.order(), "00012", "0000000001"));
+        var parent = actions.find(1, parentKey).orElseThrow();
+        assertEquals(3, actions.remaining(parent));
+        assertThrows(SecurityException.class, () -> actions.draft(2, cancel, 0, NOW));
+        db.update("UPDATE live_orders SET state='PARTIALLY_FILLED' WHERE id=?", original.id());
+        db.update("""
+                INSERT INTO live_executions(order_id,filled,remaining,canceled,rejected,state)
+                VALUES (?,1,2,0,0,'PARTIALLY_FILLED')
+                """, original.id());
+        var change = actions.draft(1, revision, 95, NOW);
+        var competing = actions.draft(1, cancel, 0, NOW);
+        assertEquals(parent.reference(), change.originalReference());
+        assertEquals(Side.SELL, change.side());
+        assertEquals(MARKET.symbol(), change.symbol());
+        assertTrue(actions.claim(change, NOW));
+        actions.requireClaim(change, NOW);
+        assertEquals(2, actions.remaining(parent, change));
+        assertEquals(0, actions.remaining(parent));
+        assertThrows(IllegalStateException.class, () -> actions.claim(competing, NOW));
+        actions.record(change, new KisOrderAdapter.Accepted(new Reference(ACCOUNT, DAY, "00012", "0000000002")));
+        var restart = new JdbcLiveActions(isolated);
+        assertEquals(1, restart.remaining(parent));
+        assertThrows(IllegalStateException.class, () -> restart.claim(competing, NOW));
+        var corrected = restart.find(1, revision.key()).orElseThrow();
+        assertEquals(1, restart.remaining(corrected));
+        var retry = new KisOrder.Cancel(new Key(ACCOUNT, UUID.randomUUID()), DAY, revision.key(), 1);
+        var child = restart.draft(1, retry, 0, NOW);
+        assertEquals(corrected.reference(), child.originalReference());
+        assertTrue(restart.claim(child, NOW));
+        restart.record(child, new KisOrderAdapter.Rejected("REJECTED"));
+        assertEquals(1, restart.remaining(corrected));
+        var another = new KisOrder.Cancel(new Key(ACCOUNT, UUID.randomUUID()), DAY, revision.key(), 1);
+        var unknown = restart.draft(1, another, 0, NOW);
+        assertTrue(restart.claim(unknown, NOW));
+        restart.unknown(unknown);
+        assertEquals(0, actions.remaining(corrected));
+        assertFalse(actions.claim(unknown, NOW));
     }
 
     @Test void postgresAcceptsSixCharacterAlphanumericSymbolsForOrdersAndBlocks() {

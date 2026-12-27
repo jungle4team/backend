@@ -31,6 +31,8 @@ public final class KisExecutionSession implements AutoCloseable {
         recovery = ExecutionRecovery.jdbc(scope, json, this::fetch, events, database);
     }
 
+    Scope scope() { return scope; }
+
     private KisAccountResolver.Authorized authorize() {
         return resolver.requireOwnedAccount(userId, scope.account().id());
     }

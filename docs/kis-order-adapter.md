@@ -1,11 +1,11 @@
 # 한투 KRX 현금 주문 어댑터
 
-서버가 최종 사용자 확인과 계좌 권한을 검사하고 SUBMITTING을 저장한 뒤 한투에 주문을 요청한다. 이 브랜치에는 인증, HTTP 전송, 주문 가능량 확인과 실전 원장 대조가 포함된다. 자동 기동하는 실전 전송기와 외부 주문 컨트롤러는 제공하지 않는다. 주문 검증은 로컬 모의 서버에서 수행했다.
+서버가 최종 사용자 확인과 계좌 권한을 검사하고 SUBMITTING을 저장한 뒤 한투에 주문을 요청한다. 이 브랜치에는 인증, HTTP 전송, 주문 가능량 확인과 실전 원장 대조가 포함된다. 실전 주문 API는 [서버 정책과 명시적 활성화](after27-integration.md)가 필요하다. 주문 검증은 로컬 모의 서버에서 수행했다.
 
 ## 전송 범위
 
 - KRX 지정가는 KisLiveOrders → LiveOrderGuard → KisOrderChannels → KisOrderAdapter → KisOrderHttp 순서로 검증한다. 검증된 로그인·잠금·장 상태 정책과 공유 채널의 forUser 함수를 서버에서 주입해야 한다.
-- KRX 시장가와 정정·취소의 HTTP 요청 형식, 주문 키와 잔량 확인은 [모의 HTTP 테스트](../src/test/java/com/stock/api/kis/KisOrderHttpTest.java)에서 확인했다. 이 세 동작은 지정가 전용 원장과 제출 가드에 노출하지 않았다. 시장가 위험 한도, 원주문과 변경 주문 간 영속 매핑 및 재기동 복구를 먼저 연결해야 한다.
+- KRX 시장가와 정정·취소의 HTTP 요청 형식, 주문 키와 잔량 확인은 [모의 HTTP 테스트](../src/test/java/com/stock/api/kis/KisOrderHttpTest.java)에서 확인했다. KisLiveActions와 JdbcLiveActions가 V9 원장에 초안과 원주문 관계를 저장한다. 전송 전 사용자 확인과 한도 재검증을 거치며 같은 계좌의 지정가 주문과 전송 순서를 공유한다.
 
 ## D와 F의 연결 지점
 

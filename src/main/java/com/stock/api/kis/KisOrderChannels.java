@@ -4,6 +4,8 @@ import com.stock.api.auth.KisAccountResolver;
 import com.stock.api.kis.ratelimit.KisRestTransport;
 import com.stock.api.order.guard.LiveOrderSender;
 import com.stock.api.order.kis.KisOrder;
+import com.stock.api.order.kis.KisOrderTransport.Reference;
+import java.util.function.Supplier;
 import com.stock.api.order.kis.KisOrderAdapter;
 import com.stock.api.order.port.OrderGateway.BrokerAccount;
 import com.stock.api.order.port.OrderGateway.OutcomeUnknown;
@@ -47,15 +49,50 @@ public final class KisOrderChannels implements AutoCloseable {
         this.testPort = testPort;
     }
 
+    private KisOrderAdapter adapter(long userId, BrokerAccount account) {
+        return adapters.computeIfAbsent(new Owner(userId, account), owner ->
+                new KisOrderAdapter(account, clock,
+                        new KisOrderHttp(account, clock, http, json, rest, active::get, testPort), refusals));
+    }
+
+    /** Called only after a durable per-key claim. Serialize with limit orders on the same account. */
+    KisOrderAdapter.Result dispatchClaimed(long userId, KisOrder command, Reference parent, long remaining,
+                                            Supplier<Runnable> sampleCapacity) {
+        var account = (BrokerAccount) command.key().account();
+        var adapter = adapter(userId, account);
+        if (Thread.holdsLock(adapter) || active.get() != null)
+            throw new IllegalStateException("Reentrant order");
+        synchronized (adapter) {
+            var owned = accounts.requireOwnedAccount(userId, account.id());
+            var input = vault.open(owned.owner(), owned.sealed());
+            var validate = sampleCapacity.get();
+            var token = tokens.get(userId, account.id(), input);
+            active.set(KisOrderHttp.Grant.change(input, token));
+            try {
+                return adapter.dispatchClaimed(command, parent, remaining, () -> {
+                    var permit = rest.reserveOrder(Duration.ofSeconds(3), Duration.ofSeconds(5));
+                    active.set(new KisOrderHttp.Grant(input, token, permit));
+                    var latest = accounts.requireOwnedAccount(userId, account.id());
+                    if (!owned.owner().equals(latest.owner()) || !input.equals(vault.open(latest.owner(), latest.sealed()))
+                            || !clock.instant().isBefore(token.expiresAt()))
+                        throw new IllegalStateException("Broker connection changed");
+                    validate.run();
+                });
+            } finally {
+                var grant = active.get();
+                active.remove();
+                if (grant.permit() != null) grant.permit().close();
+            }
+        }
+    }
+
     /** Share one instance across guards. Bind the authenticated principal, never an HTTP account number. */
     public LiveOrderSender forUser(long userId) {
         if (userId <= 0) throw new IllegalArgumentException("Invalid principal");
         return account -> {
             var owned = accounts.requireOwnedAccount(userId, account.id());
             var credentials = vault.open(owned.owner(), owned.sealed());
-            var adapter = adapters.computeIfAbsent(new Owner(userId, account), owner ->
-                    new KisOrderAdapter(account, clock,
-                            new KisOrderHttp(account, clock, http, json, rest, active::get, testPort), refusals));
+            var adapter = adapter(userId, account);
             // Capacity reads need the same REST budget. Do not hold the only slot while reading.
             class Reservation {
                 KisOrderHttp.Grant grant;

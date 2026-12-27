@@ -1,5 +1,6 @@
 package com.stock.api.kis;
 
+import com.stock.api.auth.KisAccountResolver;
 import com.stock.api.kis.KisChartSubscription.BookState;
 import com.stock.api.market.candle.CandleStore;
 import com.stock.api.market.candle.CandleTimeline;
@@ -9,7 +10,16 @@ import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.recovery.MarketRecovery.*;
 import com.stock.api.market.stream.*;
 import com.stock.api.market.subscription.MarketGap;
+import com.stock.api.order.execution.KisExecutions.Scope;
+import com.stock.api.order.port.OrderGateway.BrokerAccount;
 import java.net.http.WebSocket;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 import java.time.Duration;
 import java.time.LocalTime;
 import java.util.*;
@@ -926,5 +936,190 @@ class KisMarketProviderTest {
         assertTrue(lease.canEvaluate(original.generation()));
         verify(client, times(3)).snapshot(any(), any(), any(), any());
         assertEquals(1, peers.size());
+    }
+
+    private static final String IV = "0123456789abcdef", KEY = "a".repeat(32);
+    private static final KisCredentials CREDENTIALS =
+            new KisCredentials("REAL", "key", "secret", "12345678", "01", "testHts");
+
+    private KisExecutionSession session(long accountId) {
+        var session = mock(KisExecutionSession.class);
+        when(session.scope()).thenReturn(new Scope(new BrokerAccount(accountId), DAY));
+        return session;
+    }
+
+    private void receive(String frame) {
+        peers.getLast().onText(sockets.getLast(), frame, true);
+    }
+
+    private String noticeAck(String hts, String key) {
+        return """
+                {"header":{"tr_id":"H0STCNI0","tr_key":"%s","encrypt":"Y"},
+                "body":{"rt_cd":"0","msg_cd":"OPSP0000","output":{"key":"%s","iv":"%s"}}}
+                """.formatted(hts, key, IV);
+    }
+
+    private String encrypted(String key, String count, String text) throws Exception {
+        var cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "AES"),
+                new IvParameterSpec(IV.getBytes(StandardCharsets.UTF_8)));
+        return "1|H0STCNI0|" + count + "|" +
+                Base64.getEncoder().encodeToString(cipher.doFinal(text.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test void noticesShareOneSocketAndOneSlotAndOnlyDecryptedRowsReachSession() throws Exception {
+        var session = session(42);
+        feed.bindExecutions(CREDENTIALS, session, () -> true);
+        feed.acquire(TRADES);
+        feed.acquire(second);
+        feed.acquire(key(Venue.KRX, Channel.BOOK));
+        assertThrows(KisMarketProvider.CapacityExceeded.class, () -> feed.acquire(key(Venue.NXT, Channel.TRADE)));
+        feed.tick();
+        feed.tick();
+        var request = new ObjectMapper().readTree(sent.remove());
+        assertEquals("test", request.at("/header/approval_key").asString());
+        assertEquals("H0STCNI0", request.at("/body/input/tr_id").asString());
+        assertEquals("testHts", request.at("/body/input/tr_key").asString());
+        var one = "첫째" + "^0".repeat(25);
+        var two = "둘째" + "^1".repeat(25);
+        var batch = encrypted(KEY, "002", one + "^" + two + "^");
+        receive(batch);
+        receive(noticeAck("wrong", KEY));
+        receive(batch);
+        receive(noticeAck("testHts", KEY));
+        receive("1|H0STCNI0|001|invalid!");
+        receive("0|H0STCNI0|001|" + one);
+        receive(batch.replace("CNI0", "CNI9"));
+        receive(batch.replace("|002|", "|001|"));
+        peers.getLast().onText(sockets.getLast(), batch.substring(0, 20), false);
+        receive(batch.substring(20));
+        verify(session, timeout(2000)).onNotice(two);
+        verify(session, times(2)).onNotice(any());
+        verify(session).onNotice(one);
+        assertTrue(received.isEmpty());
+        ack("005930", true);
+        assertEquals(1, peers.size());
+        feed.close();
+        verify(session, timeout(2000)).close();
+    }
+
+    @Test void rejectedPrivateAckDoesNotBlockQuotesOrRecoveryAndLateKeysCannotCrossConnections() throws Exception {
+        var session = session(42);
+        var active = new AtomicBoolean(true);
+        feed.bindExecutions(CREDENTIALS, session, active::get);
+        feed.acquire(TRADES);
+        feed.tick();
+        feed.tick();
+        sent.remove();
+        receive(noticeAck("testHts", "short"));
+        var row = "old" + "^0".repeat(25);
+        var old = encrypted(KEY, "001", row);
+        receive(old);
+        ack("005930", true);
+        verify(session, timeout(2000)).refresh();
+        ms.addAndGet(30_000);
+        feed.tick();
+        assertTrue(sent.remove().contains("H0STCNI0"));
+        verify(session, timeout(2000).atLeast(2)).refresh();
+        receive(noticeAck("testHts", KEY));
+        var oldPeer = peers.getLast();
+        var oldSocket = sockets.getLast();
+        oldPeer.onError(oldSocket, new RuntimeException());
+        ms.addAndGet(1_000);
+        feed.tick();
+        feed.tick();
+        assertTrue(sent.remove().contains("H0STCNI0"));
+        oldPeer.onText(oldSocket, noticeAck("testHts", KEY), true);
+        oldPeer.onText(oldSocket, old, true);
+        receive(old);
+        var current = "b".repeat(32);
+        receive(noticeAck("testHts", current));
+        receive(old);
+        var next = "new" + "^1".repeat(25);
+        receive(encrypted(current, "001", next));
+        verify(session, timeout(2000)).onNotice(next);
+        verify(session, never()).onNotice(row);
+        active.set(false);
+        receive(encrypted(current, "001", row));
+        feed.tick();
+        verify(sockets.getLast()).abort();
+        feed.close();
+        verify(session, timeout(2000)).close();
+        verify(session, times(1)).onNotice(any());
+    }
+
+    @Test void blockedRecoveryAndFullQueueNeverRunDatabaseWorkOnSocketOrReplayObsoleteKeys() throws Exception {
+        var session = session(42);
+        var entered = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        when(session.refresh()).thenAnswer(i -> {
+            entered.countDown();
+            resume.await(5, TimeUnit.SECONDS);
+            return null;
+        });
+        feed.bindExecutions(CREDENTIALS, session, () -> true);
+        feed.tick();
+        try {
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            feed.tick();
+            sent.remove();
+            receive(noticeAck("testHts", KEY));
+            var old = encrypted(KEY, "001", "old" + "^0".repeat(25));
+            for (int i = 0; i < 100; i++) receive(old);
+            peers.getLast().onError(sockets.getLast(), new RuntimeException());
+        } finally {
+            resume.countDown();
+        }
+        ms.addAndGet(1_000);
+        feed.tick();
+        feed.tick();
+        receive(noticeAck("testHts", KEY));
+        var next = "fresh" + "^1".repeat(25);
+        receive(encrypted(KEY, "001", next));
+        verify(session, timeout(2000)).onNotice(next);
+        verify(session, times(1)).onNotice(any());
+    }
+
+    @Test void bindingRejectsAnotherAccountOrCredentialBeforeOpeningSocket() {
+        assertThrows(IllegalStateException.class, () -> feed.bindExecutions(CREDENTIALS, session(43), () -> true));
+        var other = new KisCredentials("REAL", "other", "secret", "12345678", "01", "testHts");
+        assertThrows(IllegalStateException.class, () -> feed.bindExecutions(other, session(42), () -> true));
+        feed.tick();
+        verify(client, never()).connect(any());
+    }
+
+    @Test void attachmentChecksStoredHtsAndRequiresAnActiveOwner() {
+        var resolver = mock(KisAccountResolver.class);
+        var vault = mock(KisVault.class);
+        var owner = new KisVault.Owner(7, UUID.randomUUID());
+        var sealed = new KisVault.Sealed(1, new byte[12], new byte[16], new byte[32]);
+        when(resolver.requireOwnedAccount(7, 42)).thenReturn(new KisAccountResolver.Authorized(owner, sealed));
+        when(vault.open(owner, sealed)).thenReturn(CREDENTIALS);
+        var reads = mock(KisAuthenticatedClient.class);
+        var attachment = new KisExecutionAttachment(resolver, vault, reads, new ObjectMapper(),
+                received::add, mock(DataSource.class));
+        assertThrows(SecurityException.class, () -> attachment.attach(7, 42, feed, "changed", () -> true));
+        attachment.attach(7, 42, feed, "testHts", () -> false);
+        feed.tick();
+        verifyNoInteractions(reads);
+        verify(client, never()).connect(any());
+    }
+
+    @Test void tradingDayChangeStopsPrivateProcessingAndRestRefresh() throws Exception {
+        var session = session(42);
+        feed.bindExecutions(CREDENTIALS, session, () -> true);
+        feed.tick();
+        feed.tick();
+        verify(session, timeout(2000)).refresh();
+        receive(noticeAck("testHts", KEY));
+        clock.advanceTo(OPEN.plus(Duration.ofDays(1)));
+        receive(encrypted(KEY, "001", "late" + "^1".repeat(25)));
+        ms.addAndGet(31_000);
+        feed.tick();
+        verify(sockets.getLast()).abort();
+        feed.close();
+        verify(session, timeout(2000)).close();
+        verify(session, never()).onNotice(any());
+        verify(session).refresh();
     }
 }

@@ -120,6 +120,7 @@ class MarketWebSocketTest {
     @Test void disabledByDefault() {
         try (var context = new AnnotationConfigWebApplicationContext()) {
             context.setServletContext(new MockServletContext());
+            context.getEnvironment().setActiveProfiles("local");
             context.register(MarketWebSocketConfig.class);
             context.refresh();
             assertTrue(context.getBeansOfType(MarketWebSocket.class).isEmpty());
@@ -129,6 +130,7 @@ class MarketWebSocketTest {
     @Test void enabledRouteUsesProviderEvents() throws Exception {
         try (var context = new AnnotationConfigWebApplicationContext()) {
             context.setServletContext(new MockServletContext());
+            context.getEnvironment().setActiveProfiles("local");
             context.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(
                     "test", Map.of("market.websocket.enabled", "true")));
             context.addBeanFactoryPostProcessor(factory -> factory.registerSingleton("access",

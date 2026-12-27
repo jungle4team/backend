@@ -85,8 +85,7 @@ final class KisOrderHttp implements KisOrderTransport {
             var req = request(origin.resolve(order.path()), g, order.trId())
                     .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body))).build();
             KisRestTransport.Response result;
-            if ("TTTC0013U".equals(order.trId())) {
-                if (g.permit != null) throw unavailable();
+            if ("TTTC0013U".equals(order.trId()) && g.permit == null) {
                 LocalDate before = LocalDate.now(clock);
                 try (var slot = rest.reserveOrder(WAIT, Duration.ofSeconds(1))) {
                     if (g != requireGrant(order.account()) || !before.equals(LocalDate.now(clock)))

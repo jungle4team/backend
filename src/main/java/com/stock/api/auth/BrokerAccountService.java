@@ -2,6 +2,7 @@ package com.stock.api.auth;
 
 import com.stock.api.kis.*;
 import java.util.*;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -12,6 +13,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 @Profile("local & !prod & !demo")
 public class BrokerAccountService {
+    public record ConnectionsChanged(long userId) {}
     public record Summary(long accountId, String broker, String environment, String status) {
         static Summary connected(long id) { return new Summary(id, "KIS", KisCredentials.REAL, "CONNECTED"); }
     }
@@ -23,20 +25,27 @@ public class BrokerAccountService {
     private final KisBalanceClient client;
     private final KisTokenProvider tokens;
     private final KisAccountResolver resolver;
+    private final ApplicationEventPublisher events;
 
     BrokerAccountService(JdbcTemplate jdbc, TransactionTemplate tx, KisVault vault,
-                         KisBalanceClient client, KisTokenProvider tokens, KisAccountResolver resolver) {
+                         KisBalanceClient client, KisTokenProvider tokens, KisAccountResolver resolver,
+                         ApplicationEventPublisher events) {
         this.jdbc = jdbc;
         this.tx = tx;
         this.vault = vault;
         this.client = client;
         this.tokens = tokens;
         this.resolver = resolver;
+        this.events = events;
     }
 
     Connection connect(long userId, KisCredentials input) {
         // 외부 호출 도중에는 DB 트랜잭션이나 회원 잠금을 잡지 않는다.
-        return client.verifyAndConnect(userId, input, () -> tx.execute(status -> save(userId, input)));
+        return client.verifyAndConnect(userId, input, () -> tx.execute(status -> {
+            var result = save(userId, input);
+            events.publishEvent(new ConnectionsChanged(userId));
+            return result;
+        }));
     }
 
     private Connection save(long userId, KisCredentials input) {
@@ -116,6 +125,7 @@ public class BrokerAccountService {
             if (changed == 0) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             jdbc.update("DELETE FROM broker_account_credentials WHERE broker_account_id = ?", accountId);
             updateConnectionTime(userId);
+            events.publishEvent(new ConnectionsChanged(userId));
         });
         tokens.evict(accountId);
     }

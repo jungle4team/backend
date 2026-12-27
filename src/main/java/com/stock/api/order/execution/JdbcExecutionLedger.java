@@ -22,14 +22,15 @@ import java.util.*;
 
 /** The live journal owns order identity. Neither WebSocket notices nor lookups can create orders. */
 final class JdbcExecutionLedger {
-    private record Mapping(UUID key, Order order, long limit, State state) {}
+    private record Mapping(UUID key, Order order, Long limit, boolean cancel, State state) {}
     private record Pending(UUID order, long sequence) {}
 
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final Scope scope;
     private static final String MAPPINGS = """
-            SELECT id, symbol, side, quantity, limit_price, broker_branch, broker_order_no, state
+            SELECT id, symbol, side, quantity, limit_price, broker_branch, broker_order_no, state, action_kind,
+                   (SELECT p.broker_order_no FROM live_orders p WHERE p.id=live_orders.original_id) AS original_no
               FROM live_orders WHERE account_id = ? AND trading_day = ?
                AND broker_branch IS NOT NULL AND broker_order_no IS NOT NULL
                AND state IN ('OPEN', 'PARTIALLY_FILLED', 'FILLED', 'CANCELED', 'REJECTED')
@@ -45,10 +46,10 @@ final class JdbcExecutionLedger {
 
     private Mapping mapping(ResultSet rs, int index) throws SQLException {
         var id = new Id(scope, rs.getString("broker_branch"), rs.getString("broker_order_no"));
-        var order = new Order(id, Optional.empty(), rs.getString("symbol"),
+        var order = new Order(id, Optional.ofNullable(rs.getString("original_no")), rs.getString("symbol"),
                 Side.valueOf(rs.getString("side")), rs.getLong("quantity"));
-        return new Mapping(rs.getObject("id", UUID.class), order, rs.getLong("limit_price"),
-                State.valueOf(rs.getString("state")));
+        return new Mapping(rs.getObject("id", UUID.class), order, rs.getObject("limit_price", Long.class),
+                "CANCEL".equals(rs.getString("action_kind")), State.valueOf(rs.getString("state")));
     }
 
     static final class Unmapped extends IllegalArgumentException {
@@ -56,13 +57,15 @@ final class JdbcExecutionLedger {
     }
 
     boolean awaitingReceipt(Order order) {
-        return order.original().isEmpty() && scope.equals(order.id().scope())
+        return scope.equals(order.id().scope())
                 && Boolean.TRUE.equals(db.queryForObject("""
                 SELECT EXISTS (SELECT 1 FROM live_orders WHERE account_id=? AND trading_day=?
                     AND symbol=? AND side=? AND quantity=? AND broker_order_no IS NULL
+                    AND (SELECT p.broker_order_no FROM live_orders p WHERE p.id=live_orders.original_id)
+                        IS NOT DISTINCT FROM ?
                     AND state IN ('SUBMITTING','UNKNOWN'))
                 """, Boolean.class, scope.account().id(), scope.day(), order.symbol(),
-                order.side().name(), order.quantity()));
+                order.side().name(), order.quantity(), order.original().orElse(null)));
     }
 
     private Mapping require(Order order) {
@@ -84,8 +87,10 @@ final class JdbcExecutionLedger {
         tx.executeWithoutResult(status -> {
             var mapped = require(notice.order());
             boolean fill = notice.event() == Event.FILL;
-            if (notice.time().getNano() != 0 || fill && (mapped.order().side() == Side.BUY
-                    ? notice.price() > mapped.limit() : notice.price() < mapped.limit()))
+            // A market risk estimate is never an execution price constraint.
+            boolean outsideLimit = mapped.limit() != null && (mapped.order().side() == Side.BUY
+                    ? notice.price() > mapped.limit() : notice.price() < mapped.limit());
+            if (notice.time().getNano() != 0 || fill && (mapped.cancel() || outsideLimit))
                 throw new IllegalArgumentException("Invalid execution notice");
             db.update("""
                     INSERT INTO live_execution_notices(order_id, receipt_code, event_type, notice_time, quantity, price)
@@ -106,7 +111,7 @@ final class JdbcExecutionLedger {
                 index.put(id, item);
                 var row = rows.get(id);
                 if (row == null) missing.add(id);
-                else if (!item.order().equals(row.order()))
+                else if (!item.order().equals(row.order()) || item.cancel() && row.filled() > 0)
                     throw new IllegalStateException("Conflicting daily lookup");
             }
             if (!missing.isEmpty()) return new Report(Map.of(), Set.copyOf(missing));
