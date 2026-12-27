@@ -43,9 +43,18 @@ class KisReconciliationTest {
 
     private Key key() { return new Key(account, UUID.randomUUID()); }
 
-    private Lookup lost(Change change) {
+    private void acceptedBuy() {
         response = new Response("0", "OK", root.branch(), root.orderNumber());
         adapter.submit(buy);
+    }
+
+    private Lookup lost(Change change) {
+        acceptedBuy();
+        adapter.limitRemaining(buy.key(), parent(possible, 0));
+        return loseResponse(change);
+    }
+
+    private Lookup loseResponse(Change change) {
         response = null;
         assertThrows(OutcomeUnknown.class, () -> adapter.submit(change));
         return adapter.beginReconciliation(change, child);
@@ -166,6 +175,75 @@ class KisReconciliationTest {
         assertEquals(3, sends);
     }
 
+    @Test void remainingAloneCannotEstablishExternalCancellationBaseline() {
+        acceptedBuy();
+        adapter.limitRemaining(buy.key(), root, 8);
+        possible = 8;
+        var revision = new Revise(key(), day, buy.key(), new Limit(69000), 2);
+        var lookup = loseResponse(revision);
+        var reported = pair(changed(2, 0, 0, 0), parent(6, 2));
+        assertThrows(IllegalArgumentException.class, () -> adapter.reconcile(lookup, reported));
+        // Even a full post-submit row cannot supply the missing pre-submit breakdown.
+        adapter.limitRemaining(buy.key(), parent(6, 2));
+        assertThrows(IllegalArgumentException.class, () -> adapter.reconcile(lookup,
+                pair(changed(2, 0, 0, 0), parent(4, 4))));
+        assertEquals(Unknown.INSTANCE, adapter.find(revision.key()).orElseThrow());
+        assertTrue(adapter.findKey(child).isEmpty());
+        assertThrows(IllegalStateException.class, () -> adapter.submit(cancel));
+        assertEquals(2, sends);
+        assertEquals(1, reads);
+    }
+
+    @Test void externalCancellationDoesNotCountTowardsALaterRevision() {
+        acceptedBuy();
+        adapter.limitRemaining(buy.key(), parent(8, 2));
+        possible = 8;
+        var revision = new Revise(key(), day, buy.key(), new Limit(69000), 2);
+        var lookup = loseResponse(revision);
+        var filled = changed(2, 0, 0, 0);
+        for (long canceled : List.of(2L, 3L)) {
+            assertThrows(IllegalArgumentException.class, () -> adapter.reconcile(lookup, pair(filled, parent(6, canceled))));
+            assertEquals(Unknown.INSTANCE, adapter.find(revision.key()).orElseThrow());
+            assertTrue(adapter.findKey(child).isEmpty());
+            assertThrows(IllegalStateException.class, () -> adapter.submit(cancel));
+        }
+        assertEquals(2, sends);
+        assertEquals(1, reads);
+        var confirmed = pair(filled, parent(6, 4));
+        adapter.limitRemaining(buy.key(), confirmed.original().orElseThrow());
+        assertEquals(new Accepted(child), adapter.reconcile(lookup, confirmed));
+        assertEquals(new Accepted(child), adapter.reconcile(lookup, confirmed));
+        assertEquals(new Accepted(child), adapter.submit(revision));
+        assertEquals(2, sends);
+        possible = 6;
+        assertThrows(OutcomeUnknown.class, () -> adapter.submit(new Cancel(key(), day, buy.key(), 6)));
+        assertEquals(3, sends);
+    }
+
+    @Test void lowerAvailableQuantityInvalidatesThePreviousBreakdown() {
+        acceptedBuy();
+        adapter.limitRemaining(buy.key(), parent(9, 1));
+        possible = 8;
+        var revision = new Revise(key(), day, buy.key(), Market.INSTANCE, 2);
+        var lookup = loseResponse(revision);
+        assertThrows(IllegalArgumentException.class, () -> adapter.reconcile(lookup,
+                pair(changed(2, 0, 0, 0), parent(6, 4))));
+        assertThrows(IllegalStateException.class, () -> adapter.submit(cancel));
+        assertEquals(2, sends);
+    }
+
+    @Test void mismatchedOrRegressingDailyTotalsCannotReplaceTheBaseline() {
+        acceptedBuy();
+        adapter.limitRemaining(buy.key(), parent(7, 2));
+        assertThrows(IllegalArgumentException.class, () -> adapter.limitRemaining(buy.key(), parent(6, 1)));
+        assertThrows(IllegalArgumentException.class, () -> adapter.limitRemaining(buy.key(), parent(7, 3)));
+        assertThrows(IllegalArgumentException.class, () -> adapter.limitRemaining(buy.key(),
+                new Snapshot(child, Optional.empty(), buy.symbol(), buy.side(), 10, 1, 6, 3, 0)));
+        possible = 7;
+        var lookup = loseResponse(cancel);
+        assertEquals(new Accepted(child), adapter.reconcile(lookup, pair(changed(0, 0, 2, 0), parent(5, 4))));
+    }
+
     @Test void parentFillsCannotProveTransferToLostRevision() {
         possible = 10;
         var revision = new Revise(key(), day, buy.key(), new Limit(69000), 2);
@@ -194,6 +272,7 @@ class KisReconciliationTest {
     @Test void previousCancellationCannotAlsoConfirmALostRevision() {
         response = new Response("0", "OK", root.branch(), root.orderNumber());
         adapter.submit(buy);
+        adapter.limitRemaining(buy.key(), parent(6, 0));
         response = new Response("0", "OK", "06012", "0000000003");
         assertInstanceOf(Accepted.class, adapter.submit(cancel));
         possible = 4;

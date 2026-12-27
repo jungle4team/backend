@@ -26,6 +26,26 @@ public final class KisOrderAdapter {
     public enum Unknown implements Result { INSTANCE }
 
     private record Attempt(KisOrder command, Result result) {}
+    // Lower bounds, including quantities already reserved for accepted changes.
+    private record Totals(long filled, long canceled) {
+        static final Totals ZERO = new Totals(0, 0);
+
+        static Totals from(Snapshot row) { return new Totals(row.filled(), row.canceled()); }
+
+        boolean coveredBy(Snapshot row) {
+            return row.filled() >= filled && row.canceled() >= canceled;
+        }
+    }
+
+    private record BeforeChange(long remaining, Totals totals) {
+        boolean supports(Snapshot parent, long required) {
+            if (parent.remaining() > remaining - required) return false;
+            if (required == 0) return true; // A confirmed full rejection transferred nothing.
+            // A smaller remaining/available quantity alone cannot distinguish an outside cancel from a fill.
+            return parent.quantity() - remaining - totals.filled() == totals.canceled()
+                    && parent.canceled() - totals.canceled() >= required;
+        }
+    }
     private static final String PATH = "/uapi/domestic-stock/v1/trading/";
     private final BrokerAccount account;
     private final Clock clock;
@@ -34,11 +54,10 @@ public final class KisOrderAdapter {
     private final Map<Key, Attempt> attempts = new HashMap<>();
     private final Map<Reference, Key> keys = new HashMap<>();
     private final Map<Reference, Key> pendingReferences = new HashMap<>();
-    private final Map<Key, Long> unresolvedChanges = new HashMap<>();
+    private final Map<Key, BeforeChange> unresolvedChanges = new HashMap<>();
     private final Map<Key, Lookup> lookups = new HashMap<>();
     private final Map<Key, Long> remainingCaps = new HashMap<>();
-    // Parent reductions already observed or reserved by accepted changes. Never reuse them as evidence.
-    private final Map<Key, Long> accountedReductions = new HashMap<>();
+    private final Map<Key, Totals> accounted = new HashMap<>();
     private boolean submitting;
 
     public KisOrderAdapter(BrokerAccount account, Clock clock, KisOrderTransport transport,
@@ -107,17 +126,16 @@ public final class KisOrderAdapter {
         if (command instanceof Change change) {
             Snapshot parent = evidence.original().orElseThrow(() -> new IllegalArgumentException("Missing parent"));
             checkSnapshot(attempts.get(change.original()).command(), parentReference(change), parent);
-            long before = unresolvedChanges.get(change.original());
+            var before = unresolvedChanges.get(change.original());
             long required = order.denied() ? 0 : change.quantity();
-            // Both fills and transfers reduce remaining. Only new non-fill reductions can back a change.
-            long reduction = parent.canceled() - accountedReductions.getOrDefault(change.original(), 0L);
-            if (parent.denied() || parent.remaining() > before - required || reduction < required
+            if (parent.denied() || !before.supports(parent, required)
+                    || !accounted.get(change.original()).coveredBy(parent)
                     || parent.remaining() > remainingCaps.get(change.original())
                     || (change instanceof Cancel && order.canceled() != required))
                 throw new IllegalArgumentException("Inconsistent change confirmation");
             // The confirmed parent already reflects the change. Never subtract it a second time.
             remainingCaps.put(change.original(), parent.remaining());
-            accountedReductions.put(change.original(), parent.canceled());
+            accounted.put(change.original(), Totals.from(parent));
             unresolvedChanges.remove(change.original());
         } else if (evidence.original().isPresent()) {
             throw new IllegalArgumentException("Unexpected parent");
@@ -127,7 +145,7 @@ public final class KisOrderAdapter {
         keys.put(lookup.reference, key);
         if (!order.denied() && !(command instanceof Cancel)) {
             remainingCaps.put(key, order.remaining());
-            accountedReductions.put(key, order.canceled());
+            accounted.put(key, Totals.from(order));
         }
         attempts.put(key, new Attempt(command, result));
         lookup.applied = evidence;
@@ -150,7 +168,18 @@ public final class KisOrderAdapter {
             throw new IllegalArgumentException("Mismatched broker snapshot");
     }
 
-    /** Only a matched, confirmed F snapshot may tighten this bound. Never clear an unknown change here. */
+    /** A full, matched daily row can establish the baseline for a future change, never a pending one. */
+    public synchronized void limitRemaining(Key key, Snapshot confirmed) {
+        if (submitting) throw new IllegalStateException("Submission in progress");
+        Totals prior = accounted.get(key);
+        if (prior == null || confirmed.denied() || !prior.coveredBy(confirmed))
+            throw new IllegalArgumentException("Invalid confirmed totals");
+        checkSnapshot(attempts.get(key).command(), confirmed.reference(), confirmed);
+        limitRemaining(key, confirmed.reference(), confirmed.remaining());
+        accounted.put(key, Totals.from(confirmed));
+    }
+
+    /** A remaining-only observation tightens the cap but does not prove how the reduction occurred. */
     public synchronized void limitRemaining(Key key, Reference reference, long remaining) {
         if (submitting) throw new IllegalStateException("Submission in progress");
         Long cap = remainingCaps.get(key);
@@ -186,7 +215,10 @@ public final class KisOrderAdapter {
         };
         requireToday(command);
         attempts.put(key, new Attempt(command, Unknown.INSTANCE));
-        if (command instanceof Change change) unresolvedChanges.put(change.original(), remainingCaps.get(change.original()));
+        if (command instanceof Change change) {
+            Key parent = change.original();
+            unresolvedChanges.put(parent, new BeforeChange(remainingCaps.get(parent), accounted.get(parent)));
+        }
 
         Result result;
         try {
@@ -202,10 +234,14 @@ public final class KisOrderAdapter {
                 throw new OutcomeUnknown(null);
             if (pendingReferences.containsKey(accepted.reference()) || keys.putIfAbsent(accepted.reference(), key) != null)
                 throw new OutcomeUnknown(null);
-            if (!(command instanceof Cancel)) remainingCaps.put(key, command.quantity());
+            if (!(command instanceof Cancel)) {
+                remainingCaps.put(key, command.quantity());
+                accounted.put(key, Totals.ZERO);
+            }
             if (command instanceof Change change) {
                 remainingCaps.compute(change.original(), (id, cap) -> cap - change.quantity());
-                accountedReductions.merge(change.original(), change.quantity(), Math::addExact);
+                accounted.compute(change.original(), (id, totals) ->
+                        new Totals(totals.filled(), Math.addExact(totals.canceled(), change.quantity())));
             }
         }
         if (command instanceof Change change) unresolvedChanges.remove(change.original());
