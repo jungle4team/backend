@@ -16,6 +16,7 @@ import com.stock.api.order.port.OrderGateway.*;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.function.BooleanSupplier;
@@ -413,14 +414,20 @@ public final class AlertRoom implements AutoCloseable {
     }
 
     public Notice markRead(UUID id) {
+        return markRead(id, InstantSource.system());
+    }
+
+    // Playback may restart or run ahead of the server. Keep the first read at or after the recorded event.
+    Notice markRead(UUID id, InstantSource serverClock) {
         synchronized (feed) {
             check();
-            if (store != null) return store.read(id, feed.clock().instant());
+            if (store != null) return store.read(id, serverClock.instant());
             var n = inbox.get(id);
             if (n == null) throw new ResponseStatusException(NOT_FOUND);
             if (n.readAt() != null) return n;
+            var now = serverClock.instant();
             var read = new Notice(id, n.kind(), n.symbol(), n.alertId(), n.orderId(), n.executionId(),
-                    n.price(), n.quantity(), n.reason(), n.at(), feed.clock().instant());
+                    n.price(), n.quantity(), n.reason(), n.at(), now.isBefore(n.at()) ? n.at() : now);
             add(read);
             return read;
         }

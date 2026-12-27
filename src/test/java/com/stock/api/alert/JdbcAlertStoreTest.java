@@ -31,7 +31,9 @@ import static com.stock.api.alert.AlertRoom.*;
 import static com.stock.api.alert.AlertRoomTest.row;
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(properties = {"spring.flyway.enabled=false", "spring.datasource.hikari.maximum-pool-size=3",
+// Each test creates its own alert tables. It must not require a previous test to migrate the users table.
+@SpringBootTest(properties = {"spring.flyway.enabled=false", "spring.jpa.hibernate.ddl-auto=none",
+        "spring.datasource.hikari.maximum-pool-size=3",
         "spring.datasource.hikari.minimum-idle=0"})
 class JdbcAlertStoreTest {
     private static final LocalDate DAY = LocalDate.of(2026, 12, 24);
@@ -61,9 +63,13 @@ class JdbcAlertStoreTest {
             }
         };
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V7__alerts.sql")).execute(source);
-        var path = Files.write(directory.resolve("test.jsonl"), List.of(
+        Files.write(directory.resolve("test.jsonl"), List.of(
                 row(0, 0, 0), row(1, 95, 1), row(2, 0, 0), row(3, 94, 2), row(4, 0, 0)));
-        feed = new ReplayMarketProvider(path, 42, new Policy(5000, 10000, 90000, 12000),
+        openReplay();
+    }
+
+    private void openReplay() throws Exception {
+        feed = new ReplayMarketProvider(directory.resolve("test.jsonl"), 42, new Policy(5000, 10000, 90000, 12000),
                 event -> rooms.market((MarketEvent) event));
         engine = newEngine();
     }
@@ -87,6 +93,39 @@ class JdbcAlertStoreTest {
                 : new AlertRoom(42, feed, account, engine, AGE, () -> true);
         rooms.bind(7, room, source, tape);
         return room;
+    }
+
+    @Test void readImmediatelyAfterReplayRestartKeepsFirstServerReadAcrossRebinds() throws Exception {
+        var first = bind(true);
+        first.save(DROP);
+        feed.advance(Duration.ofSeconds(1));
+        var original = first.inbox().getFirst();
+        assertNull(original.readAt());
+        rooms.unbind(7);
+        feed.close();
+        openReplay();
+        var restored = bind(true);
+        assertTrue(feed.clock().instant().isBefore(original.at()));
+        var read = restored.markRead(original.id());
+        assertEquals(original.at(), read.at());
+        assertFalse(read.readAt().isBefore(read.at()));
+        var later = InstantSource.fixed(read.readAt().plusSeconds(60));
+        assertEquals(read, restored.markRead(original.id(), later));
+        assertEquals(read, bind(true).inbox().getFirst());
+    }
+
+    @Test void readsRespectServerClockWithRecordedEventAsLowerBound() {
+        var room = bind(true);
+        room.save(DROP);
+        room.save(new Rule("005930", Venue.KRX, Condition.AT_OR_BELOW, 95L, null, null, null));
+        feed.advance(Duration.ofSeconds(1));
+        var notices = room.inbox();
+        assertEquals(2, notices.size());
+        var at = notices.getFirst().at();
+        var earlier = InstantSource.fixed(at.minusSeconds(5));
+        var later = InstantSource.fixed(at.plusSeconds(60));
+        assertEquals(at, room.markRead(notices.getFirst().id(), earlier).readAt());
+        assertEquals(later.instant(), room.markRead(notices.getLast().id(), later).readAt());
     }
 
     @Test void restoreObserverAcrossEphemeralAccountsAndRecoverActionsAndReadTimestamp() {
