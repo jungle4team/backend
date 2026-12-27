@@ -22,6 +22,8 @@ erDiagram
     broker_accounts ||--o| broker_account_credentials : authenticates
     users ||--o{ watchlists : saves
     sectors |o--o{ stocks : classifies
+    stocks ||--o| etf_profiles : tracks
+    sectors |o--o{ etf_profiles : classifies
     stock_master_syncs {
         varchar market PK
         date source_date
@@ -68,6 +70,7 @@ erDiagram
 | broker_accounts | 동연 | user_id, broker, is_mock, account_ref, disconnected_at? | UNIQUE(user_id, broker, is_mock, account_ref). account_ref는 원문과 무관한 임의 UUID |
 | broker_account_credentials | 동연 | broker_account_id, account_fingerprint, key_version, nonce, ciphertext | 별도 id 없이 계좌 FK를 PK로 사용한다. UNIQUE(account_fingerprint), UNIQUE(key_version, nonce). 연결 해제 시 삭제한다 |
 | sectors | 동연 | code, name | UNIQUE(code). 팀 섹터 분류 |
+| etf_profiles | 동연 | stock_id, isin, listing_name, index_name?, multiplier?, asset_type, region, strategy, sector_id?, basis, needs_review, as_of? | [V9](../src/main/resources/db/migration/V9__create_etf_profiles.sql). stock_id는 stocks.id를 참조하는 PK 겸 FK다. sector_id는 sectors.id를 참조한다. |
 | stocks | 동연 | market, symbol, isin, name, stock_type, currency, sector_id?, sector_source_symbol?, sector_basis?, sector_needs_review, sector_as_of?, is_active, updated_at | UNIQUE(market, symbol). 상장시장과 6자리 코드를 키로 갱신하며 사라진 종목은 비활성화한다. sector_id는 sectors.id 참조 |
 | stock_master_syncs | 동연 | market, source_date, synced_at | market이 PK다. 두 시장의 ZIP 기준일과 마지막 성공 시각을 함께 기록한다 |
 | watchlists | 동연 | user_id, stock_id | 관심 종목 한 건당 한 행. UNIQUE(user_id, stock_id) |
@@ -83,6 +86,12 @@ erDiagram
 [V3](../src/main/resources/db/migration/V3__create_stock_catalog.sql)는 V2 다음에 적용한다. `stocks.market`은 상장시장(KOSPI/KOSDAQ)이며 시세·주문 시장(KRX/NXT/통합)과 구분한다. 기존 주문·관심 종목·잔고는 비활성화한 종목의 ID로도 이력을 참조할 수 있다. 같은 상장시장과 코드로 다시 등장하면 ID를 유지한다. 시장이 바뀌면 새 행을 만들고 이전 시장의 행을 비활성화한다.
 
 `stock_master_syncs`에는 성공한 시장별 최신 상태만 저장한다. 갱신 트랜잭션 중에만 쓰는 임시 테이블 `stock_stage`는 이력 테이블이 아니다. [분류 기준과 갱신 실패 처리](stocks.md)를 참고한다.
+
+### ETF 분류
+
+ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stocks.md#etf-분류표)의 코드·ISIN·종목명이 일치하고 단일 산업이 명확한 주식형 ETF에만 `etf_profiles.sector_id`를 채운다. 검색 API는 일반 종목과 ETF의 섹터를 같은 `sector` 필드로 반환한다.
+
+마스터 갱신 시 활성 ETF의 프로필을 같은 트랜잭션에서 갱신한다. 분류표와 불일치하면 `UNMAPPED`로 덮어써서 이전 매핑을 제거한다. 비활성 종목은 검색에서 제외한다. 배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 V1~V9를 순서대로 적용한다.
 
 ## 추가 설계 대상
 
