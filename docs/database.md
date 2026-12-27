@@ -5,6 +5,7 @@
 ```mermaid
 erDiagram
     users ||--o{ social_accounts : authenticates
+    users ||--o| user_profiles : has
     users ||--o{ broker_accounts : owns
     broker_accounts ||--o| broker_account_credentials : authenticates
     users ||--o{ watchlists : saves
@@ -46,6 +47,8 @@ erDiagram
 | 테이블 | 담당 | 주요 컬럼 | 제약과 조회 기준 |
 | --- | --- | --- | --- |
 | users | 동연 | status, kis_connected_at?, created_at | 내부 회원 ID를 유지한다. 신규 회원은 PENDING이며 가입 완료는 ACTIVE, 탈퇴는 WITHDRAWN이다 |
+| user_profiles | 동연 | user_id, nickname, investment_style, interests, registered_at | [V14](../src/main/resources/db/migration/V14__signup_profile_and_consent.sql). 회원 ID가 PK이자 FK이다. 관심 분야는 선택 순서의 text[]다 |
+| user_consents | 동연 | user_id, version, kind, accepted, decided_at | 회원·약관 버전·항목 복합 PK. 가입할 때 필수 2건과 선택 3건을 저장한다. 선택 항목은 생략하면 false다 |
 | social_accounts | 동연 | provider, provider_user_id, user_id | PK(provider, provider_user_id). user_id는 users.id를 참조한다. 구글은 검증된 sub로 구분하며 이메일로 계정을 합치지 않는다 |
 | broker_accounts | 동연 | user_id, broker, is_mock, account_ref, disconnected_at? | UNIQUE(user_id, broker, is_mock, account_ref). account_ref는 원문과 무관한 임의 UUID |
 | broker_account_credentials | 동연 | broker_account_id, account_fingerprint, key_version, nonce, ciphertext | 별도 id 없이 계좌 FK를 PK로 사용한다. UNIQUE(account_fingerprint), UNIQUE(key_version, nonce). 연결 해제 시 삭제한다 |
@@ -65,7 +68,6 @@ erDiagram
 | 테이블 | 담당 | 주요 컬럼 | 제약과 동작 |
 | --- | --- | --- | --- |
 | user_settings | 동연 | user_id, onboarding_step, automation_paused, trading_locked_at? | UNIQUE(user_id). 마지막 완료 단계와 잠금 상태를 복원한다 |
-| user_consents | 동연 | user_id, kind, version, accepted, decided_at | 약관·위험·행동 기록별 변경 이력. 선택 동의는 기본 거부 |
 | order_limits | 동연·민희 | broker_account_id, kind, limit_value, effective_at | 계좌·항목·적용 시각으로 현재 한도와 변경 예정값을 구분한다 |
 | order_drafts | 민희 | broker_account_id, stock_id, side, quantity, order_type, limit_price?, expires_at, version | 수정 시 버전을 증가시키고 제출 시 현재 버전과 만료 확인 |
 | conditional_orders | 민희 | broker_account_id, stock_id, side, direction, trigger_price, limit_price, quantity, expires_at, status, confirmed_at | 사용자 확인 후 지정가만 저장. 조건과 주문값은 변경 불가. 만료 후 재개 금지 |

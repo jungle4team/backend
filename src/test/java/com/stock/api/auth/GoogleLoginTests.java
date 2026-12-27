@@ -149,11 +149,87 @@ class GoogleLoginTests {
                 .andExpect(status().isUnauthorized());
     }
 
+    private static final String SIGNUP = """
+            {"termsVersion":"local-v1","agreed":{"svc":true,"risk":true,"views":true,"acts":false},
+             "nickname":"  테스트  ","style":"스윙","interests":["AI","금융"]}
+            """;
+
+    private static AccountSession member(MockHttpSession session) {
+        return (AccountSession)session.getAttribute(AccountSession.ATTRIBUTE);
+    }
+
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder signup(
+            MockHttpSession session, String body) {
+        return post("/api/auth/signup").session(session).contentType("application/json")
+                .header("X-CSRF-TOKEN", member(session).csrfToken()).content(body);
+    }
+
+    @Test void signupRejectsInvalidInputWithoutActivatingOrRecordingConsent() throws Exception {
+        mvc.perform(post("/api/auth/signup").contentType("application/json").content(SIGNUP))
+                .andExpect(status().isUnauthorized());
+        var session = login("/#signup");
+        mvc.perform(post("/api/auth/signup").session(session).contentType("application/json").content(SIGNUP))
+                .andExpect(status().isForbidden());
+        for (String invalid : List.of(SIGNUP.replace("local-v1", "old"), SIGNUP.replace("\"svc\":true,", ""),
+                SIGNUP.replace("\"risk\":true", "\"risk\":false"), SIGNUP.replace("true", "\"true\""),
+                SIGNUP.replace("스윙", "unknown"), SIGNUP.replace("테스트", ""), SIGNUP.replace("금융", "AI"),
+                SIGNUP.replace("금융", "unknown"), SIGNUP.replace("테스트", "1234567890123"))) {
+            mvc.perform(signup(session, invalid)).andExpect(status().isBadRequest());
+        }
+        long id = member(session).userId();
+        assertEquals("PENDING", db.queryForObject("SELECT status FROM users WHERE id=?", String.class, id));
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM user_consents WHERE user_id=?", Integer.class, id));
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM user_profiles WHERE user_id=?", Integer.class, id));
+    }
+
+    @Test
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    void lastConsentFailureRollsBackProfileAndActivation(@Autowired SignupService signup) throws Exception {
+        long id = db.queryForObject("INSERT INTO users DEFAULT VALUES RETURNING id", Long.class);
+        try {
+            db.update("INSERT INTO user_consents(user_id, version, kind, accepted) VALUES (?, 'local-v1', 'asks', false)", id);
+            var input = json.readValue(SIGNUP, SignupService.Signup.class);
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () -> signup.register(id, input));
+            assertEquals("PENDING", db.queryForObject("SELECT status FROM users WHERE id=?", String.class, id));
+            assertEquals(0, db.queryForObject("SELECT count(*) FROM user_profiles WHERE user_id=?", Integer.class, id));
+            assertEquals(1, db.queryForObject("SELECT count(*) FROM user_consents WHERE user_id=?", Integer.class, id));
+        } finally {
+            db.update("DELETE FROM users WHERE id=?", id);
+        }
+    }
+
+    @Test void signupRotatesSessionPersistsChoicesAndPreventsProfileOverwrite() throws Exception {
+        var session = login("/#signup");
+        var old = member(session);
+        String before = session.getId();
+        mvc.perform(signup(session, SIGNUP).param("userId", "999999")).andExpect(status().isNoContent());
+        entities.clear();
+        assertNotEquals(before, session.getId());
+        assertNotEquals(old.csrfToken(), member(session).csrfToken());
+        assertEquals(List.of("acts:false","asks:false","risk:true","svc:true","views:true"), db.queryForList(
+                "SELECT kind || ':' || accepted FROM user_consents WHERE user_id=? AND version='local-v1' ORDER BY kind",
+                String.class, old.userId()));
+        mvc.perform(signup(session, SIGNUP.replace("테스트", "다른 이름"))).andExpect(status().isConflict());
+        mvc.perform(get("/api/auth/me").session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.registered").value(true))
+                .andExpect(jsonPath("$.data.profile.nickname").value("테스트"))
+                .andExpect(jsonPath("$.data.profile.style").value("스윙"))
+                .andExpect(jsonPath("$.data.profile.interests[1]").value("금융"));
+        mvc.perform(post("/api/auth/logout").session(session).header("X-CSRF-TOKEN", old.csrfToken()))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/auth/logout").session(session).header("X-CSRF-TOKEN", member(session).csrfToken()))
+                .andExpect(status().isNoContent());
+        assertTrue(session.isInvalid());
+        mvc.perform(get("/api/auth/me").session(login("/#stock"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.userId").value(old.userId()))
+                .andExpect(jsonPath("$.data.profile.nickname").value("테스트"));
+    }
+
     @Test void activeMemberUsesSameIdAndSessionForAccountAndBalance() throws Exception {
         kis.reset();
         var first = login("/#signup");
         long userId = ((AccountSession)first.getAttribute(AccountSession.ATTRIBUTE)).userId();
-        db.update("UPDATE users SET status='ACTIVE' WHERE id=?", userId);
+        mvc.perform(signup(first, SIGNUP.replace("[\"AI\",\"금융\"]", "[]"))).andExpect(status().isNoContent());
         entities.clear();
         var session = login("/#stock");
         var me = mvc.perform(get("/api/auth/me").session(session)).andExpect(status().isOk())

@@ -25,7 +25,7 @@ java scripts/SetupKisKeys.java
 
 ## 로그인 연동 조건
 
-[구글 로그인](google-login.md)에 성공하면 새 서버 세션에 `AccountSession`이 생성된다. `local,google`에서 가입 완료 회원만 계좌 경로를 사용할 수 있다. 로그인 직후와 새로고침 시 `GET /api/auth/me`로 `data.csrfToken`을 받아 계좌 연결과 로그아웃에 사용한다. 계좌 연결만으로 실전 주문 권한이 생기지 않는다.
+[구글 로그인](google-login.md)에 성공하면 새 서버 세션에 `AccountSession`이 생성된다. `local,google`에서 가입 완료 회원만 계좌 경로를 사용할 수 있다. 로그인 직후와 새로고침 시 `GET /api/auth/me`로 `data.csrfToken`을 받는다. `POST /api/auth/signup`으로 가입을 완료하면 세션 ID와 CSRF 토큰이 바뀌므로 내 상태를 다시 조회한 뒤 계좌 연결과 로그아웃에 사용한다. 계좌 연결만으로 실전 주문 권한이 생기지 않는다.
 
 브라우저는 세션 쿠키를 전송한다. 계좌 경로에서 GET·HEAD·OPTIONS를 제외한 모든 메서드는 `X-CSRF-TOKEN`도 필요하다. 사용자 ID는 요청에서 받지 않는다. 계좌 경로의 MVC 인터셉터에서 거부한 401·403은 [공통 오류](runtime.md) 본문이 있다. 계좌 응답은 `Cache-Control: no-store`를 사용한다.
 

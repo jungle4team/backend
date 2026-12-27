@@ -17,9 +17,15 @@ import org.springframework.web.bind.annotation.*;
 @Profile("google & !demo")
 @RequestMapping("/api/auth")
 class AuthController {
+    private final SignupService signup;
+
+    AuthController(SignupService signup) {
+        this.signup = signup;
+    }
+
     enum NextStep { AGREEMENTS, STOCK }
     record MyStatus(long userId, boolean registered, NextStep nextStep, boolean kisConnected,
-                    boolean orderLocked, String csrfToken) {
+                    boolean orderLocked, String csrfToken, SignupService.MemberProfile profile) {
         @Override public String toString() { return "MyStatus[redacted]"; }
     }
 
@@ -34,7 +40,8 @@ class AuthController {
             @Parameter(hidden = true) @RequestAttribute(AccountSession.ATTRIBUTE) AccountSession session) {
         boolean registered = user.status() == User.Status.ACTIVE;
         return new ApiResponse<>(new MyStatus(user.getId(), registered,
-                registered ? NextStep.STOCK : NextStep.AGREEMENTS, user.kisConnected(), true, session.csrfToken()));
+                registered ? NextStep.STOCK : NextStep.AGREEMENTS, user.kisConnected(), true, session.csrfToken(),
+                registered ? signup.profile(user.getId()) : null));
     }
 
     @PostMapping("/logout")
