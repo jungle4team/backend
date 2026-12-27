@@ -6,23 +6,38 @@ import com.stock.api.market.model.MarketPhase;
 import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.model.OrderBook;
 import com.stock.api.market.model.TradeTick;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 import static com.stock.api.market.model.MarketPhase.*;
 
 /** A single record in a possibly batched, caret-delimited domestic quote frame. */
 record KisQuote(String[] fields, int offset) {
+    private static final Pattern CHANGE = Pattern.compile("[+-]?[0-9]{1,12}(?:[.][0-9]{1,6})?");
+    private static final Pattern PERCENT = Pattern.compile("[+]?[0-9]{1,12}(?:[.][0-9]{1,6})?");
     private static final DateTimeFormatter TIME =
             DateTimeFormatter.ofPattern("HHmmss").withResolverStyle(ResolverStyle.STRICT);
 
     private String get(Enum<?> field) { return fields[offset + field.ordinal()]; }
     private long number(Enum<?> field) { return Long.parseLong(get(field)); }
     private long optional(Enum<?> field) { return get(field).isBlank() ? 0 : number(field); }
+
+    // A missing indicator must not discard a valid trade or turn into a zero reading.
+    private BigDecimal tradeStrength() {
+        String value = get(Trade.CTTR).strip();
+        return PERCENT.matcher(value).matches() ? new BigDecimal(value) : null;
+    }
+
+    private BigDecimal changePercent() {
+        String value = get(Trade.PRDY_CTRT).strip();
+        return CHANGE.matcher(value).matches() ? new BigDecimal(value) : null;
+    }
 
     private static MarketPhase phase(String hour, String market) {
         return switch (hour) {
@@ -59,7 +74,7 @@ record KisQuote(String[] fields, int offset) {
                 LocalDate.parse(get(Trade.BSOP_DATE), DateTimeFormatter.BASIC_ISO_DATE),
                 LocalTime.parse(get(Trade.STCK_CNTG_HOUR), TIME), number(Trade.STCK_PRPR),
                 number(Trade.CNTG_VOL), number(Trade.ACML_VOL), optional(Trade.VI_STND_PRC),
-                operating, halt, hour, market, status);
+                operating, halt, hour, market, status, tradeStrength(), changePercent());
     }
 
     private List<OrderBook.Level> levels(Book price, Book size) {

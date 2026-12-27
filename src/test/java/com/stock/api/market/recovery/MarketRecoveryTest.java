@@ -26,7 +26,7 @@ class MarketRecoveryTest {
 
     private TradeTick tickAt(LocalTime time, long cumulative, long size) {
         return new TradeTick("005930", DAY, time, 100, size, cumulative,
-                100, "20", "N", "0", "2", MarketPhase.REGULAR);
+                100, "20", "N", "0", "2", MarketPhase.REGULAR, null, null);
     }
 
     private OrderBook book() {

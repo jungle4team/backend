@@ -1,0 +1,260 @@
+package com.stock.api.kis.ratelimit;
+
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
+
+/** One process-wide registry. Keys are configured aliases, never KIS credentials. */
+public final class KisRestExecutor implements AutoCloseable {
+    public enum Priority { ORDER, QUERY }
+
+    public record Policy(int calls, Duration window, int capacity, Duration cooldown) {
+        public Policy {
+            if (calls <= 0 || capacity <= 0) throw new IllegalArgumentException("Invalid limit");
+            positiveNanos(window);
+            positiveNanos(cooldown);
+        }
+    }
+
+    /** The supplier was never invoked. Transport timeouts keep their original type. */
+    public static final class QueueTimeout extends TimeoutException {
+        private QueueTimeout() { super("KIS queue deadline"); }
+    }
+
+    /** Throw from the response adapter before discarding HTTP status or KIS msg_cd. */
+    public static final class RateLimited extends RuntimeException {
+        public RateLimited() { super("KIS REST rate limited"); }
+
+        public static void check(int status, String messageCode) {
+            if (status == 429 || "EGW00201".equals(messageCode)) throw new RateLimited();
+        }
+    }
+
+    private final Map<String, Lane> lanes = new HashMap<>();
+    private final LongSupplier clock;
+    private volatile boolean closed;
+
+    public KisRestExecutor(Map<String, Policy> policies) {
+        this(policies, System::nanoTime);
+    }
+
+    KisRestExecutor(Map<String, Policy> policies, LongSupplier clock) {
+        this.clock = Objects.requireNonNull(clock);
+        if (policies.isEmpty()) throw new IllegalArgumentException("Missing policies");
+        policies.forEach((alias, policy) -> {
+            if (alias.isBlank()) throw new IllegalArgumentException("Missing alias");
+            lanes.put(alias, new Lane(Objects.requireNonNull(policy)));
+        });
+        lanes.values().forEach(lane -> Thread.startVirtualThread(lane::run));
+    }
+
+    /** Start exactly one non-blocking HTTP exchange per supplier invocation. */
+    public <T> Ticket<T> submit(String alias, Priority priority, Duration maxWait,
+            Supplier<? extends CompletionStage<T>> start) {
+        Lane lane = lanes.get(alias);
+        if (lane == null) throw new IllegalArgumentException("Unknown KIS alias");
+        var ticket = new Ticket<>(lane, clock.getAsLong() + positiveNanos(maxWait),
+                Objects.requireNonNull(start));
+        lane.enqueue(Objects.requireNonNull(priority), ticket);
+        return ticket;
+    }
+
+    private static long positiveNanos(Duration duration) {
+        long nanos = duration.toNanos();
+        if (nanos <= 0) throw new IllegalArgumentException("Expected positive duration");
+        return nanos;
+    }
+
+    public final class Ticket<T> {
+        private final Lane lane;
+        private final long deadline;
+        private final Supplier<? extends CompletionStage<T>> start;
+        private final CompletableFuture<T> result = new CompletableFuture<>();
+
+        private Ticket(Lane lane, long deadline, Supplier<? extends CompletionStage<T>> start) {
+            this.lane = lane;
+            this.deadline = deadline;
+            this.start = start;
+        }
+
+        public CompletionStage<T> result() { return result.minimalCompletionStage(); }
+
+        /** Only work that has not crossed the handoff boundary can be cancelled. */
+        public boolean cancel() {
+            synchronized (lane) {
+                if (lane.selected == this) lane.selected = null;
+                else if (!lane.orders.remove(this) && !lane.queries.remove(this)) return false;
+                lane.notifyAll();
+            }
+            return result.cancel(false);
+        }
+
+        private void dispatch() {
+            try {
+                long now = clock.getAsLong();
+                CompletionStage<T> response;
+                lane.handoff.lock();
+                try {
+                    synchronized (lane) {
+                        if (closed || lane.selected != this) return;
+                        lane.selected = null;
+                    }
+                    if (deadline - now <= 0) throw new QueueTimeout();
+                    response = startAndCharge();
+                } finally {
+                    lane.handoff.unlock();
+                }
+                // Even an already completed response can run user callbacks inline.
+                response.whenComplete(this::finish);
+            } catch (Throwable error) {
+                finish(null, error);
+            }
+        }
+
+        private CompletionStage<T> startAndCharge() {
+            try {
+                return start.get();
+            } finally {
+                // Only the lane worker accesses this history. Charge after handoff, even
+                // on synchronous failure, so preemption before send cannot free a slot early.
+                lane.handoffs.addLast(clock.getAsLong());
+            }
+        }
+
+        private void finish(T value, Throwable error) {
+            Throwable cause = error;
+            while (cause instanceof CompletionException || cause instanceof ExecutionException) {
+                cause = cause.getCause();
+            }
+            if (cause instanceof RateLimited) lane.coolDown();
+            if (error == null) result.complete(value);
+            else result.completeExceptionally(error);
+        }
+    }
+
+    // Wake timed waits when the test clock advances.
+    void clockAdvanced() {
+        for (Lane lane : lanes.values()) {
+            synchronized (lane) { lane.notifyAll(); }
+        }
+    }
+
+    @Override public void close() {
+        closed = true;
+        var pending = new ArrayList<Ticket<?>>();
+        for (Lane lane : lanes.values()) {
+            synchronized (lane) {
+                if (lane.selected != null) {
+                    pending.add(lane.selected);
+                    lane.selected = null;
+                }
+                pending.addAll(lane.orders);
+                pending.addAll(lane.queries);
+                lane.orders.clear();
+                lane.queries.clear();
+                lane.notifyAll();
+            }
+        }
+        pending.forEach(ticket -> ticket.result.cancel(false));
+        // A worker that passed the final check must return from start.get() before
+        // close returns. Never hold a queue monitor or wait for the HTTP response.
+        for (Lane lane : lanes.values()) {
+            lane.handoff.lock();
+            lane.handoff.unlock();
+        }
+    }
+
+    private final class Lane {
+        private final Policy policy;
+        private final ReentrantLock handoff = new ReentrantLock();
+        private Ticket<?> selected; // Guarded by the queue monitor until handoff.
+        private final ArrayDeque<Long> handoffs = new ArrayDeque<>();
+        private final ArrayDeque<Ticket<?>> orders = new ArrayDeque<>();
+        private final ArrayDeque<Ticket<?>> queries = new ArrayDeque<>();
+        private long resumeAt = clock.getAsLong();
+
+        Lane(Policy policy) { this.policy = policy; }
+
+        synchronized void enqueue(Priority priority, Ticket<?> ticket) {
+            if (closed) throw new RejectedExecutionException("KIS executor closed");
+            if (orders.size() + queries.size() >= policy.capacity()) {
+                throw new RejectedExecutionException("KIS queue full");
+            }
+            (priority == Priority.ORDER ? orders : queries).addLast(ticket);
+            notifyAll();
+        }
+
+        synchronized void coolDown() {
+            resumeAt = clock.getAsLong() + policy.cooldown().toNanos();
+            notifyAll();
+        }
+
+        void run() {
+            while (true) {
+                try {
+                    Runnable action = take();
+                    if (action == null) return;
+                    action.run();
+                } catch (InterruptedException ignored) {
+                    // Only close() owns shutdown. Recheck the queue.
+                }
+            }
+        }
+
+        // Claim under the lock, then invoke application code and callbacks outside it.
+        private synchronized Runnable take() throws InterruptedException {
+            while (!closed) {
+                Ticket<?> earliest = earliestDeadline();
+                if (earliest == null) {
+                    wait();
+                    continue;
+                }
+                long now = clock.getAsLong();
+                long remaining = earliest.deadline - now;
+                if (remaining <= 0) {
+                    if (!orders.remove(earliest)) queries.remove(earliest);
+                    return () -> earliest.result.completeExceptionally(new QueueTimeout());
+                }
+                long delay = delay(now);
+                if (delay > 0) {
+                    TimeUnit.NANOSECONDS.timedWait(this, Math.min(delay, remaining));
+                    continue;
+                }
+                selected = (orders.isEmpty() ? queries : orders).removeFirst();
+                return selected::dispatch;
+            }
+            return null;
+        }
+
+        private Ticket<?> earliestDeadline() {
+            Ticket<?> earliest = null;
+            for (var queue : List.of(orders, queries)) {
+                for (var ticket : queue) {
+                    if (earliest == null || ticket.deadline - earliest.deadline < 0) earliest = ticket;
+                }
+            }
+            return earliest;
+        }
+
+        private long delay(long now) {
+            long window = policy.window().toNanos();
+            while (!handoffs.isEmpty() && now - handoffs.getFirst() >= window) handoffs.removeFirst();
+            long budget = handoffs.size() < policy.calls() ? 0 : window - (now - handoffs.getFirst());
+            return Math.max(budget, resumeAt - now);
+        }
+    }
+}
