@@ -24,15 +24,17 @@
 ```jsonl
 {"type":"connected","revision":0,"source":"REPLAY","tradingDay":"2026-12-24","data":{}}
 {"type":"subscribed","revision":1,"source":"REPLAY","tradingDay":"2026-12-24","market":{"symbol":"005930","venue":"KRX","tradingDay":"2026-12-24"},"data":{}}
-{"type":"status","revision":1,"source":"REPLAY","tradingDay":"2026-12-24","market":{"symbol":"005930","venue":"KRX","tradingDay":"2026-12-24"},"data":{"book":"WAITING","trade":"UNAVAILABLE"}}
+{"type":"status","revision":1,"source":"REPLAY","tradingDay":"2026-12-24","market":{"symbol":"005930","venue":"KRX","tradingDay":"2026-12-24"},"data":{"book":"WAITING","trade":"UNAVAILABLE","lastTradeReceivedAt":null,"lastBookReceivedAt":null}}
 {"type":"history","revision":1,"source":"REPLAY","tradingDay":"2026-12-24","market":{"symbol":"005930","venue":"KRX","tradingDay":"2026-12-24"},"data":{"candles":[{"market":{"symbol":"005930","venue":"KRX","tradingDay":"2026-12-24"},"start":"09:00:00","open":100,"high":101,"low":99,"close":100,"volume":10,"state":"PROVISIONAL"}]}}
 {"type":"trade","revision":1,"source":"REPLAY","tradingDay":"2026-12-24","market":{"symbol":"005930","venue":"KRX","tradingDay":"2026-12-24"},"data":{"receivedAt":"2026-12-24T00:00:01Z","status":{"connection":"CONNECTED","phase":"REGULAR","freshness":"FRESH","canEvaluate":false},"freshness":"FRESH","tick":{"symbol":"005930","date":"2026-12-24","time":"09:00:01","price":100,"quantity":1,"changePercent":-3.45,"tradeStrengthPercent":135.24,"cumulativeVolume":11,"viReferencePrice":0,"operatingCode":"20","haltCode":"N","hourCode":"0","marketCode":"2","phase":"REGULAR"}}}
+{"type":"status","revision":1,"source":"REPLAY","tradingDay":"2026-12-24","market":{"symbol":"005930","venue":"KRX","tradingDay":"2026-12-24"},"data":{"book":"STALE","trade":"STALE","lastTradeReceivedAt":"2026-12-24T00:00:01Z","lastBookReceivedAt":"2026-12-24T00:00:00Z"}}
 {"type":"unsubscribed","revision":2,"source":"REPLAY","tradingDay":"2026-12-24","data":{}}
 ```
 
 - `source`는 LIVE 또는 REPLAY다. `tradingDay`는 공급자의 영업일이다. `receivedAt`은 공급자 수신 시각(UTC, 재생은 녹화 시각)이고 체결·호가 시각은 KST다. 봉 상태는 PROVISIONAL 또는 CONFIRMED다.
 - `trade.data`의 `status`는 수신 당시 상태이며 `freshness`는 전송 시점에 다시 판단한다. `book` 메시지의 data에는 receivedAt, status와 [OrderBook](../src/main/java/com/stock/api/market/model/OrderBook.java) 전체가 book 필드로 온다. 호가는 최신 스냅샷으로 교체한다. canEvaluate는 주문 권한으로 사용하지 않는다.
 - `status` 메시지의 data.trade는 UNAVAILABLE, RECOVERING, FRESH, STALE 중 하나다. `gap`의 data.detectedAt은 체결 공백 감지 시각이다. 공백 후 새 유효 체결을 기다린다. 체결 지연만으로 연결 장애를 추정하지 않는다. data.book이 READY일 때만 호가를 표시한다. WAITING, STALE, NO_CAPACITY, REJECTED, TIMED_OUT에서는 비운다. 상태는 시세 이벤트와 유휴 시 약 1초 간격으로 확인하며 변경 시 전송한다.
+- `status.data.lastTradeReceivedAt`과 `lastBookReceivedAt`은 현재 선택에서 마지막으로 확인한 체결과 표시 가능한 호가의 UTC 수신 시각이다. 각 채널을 받기 전에는 null이다. 지연·공백이 생겨도 이전 시각은 유지한다. 화면에서 실시간으로 갱신할 때는 각 이벤트의 receivedAt을 사용한다. 시각만 바뀌면 status를 추가 발송하지 않는다. 새 구독에서는 두 값을 초기화하고 같은 시장의 유효한 캐시가 있는 경우 해당 호가 시각을 표시한다.
 - `error`의 data.code는 INVALID_REQUEST, SUBSCRIPTION_UNAVAILABLE, HISTORY_BUSY, HISTORY_UNAVAILABLE 중 하나다. 구독 실패 시 기존 차트도 해제한다. 이력 오류 시 시세 구독은 유지한다. 권한 거절·철회는 1008, 서버 종료는 1001로 처리한다. 전송 실패, 단일 전송 10초 이상 지연 또는 탭 대기열 초과(512건) 시 구독을 해제하고 연결을 종료한다.
 
 ## 서버 연결 조건
@@ -59,3 +61,33 @@
 
 
 전일 대비 등락률은 `data.tick.changePercent`로 제공한다. 부호를 포함한 퍼센트 단위이며 원본 값이 없으면 null이다.
+
+## 12월 27일 장애 복구 검증
+
+[KisMarketProviderTest](../src/test/java/com/stock/api/kis/KisMarketProviderTest.java)는 한투 접속·응답을 모의 처리하고 실제 공급자의 소켓 콜백과 타이머를 구동한다. 표는 장애 시작 후 경과한 **가상 시계** 시간이다. 재시도 대기 1초, 테스트의 채널별 승인 간격 350ms, 복구 후 호가 도착 간격 250ms를 포함한다. 장중 지연 실측은 별도로 진행한다.
+
+| 입력 | 감지 | 재구독 승인 완료 | 정상 복귀 조건과 시점 |
+|---|---:|---:|---|
+| 서버가 연결 강제 종료 | 즉시 | 1.70초 | 기준량 대조와 새 체결·호가 후 1.95초 |
+| 전체 채널 무응답 | 90초 | 91.70초 | 새 체결·호가 후 91.95초 |
+| 단독 체결 구독 거부 | 즉시 | 1.35초 | 체결 표시 1.35초 |
+| 체결 구독 응답 없음 | 12초 | 13.35초 | 체결 표시 13.35초 |
+| 체결 유지, 호가만 중단 | 10초 | 기존 연결 유지 | 새 호가 도착 10.25초 |
+
+- 005930과 000660을 동시에 구독하고 09시 00분 59초부터 초마다 한 종목의 호가를 NXT → 통합 → KRX로 바꿨다. 이전 연결의 틱과 누적량 999인 늦은 REST 응답을 폐기하고, 중복 전송한 18개 고유 체결을 한 번씩만 수신했다.
+- 6개 종목·시장 조합에 대해 공급자 이벤트를 테스트에서 CandleTimeline에 전달했다. 첫 분의 확인된 봉은 REST에서만 확인한 체결까지 합쳐 거래량 2주, 다음 분의 진행 봉은 2주다. 조합별로 다른 가격을 주입해 시가·고가·저가·종가 모두 비교했다.
+- [MarketWebSocketTest](../src/test/java/com/stock/api/market/web/MarketWebSocketTest.java)는 녹화 공급자 두 개와 탭별 소켓을 사용해 같은 종목의 계정 간 격리, 로그아웃·재접속, 지연과 복구 중 수신 시각 유지, 시장 전환 초기화를 검증한다. 로그인 세션과 실제 한투 공급자를 연결하는 운영 설정은 위의 서버 연결 조건을 따른다.
+
+## 인증된 실시간 공급자와 분봉 연결
+
+서버가 소유자를 확인한 계좌의 KisMarketProvider를 만들고 첫 구독 전에 한 번만 아래와 같이 연결한다. 클라이언트 입력으로 계좌를 선택하지 않는다.
+
+```java
+var charts = provider.bindCharts(verifiedAccountId, accountStillActive, jdbcCandleStore, kisMinuteRepair);
+// MarketAccess.authorize에서 해당 세션의 계좌 소유권을 확인한 뒤 호출한다.
+return charts.scope(verifiedAccountId, sessionStillValid);
+```
+
+공급자의 계좌, 소스, 영업일과 시계를 그대로 사용한다. 계좌가 다르거나 세션이 만료되면 범위를 발급하지 않는다. 기존 탭의 권한 철회는 세션마다 따로 검사한다. 계좌 해지와 영업일 전환 시 공급자 관리자는 해당 공급자를 닫는다. 이 바인딩은 로그인 처리를 대신하지 않으며 기본 설정으로 외부 접속을 시작하지 않는다.
+
+공급자가 수락한 체결과 공백만 같은 계좌의 종목·시장별 CandleTimeline에 전달한다. 시세 콜백은 큐에 넣고, 계좌별 작업 스레드가 1초마다 처리하며 분 종료 2초 후부터 확정을 시도한다. 8,192건 큐를 넘긴 구간은 공백으로 기록해 재조회한다. 마지막 구독이 해제되면 해당 작업을 취소한다. 복구한 이력은 history 요청에서 다시 읽는다. 새 봉을 자동 전송하는 메시지는 추가하지 않았다.

@@ -8,7 +8,9 @@ import com.stock.api.order.application.VirtualOrderService;
 import com.stock.api.order.port.OrderGateway.*;
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.util.List;
 import java.util.UUID;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -20,6 +22,28 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class VirtualOrderControllerTest {
+    @Test void voicePortExposesOnlyDraftCreationAndEventHistoryIsScoped() throws Exception {
+        var service = mock(VirtualOrderService.class);
+        var voice = new VirtualOrderConfiguration().virtualVoiceDrafts(service);
+        var terms = new OrderDraft.Terms(UUID.randomUUID(), "005930", Side.BUY, 100, 2);
+        var draft = OrderDraft.create(1, new VirtualAccount(UUID.randomUUID()), terms, DAY, OPEN);
+        when(service.draft(terms)).thenReturn(new Entry(draft, State.DRAFT, null, false));
+        org.junit.jupiter.api.Assertions.assertEquals(State.DRAFT, voice.draft(terms).state());
+        verify(service).draft(terms);
+        verifyNoMoreInteractions(service);
+        var mvc = MockMvcBuilders.standaloneSetup(new VirtualOrderController(service)).build();
+        var id = UUID.randomUUID();
+        when(service.events(id)).thenReturn(List.of(new OrderJournal.StatusEvent(1, State.REJECTED,
+                OPEN, Rejection.MARKET_CLOSED))).thenThrow(new SecurityException());
+        var path = "/api/virtual-orders/" + id + "/events";
+        mvc.perform(get(path)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].state").value("REJECTED"))
+                .andExpect(jsonPath("$.data[0].rejection").value("MARKET_CLOSED"))
+                .andExpect(jsonPath("$.data[0].sequence").value(1))
+                .andExpect(jsonPath("$.data[0].account").doesNotExist());
+        mvc.perform(get(path)).andExpect(status().isNotFound());
+    }
+
     @ParameterizedTest
     @NullSource
     @ValueSource(strings = {"0001a0", "0001A", "0001A00", "0001#0", "0001 0"})

@@ -1,5 +1,11 @@
 # 한투 국내 주문 체결 대조
 
+## 계좌별 대조 세션
+
+KisExecutionSession은 사용자와 내부 계좌 ID로 소유권을 다시 조회한다. 이미 복호화한 통보 한 건은 onNotice에 전달하고 재접속 또는 누락 점검 시 refresh를 호출한다. 당일 조회의 지점번호, 주문번호와 페이지 헤더를 모두 사용한다. 운영 소켓 연결과 복호화는 이 세션의 입력 제공자가 담당한다.
+
+접수 응답보다 통보가 앞선 경우, 해당 계좌·거래일에 같은 종목·방향·수량을 가진 미확정 주문이 있으면 세션 내 최대 128개 관측을 보관한다. 이 조건으로 주문을 확정하지 않는다. 이후 refresh에서 지점번호·주문번호와 주문 속성이 일치한 경우만 저장한다. 세션 종료나 버퍼 초과로 관측이 사라져도 당일 조회 누계를 기준으로 다시 대조한다.
+
 ## 입력과 책임
 
 - [한국투자증권 실시간 예제의 ccnl_notice](https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/domestic_stock/domestic_stock_functions_ws.py) 기준으로 H0STCNI0 또는 H0STCNI9의 복호화된 26필드 한 건을 `KisExecutions.notice`에 전달한다. 외부 어댑터가 TR과 환경, 세션, 건수를 검증한다. 통보에는 거래일이 없으므로 수신 시점의 오늘 날짜로 추정하지 않는다.

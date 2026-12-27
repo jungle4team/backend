@@ -2,12 +2,18 @@ package com.stock.api.order.application;
 
 import com.stock.api.order.port.OrderGateway.*;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 /** Each mutation commits before remote I/O. Order IDs are immutable draft IDs. */
 public interface OrderJournal {
     record Entry(OrderDraft draft, State state, Receipt receipt, boolean cancelPending) {}
+
+    /** Only committed status events for one owned order. Sequence numbers are local to that order. */
+    record StatusEvent(long sequence, State state, Instant recordedAt, Rejection rejection) {}
+
+    List<StatusEvent> events(UUID id);
 
     enum CheckFailure {
         INVALID_TERMS, CONFIRMATION, EXPIRED, TRADING_DAY, BALANCE, INSUFFICIENT_CASH, INSUFFICIENT_QUANTITY,

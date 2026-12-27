@@ -51,11 +51,26 @@ final class JdbcExecutionLedger {
                 State.valueOf(rs.getString("state")));
     }
 
+    static final class Unmapped extends IllegalArgumentException {
+        Unmapped() { super("No confirmed order mapping"); }
+    }
+
+    boolean awaitingReceipt(Order order) {
+        return order.original().isEmpty() && scope.equals(order.id().scope())
+                && Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM live_orders WHERE account_id=? AND trading_day=?
+                    AND symbol=? AND side=? AND quantity=? AND broker_order_no IS NULL
+                    AND state IN ('SUBMITTING','UNKNOWN'))
+                """, Boolean.class, scope.account().id(), scope.day(), order.symbol(),
+                order.side().name(), order.quantity()));
+    }
+
     private Mapping require(Order order) {
         var id = order.id();
         if (!scope.equals(id.scope())) throw new IllegalArgumentException("Invalid tracking scope");
         var found = db.query(MAPPINGS + " AND broker_branch = ? AND broker_order_no = ? FOR UPDATE",
                 this::mapping, scope.account().id(), scope.day(), id.branch(), id.number());
+        if (found.isEmpty()) throw new Unmapped();
         if (found.size() != 1 || !found.getFirst().order().equals(order))
             throw new IllegalArgumentException("Unmapped or conflicting live order");
         return found.getFirst();

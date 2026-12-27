@@ -7,6 +7,7 @@ import com.stock.api.order.port.OrderGateway;
 import com.stock.api.order.port.VirtualBalanceReader;
 import java.time.Clock;
 import javax.sql.DataSource;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
@@ -17,8 +18,13 @@ import org.springframework.context.annotation.Profile;
 public class VirtualOrderConfiguration {
     @Bean
     VirtualOrderService virtualOrderService(VirtualOrderService.Access access, MarketDataProvider feed,
-            DataSource source, OrderGateway gateway, VirtualBalanceReader balances) {
+            DataSource source, OrderGateway gateway, VirtualBalanceReader balances, ApplicationEventPublisher events) {
         return new VirtualOrderService(access, Clock.systemUTC(), feed.clock(), new JdbcOrderJournal(source),
-                gateway, balances);
+                gateway, balances, events::publishEvent);
+    }
+
+    @Bean
+    VirtualVoiceDrafts virtualVoiceDrafts(VirtualOrderService service) {
+        return terms -> VirtualOrderController.View.of(service.draft(terms));
     }
 }

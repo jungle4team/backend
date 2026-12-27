@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -71,6 +72,32 @@ class KisRestTransportTest {
         sequence.verify(http).sendAsync(eq(query), any());
         sequence.verify(http).sendAsync(eq(order), any());
         sequence.verify(http).sendAsync(eq(query), any());
+    }
+
+    @Test void permitHoldsBudgetUntilDispatchOrRelease() {
+        respond(200, "{}");
+        var permit = transport.reserveOrder(WAIT, WINDOW.multipliedBy(3));
+        var quote = transport.send(http, json, query, QUERY, WAIT);
+        advance();
+        assertFalse(quote.result().toCompletableFuture().isDone());
+        permit.send(http, json, order);
+        assertThrows(RejectedExecutionException.class, () -> permit.send(http, json, order));
+        assertFalse(quote.result().toCompletableFuture().isDone());
+        advance();
+        quote.result().toCompletableFuture().join();
+        verify(http, times(1)).sendAsync(eq(order), any());
+    }
+
+    @Test void expiredOrClosedPermitsCannotSend() {
+        respond(200, "{}");
+        var permit = transport.reserveOrder(WAIT, WINDOW);
+        advance();
+        var next = transport.reserveOrder(WAIT, WINDOW);
+        assertThrows(RejectedExecutionException.class, () -> permit.send(http, json, order));
+        next.close();
+        assertThrows(RejectedExecutionException.class, () -> next.send(http, json, order));
+        transport.send(http, json, query, QUERY, WAIT).result().toCompletableFuture().join();
+        verify(http, never()).sendAsync(eq(order), any());
     }
 
     @Test void http429NeedsNoJsonAndNeverResendsOrder() {

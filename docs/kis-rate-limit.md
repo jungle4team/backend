@@ -4,18 +4,14 @@
 
 ## 기본 시세 경로와 주문 연결
 
-`KisMarketClient.openWithRest`와 `openPublishing`에서 만드는 `KisSnapshots`는 현재가·호가 HTTP 요청마다 `KisRestTransport.shared()`에 조회 한 건을 제출한다. 시세의 최대 대기는 5초다. 기존 API에는 논리 별칭이 없어 기본 경로는 모든 키를 프로세스 공통 예산 하나로 묶는다. 기본값은 1초에 1건, 대기 32건, 한도 오류 후 3초 대기다. 이는 보수적인 구현 설정이며 한투의 실제 허용량을 뜻하지 않는다. 기본 실행기는 첫 사용 시 생성되고 JVM 수명 동안 공유된다. WebSocket 접속키 발급은 이 예산에 포함하지 않는다.
+`KisMarketClient.openWithRest`와 `openPublishing`에서 만드는 `KisSnapshots`는 현재가·호가 HTTP 요청마다 `KisRestTransport.shared()`에 조회 한 건을 제출한다. KisSnapshots가 대기열에 넘기는 최대 대기는 8초다. 기존 API에는 논리 별칭이 없어 기본 경로는 모든 키를 프로세스 공통 예산 하나로 묶는다. 기본값은 1초에 1건, 대기 32건, 한도 오류 후 3초 대기다. 이는 보수적인 구현 설정이며 한투의 실제 허용량을 뜻하지 않는다. 기본 실행기는 첫 사용 시 생성되고 JVM 수명 동안 공유된다. WebSocket 접속키 발급은 이 예산에 포함하지 않는다.
 
-주문 어댑터도 기본 시세와 예산을 공유하려면 아래처럼 같은 인스턴스를 사용한다. 자동 리다이렉트를 끈 HTTP 클라이언트와 준비된 요청을 전달한다.
+기본 구성에서 KisGateway의 인증된 GET과 시세 요청, 주문 전송은 같은 KisRestTransport를 쓴다. 계좌의 주문 가능량과 당일 주문 대조 조회는 주문 우선순위를 사용한다. 토큰 발급은 이 대기열에 포함되지 않는다.
 
-```java
-var ticket = KisRestTransport.shared().send(http, json, request,
-        KisRestExecutor.Priority.ORDER, Duration.ofSeconds(2));
-return ticket.result().thenApply(response ->
-        classifyOrder(response.status(), response.body()));
-```
-
-`classifyOrder`는 호출 측의 주문 판정 함수다. 한도 오류를 제외한 정상 JSON 응답은 HTTP 오류나 업무 거절도 상태 코드와 본문을 그대로 전달한다. 응답이 도착했다는 사실만으로 접수를 확정하지 않는다. 파싱 실패와 전송 오류도 자동 재전송하지 않는다.
+1. 계좌별 잠금 안에서 주문 가능량을 조회한다. 매수는 두 번, 매도는 한 번 조회한다.
+2. 조회가 끝난 뒤 전송 슬롯을 예약한다. 호출 한도가 1건일 때 잔고 조회가 자신의 전송 슬롯을 기다리는 문제를 방지한다.
+3. 인증 정보 교체, 소유권, 계좌 잠금, 주문 한도와 시세, 초안 만료 여부를 재검사한다. 실패하면 예약을 해제한다.
+4. 전송 시 예약을 한 번 소비한다. 응답이 불명확한 주문은 재전송하지 않는다. 접수 여부는 별도 조회로 대조한다.
 
 키별 격리가 필요한 배포에서는 같은 실행기에 별칭별 정책을 등록하고 각 경로에서 `new KisRestTransport(rest, alias)`를 사용한다. 기본 시세와 별도 실행기를 혼용하면 예산이 분리되므로 시세도 함께 전환한다. 이때 실행기를 만든 측에서 종료를 담당한다.
 

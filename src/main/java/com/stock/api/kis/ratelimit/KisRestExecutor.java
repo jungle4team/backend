@@ -74,9 +74,73 @@ public final class KisRestExecutor implements AutoCloseable {
         Lane lane = lanes.get(alias);
         if (lane == null) throw new IllegalArgumentException("Unknown KIS alias");
         var ticket = new Ticket<>(lane, clock.getAsLong() + positiveNanos(maxWait),
-                Objects.requireNonNull(start));
+                Objects.requireNonNull(start), false);
         lane.enqueue(Objects.requireNonNull(priority), ticket);
         return ticket;
+    }
+
+    /** Reserve one order slot before the guard samples its final time-sensitive inputs. */
+    OrderPermit reserve(String alias, Duration wait, Duration lifetime) {
+        Lane lane = Objects.requireNonNull(lanes.get(alias));
+        long ttl = positiveNanos(lifetime);
+        Ticket<OrderPermit> ticket = new Ticket<>(lane, clock.getAsLong() + positiveNanos(wait), () -> {
+            OrderPermit permit = new OrderPermit(lane, clock.getAsLong() + ttl);
+            synchronized (lane) { lane.reserved.add(permit); }
+            return CompletableFuture.completedFuture(permit);
+        }, true);
+        lane.enqueue(Priority.ORDER, ticket);
+        return ticket.result.join();
+    }
+
+    final class OrderPermit implements AutoCloseable {
+        private final Lane lane;
+        private final long deadline;
+
+        private OrderPermit(Lane lane, long deadline) {
+            this.lane = lane;
+            this.deadline = deadline;
+        }
+
+        // No asynchronous queue after final validation. A cooldown or expired lease blocks submission.
+        <T> CompletionStage<T> dispatch(Supplier<CompletionStage<T>> start) {
+            lane.handoff.lock();
+            try {
+                synchronized (lane) {
+                    long now = clock.getAsLong();
+                    if (closed || deadline - now <= 0 || lane.resumeAt - now > 0 || !lane.reserved.remove(this))
+                        throw new RejectedExecutionException("Order permit unavailable");
+                    // Keep the slot occupied until the request is actually handed off.
+                    lane.inFlight++;
+                }
+                CompletionStage<T> response;
+                try {
+                    response = start.get();
+                } finally {
+                    synchronized (lane) {
+                        lane.handoffs.addLast(clock.getAsLong());
+                        lane.inFlight--;
+                        lane.notifyAll();
+                    }
+                }
+                return response.whenComplete((result, failure) -> {
+                    if (rateLimited(failure)) lane.coolDown();
+                });
+            } finally {
+                lane.handoff.unlock();
+            }
+        }
+
+        @Override public void close() {
+            synchronized (lane) {
+                if (lane.reserved.remove(this)) lane.notifyAll();
+            }
+        }
+    }
+
+    private static boolean rateLimited(Throwable error) {
+        while (error instanceof CompletionException || error instanceof ExecutionException)
+            error = error.getCause();
+        return error instanceof RateLimited;
     }
 
     private static long positiveNanos(Duration duration) {
@@ -88,10 +152,12 @@ public final class KisRestExecutor implements AutoCloseable {
     public final class Ticket<T> {
         private final Lane lane;
         private final long deadline;
+        private final boolean reservation;
         private final Supplier<? extends CompletionStage<T>> start;
         private final CompletableFuture<T> result = new CompletableFuture<>();
 
-        private Ticket(Lane lane, long deadline, Supplier<? extends CompletionStage<T>> start) {
+        private Ticket(Lane lane, long deadline, Supplier<? extends CompletionStage<T>> start, boolean reservation) {
+            this.reservation = reservation;
             this.lane = lane;
             this.deadline = deadline;
             this.start = start;
@@ -123,7 +189,7 @@ public final class KisRestExecutor implements AutoCloseable {
                         queue.removeFirst();
                         if (deadline - now <= 0) throw new QueueTimeout();
                     }
-                    response = startAndCharge();
+                    response = reservation ? start.get() : startAndCharge();
                 } finally {
                     lane.handoff.unlock();
                 }
@@ -138,18 +204,13 @@ public final class KisRestExecutor implements AutoCloseable {
             try {
                 return start.get();
             } finally {
-                // Only the lane worker accesses this history. Charge after handoff, even
-                // on synchronous failure, so preemption before send cannot free a slot early.
-                lane.handoffs.addLast(clock.getAsLong());
+                // A synchronous send failure also consumes a slot.
+                synchronized (lane) { lane.handoffs.addLast(clock.getAsLong()); }
             }
         }
 
         private void finish(T value, Throwable error) {
-            Throwable cause = error;
-            while (cause instanceof CompletionException || cause instanceof ExecutionException) {
-                cause = cause.getCause();
-            }
-            if (cause instanceof RateLimited) lane.coolDown();
+            if (rateLimited(error)) lane.coolDown();
             if (error == null) result.complete(value);
             else result.completeExceptionally(error);
         }
@@ -189,6 +250,8 @@ public final class KisRestExecutor implements AutoCloseable {
         private final ArrayDeque<Long> handoffs = new ArrayDeque<>();
         private final ArrayDeque<Ticket<?>> orders = new ArrayDeque<>();
         private final ArrayDeque<Ticket<?>> queries = new ArrayDeque<>();
+        private final List<OrderPermit> reserved = new ArrayList<>();
+        private int inFlight;
         private long resumeAt = clock.getAsLong();
 
         Lane(Policy policy) { this.policy = policy; }
@@ -258,7 +321,12 @@ public final class KisRestExecutor implements AutoCloseable {
         private long delay(long now) {
             long window = policy.window().toNanos();
             while (!handoffs.isEmpty() && now - handoffs.getFirst() >= window) handoffs.removeFirst();
-            long budget = handoffs.size() < policy.calls() ? 0 : window - (now - handoffs.getFirst());
+            reserved.removeIf(p -> p.deadline - now <= 0);
+            long budget = 0;
+            if (handoffs.size() + reserved.size() + inFlight >= policy.calls()) {
+                budget = handoffs.isEmpty() ? Long.MAX_VALUE : window - (now - handoffs.getFirst());
+                for (var permit : reserved) budget = Math.min(budget, permit.deadline - now);
+            }
             return Math.max(budget, resumeAt - now);
         }
     }

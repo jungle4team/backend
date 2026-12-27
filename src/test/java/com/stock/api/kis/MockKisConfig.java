@@ -1,5 +1,8 @@
 package com.stock.api.kis;
 
+import com.stock.api.kis.ratelimit.KisRestExecutor;
+import com.stock.api.kis.ratelimit.KisRestTransport;
+import java.time.Duration;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -29,6 +32,9 @@ public class MockKisConfig {
         private final LinkedBlockingQueue<Reply> replies = new LinkedBlockingQueue<>();
         public final List<String> requests = new CopyOnWriteArrayList<>();
         private final HttpServer server;
+        private final KisRestExecutor queue = new KisRestExecutor(java.util.Map.of("local",
+                new KisRestExecutor.Policy(1, Duration.ofMillis(5), 64, Duration.ofMillis(10))));
+        private final KisRestTransport budget = new KisRestTransport(queue, "local");
 
         Stub() throws IOException {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -56,15 +62,24 @@ public class MockKisConfig {
         public void reply(int status, String body, String continuation) {
             replies.add(new Reply(status, body, continuation));
         }
+        public KisOrderChannels channels(com.stock.api.auth.KisAccountResolver resolver, KisVault vault,
+                                         KisTokenProvider tokens, ObjectMapper json, java.time.Clock clock) {
+            int port = server.getAddress().getPort();
+            if (port <= 0 || !server.getAddress().getAddress().isLoopbackAddress())
+                throw new IllegalStateException("Local mock required");
+            return new KisOrderChannels(resolver, vault, tokens, json, clock, java.util.Set.of("REFUSED"),
+                    budget, port);
+        }
+
         public void reset() { requests.clear(); replies.clear(); }
-        @Override public void close() { server.stop(0); }
+        @Override public void close() { server.stop(0); queue.close(); }
     }
 
     @Bean Stub stub() throws IOException { return new Stub(); }
 
     @Bean @Primary
     KisGateway localGateway(ObjectMapper json, Stub stub) {
-        return new KisGateway(json, stub.server.getAddress().getPort());
+        return new KisGateway(json, stub.server.getAddress().getPort(), stub.budget);
     }
 
     static String key(int n) {

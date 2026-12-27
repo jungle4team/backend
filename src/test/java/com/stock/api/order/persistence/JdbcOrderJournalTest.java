@@ -1,6 +1,11 @@
 package com.stock.api.order.persistence;
 
+import com.stock.api.market.model.OrderBook;
+import com.stock.api.market.recovery.MarketRecovery.Channel;
+import com.stock.api.market.stream.*;
 import com.stock.api.order.application.OrderDraft;
+import com.stock.api.order.mock.MockOrderClient;
+import com.stock.api.order.mock.MockOrderServer;
 import com.stock.api.order.application.VirtualOrderService;
 import com.stock.api.order.mock.InMemoryMockOrders;
 import com.stock.api.order.port.OrderGateway;
@@ -49,6 +54,61 @@ class JdbcOrderJournalTest {
 
     @AfterEach void cleanup() {
         new JdbcTemplate(database).execute("DROP SCHEMA " + schema + " CASCADE");
+    }
+
+    @Test void httpReceiptLossAndPartialCancelSurviveRestartWithoutLeakingHistory() throws Exception {
+        var access = mock(VirtualOrderService.Access.class);
+        when(access.requireOwner()).thenReturn(new VirtualOrderService.Owner(1, account));
+        var clock = mock(Clock.class);
+        when(clock.instant()).thenReturn(OPEN);
+        var market = mock(MarketDataProvider.class);
+        when(market.clock()).thenReturn(clock);
+        when(market.source()).thenReturn(MarketDataProvider.Source.REPLAY);
+        when(market.acquire(any())).thenAnswer(i -> new TestLease(i.getArgument(0)));
+        var books = new SubscriptionKey(42L, SAMSUNG, Channel.BOOK, market.source());
+        var token = UUID.randomUUID().toString();
+        try (var server = new MockOrderServer(0, token, market, 42L, new Balance(account, 300, 0, Map.of()));
+             var client = new MockOrderClient(server.port(), token)) {
+            OrderGateway gateway = spy(client);
+            doAnswer(call -> {
+                call.callRealMethod();
+                throw new OutcomeUnknown(new java.io.IOException("response lost"));
+            }).when(gateway).submit(any());
+            List<State> published = new ArrayList<>();
+            var service = new VirtualOrderService(access, clock, clock, journal, gateway, client, receipt -> {
+                assertEquals(receipt, journal.existing(receipt.order().key()).orElseThrow().receipt());
+                published.add(receipt.state());
+            });
+            var id = service.draft(terms).draft().id();
+            assertEquals(List.of(), service.events(id));
+            assertEquals(State.OPEN, service.submit(id, terms, true).state());
+            assertEquals(State.OPEN, service.submit(id, terms, true).state());
+            when(clock.instant()).thenReturn(OPEN.plusSeconds(1));
+            var asks = new ArrayList<OrderBook.Level>();
+            var bids = new ArrayList<OrderBook.Level>();
+            for (int i = 0; i < 10; i++) {
+                asks.add(new OrderBook.Level(100 + i, 1));
+                bids.add(new OrderBook.Level(99 - i, 1));
+            }
+            var book = new OrderBook("005930", LocalTime.of(9, 0, 1), asks, bids,
+                    10, 10, 0, 0, 0, "0", "2", LIVE.phase());
+            server.onBook(new MarketEvent.Book(books, 1, clock.instant(), LIVE, book));
+            assertEquals(State.PARTIALLY_FILLED, service.find(id).state());
+            assertEquals(200, client.balance(account).reservedCash());
+            assertEquals(State.CANCELED, service.cancel(id).state());
+            assertEquals(1, service.cancel(id).receipt().filledQuantity());
+            assertEquals(200, client.balance(account).availableCash());
+            verify(gateway).submit(any());
+            verify(gateway).cancel(any());
+            assertEquals(List.of(State.OPEN, State.PARTIALLY_FILLED, State.CANCELED), published);
+            var history = service.events(id);
+            assertEquals(history, new JdbcOrderJournal(isolated).events(id));
+            assertEquals(List.of(State.UNKNOWN, State.OPEN, State.PARTIALLY_FILLED, State.CANCELED),
+                    history.stream().map(e -> e.state()).toList());
+            assertEquals(List.of(1L, 2L, 3L, 4L), history.stream().map(e -> e.sequence()).toList());
+            when(access.requireOwner()).thenReturn(new VirtualOrderService.Owner(2, account));
+            assertThrows(SecurityException.class, () -> service.events(id));
+        }
     }
 
     @Test void concurrentSubmitClaimsOneOrderAndReservesCashOnce() throws Exception {
@@ -108,6 +168,8 @@ class JdbcOrderJournalTest {
         when(gateway.submit(draft.order())).thenReturn(new Receipt(draft.order(), OPEN, State.REJECTED,
                 List.of(), Optional.of(Rejection.MARKET_CLOSED)));
         assertEquals(State.REJECTED, service.submit(id, terms, true).state());
+        assertEquals(1, service.events(id).size());
+        assertEquals(Rejection.MARKET_CLOSED, service.events(id).getFirst().rejection());
         assertEquals(draft, new JdbcOrderJournal(isolated).get(id).draft());
         assertEquals(List.of("CHECK_FAILED:CONFIRMATION", "CHECK_FAILED:INSUFFICIENT_CASH",
                 "CHECK_FAILED:TRADABILITY", "REJECTED:MARKET_CLOSED"), new JdbcTemplate(isolated).queryForList(
