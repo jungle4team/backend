@@ -1,5 +1,6 @@
-package com.stock.api.common;
+package com.stock.api.common.controller;
 
+import com.stock.api.common.response.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
