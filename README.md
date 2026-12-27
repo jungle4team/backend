@@ -182,7 +182,7 @@ java scripts/SetupKisKeys.java
 | --- | --- | --- |
 | `V1` | 동연 · `auth` | `V1__create_users.sql` 회원 테이블 생성 |
 | `V2` | 동연 · `auth` | `V2__create_broker_accounts.sql` 계좌와 암호화된 인증 정보. V1 선행 |
-| `V3~V12` | 선행 작업 | #17, #19, #24 및 #25의 통합 검증본에서 사용한다. 이 브랜치의 기준 develop에는 V2까지 있다 |
+| `V3~V12` | 선행 작업 | #17 V3, #19 V4~V8, #24 V9. V10~V12는 #25에 기록된 로컬 통합 검증 범위다. 병합 전에 실제 적용 순서를 확인한다 |
 | `V13` | 동연 · `auth` | `V13__split_social_accounts.sql` 회원과 로그인 수단 분리. 공유 DB 적용 전 선행 버전과 병합 순서를 다시 확인한다 |
 | `V14` | 동연 · `auth` | `V14__signup_profile_and_consent.sql` 회원별 프로필과 약관 항목별 결정 저장 |
 
