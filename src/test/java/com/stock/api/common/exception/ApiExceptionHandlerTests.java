@@ -1,4 +1,4 @@
-package com.stock.api.common;
+package com.stock.api.common.exception;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;

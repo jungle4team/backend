@@ -1,7 +1,7 @@
 package com.stock.api.order.web;
 
-import com.stock.api.common.ApiError;
-import com.stock.api.common.ApiResponse;
+import com.stock.api.common.response.ApiError;
+import com.stock.api.common.response.ApiResponse;
 import com.stock.api.market.model.StockSymbol;
 import com.stock.api.order.application.OrderDraft.Terms;
 import com.stock.api.order.application.OrderJournal.Entry;
