@@ -23,7 +23,8 @@ import static com.stock.api.market.stream.MarketFixture.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-@SpringBootTest(properties = "spring.flyway.enabled=false")
+// 가상 주문 전용 스키마만 사용하는 JDBC 테스트는 회원 테이블 생성 순서에 의존하지 않는다.
+@SpringBootTest(properties = {"spring.flyway.enabled=false", "spring.jpa.hibernate.ddl-auto=none"})
 class JdbcOrderJournalTest {
     @Autowired DataSource database;
     private final String schema = "order_test_" + UUID.randomUUID().toString().replace("-", "");
