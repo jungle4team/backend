@@ -52,7 +52,8 @@ class JdbcLiveOrderJournalTest {
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V5__live_orders.sql"),
                 new ClassPathResource("db/migration/V6__live_executions.sql"),
                 new ClassPathResource("db/migration/V10__live_order_actions.sql"),
-                new ClassPathResource("db/migration/V11__live_order_preview.sql")).execute(isolated);
+                new ClassPathResource("db/migration/V11__live_order_preview.sql"),
+                new ClassPathResource("db/migration/V15__live_change_baseline.sql")).execute(isolated);
         db = new JdbcTemplate(isolated);
         journal = new JdbcLiveOrderJournal(isolated);
     }
@@ -147,6 +148,33 @@ class JdbcLiveOrderJournalTest {
         restart.unknown(unknown);
         assertEquals(0, actions.remaining(corrected));
         assertFalse(actions.claim(unknown, NOW));
+    }
+
+    @Test void previousLocalChangeCannotHideBehindAnExternalCancellationWhileTheDailyRowLags() {
+        var original = save(ACCOUNT, Side.SELL);
+        var key = original.order().key();
+        assertTrue(journal.claim(original, NOW));
+        journal.record(new Accepted(original.order(), "00012", "0000000001"));
+        var actions = new JdbcLiveActions(isolated);
+        var parent = actions.find(1, key).orElseThrow();
+        db.update("""
+                INSERT INTO live_executions(order_id,filled,remaining,canceled,rejected,state)
+                VALUES (?,0,2,1,0,'OPEN')
+                """, original.id());
+        var first = actions.draft(1, new KisOrder.Cancel(new Key(ACCOUNT, UUID.randomUUID()), DAY, key, 1), 0, NOW);
+        assertTrue(actions.claim(first, NOW));
+        actions.requireDispatch(first, NOW, 2);
+        assertEquals(1L, db.queryForObject("SELECT parent_canceled_before FROM live_orders WHERE id=?",
+                Long.class, first.id()));
+        actions.record(first, new KisOrderAdapter.Accepted(new Reference(ACCOUNT, DAY, "00012", "0000000002")));
+        assertEquals(1, actions.remaining(parent));
+
+        var second = actions.draft(1, new KisOrder.Cancel(new Key(ACCOUNT, UUID.randomUUID()), DAY, key, 1), 0, NOW);
+        assertTrue(actions.claim(second, NOW));
+        actions.requireDispatch(second, NOW, 1);
+        assertNull(db.queryForObject("SELECT parent_canceled_before FROM live_orders WHERE id=?", Long.class, second.id()));
+        actions.unknown(second);
+        assertEquals(0, actions.remaining(parent));
     }
 
     @Test void postgresAcceptsSixCharacterAlphanumericSymbolsForOrdersAndBlocks() {

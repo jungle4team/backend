@@ -15,6 +15,7 @@ import com.stock.api.order.port.OrderGateway.*;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.UUID;
+import java.util.function.LongConsumer;
 
 /** Server composition for KRX market and change orders. Policy and market data never come from the request. */
 public final class KisLiveActions {
@@ -130,15 +131,15 @@ public final class KisLiveActions {
         if (!journal.claim(draft, clock.instant())) throw new IllegalStateException("Order unavailable");
         class Dispatch {
             boolean started;
-            Runnable prepare() {
+            LongConsumer prepare() {
                 authorize(user, command);
                 journal.requireClaim(draft, clock.instant());
                 var capacity = capacity(draft, account, key);
                 var preparedMarket = prepareForCommand(user, account, key, command);
-                return () -> {
+                return possible -> {
                     var market = preparedMarket.get();
                     authorize(user, command);
-                    journal.requireClaim(draft, clock.instant());
+                    journal.requireDispatch(draft, clock.instant(), possible);
                     if (principal() != user) throw new SecurityException("Session changed");
                     var now = clock.instant();
                     if (now.isBefore(draft.createdAt()) || !now.isBefore(reviewed.expiresAt()))

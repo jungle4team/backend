@@ -71,7 +71,18 @@ erDiagram
 
 접수 성공은 OPEN이다. 이후 확정 누계가 증가하면 PARTIALLY_FILLED 또는 FILLED가 된다. 전송 결과를 모르면 SUBMITTING 또는 UNKNOWN을 유지한다. 응답이 없다는 이유로 다시 주문하지 않는다. 한투 번호가 없는 미확정 주문은 별도 대조가 필요하다.
 
-JdbcLiveOrderJournal과 JdbcLiveInbox는 demo 외 프로필에서 사용한다. ExecutionRecovery.jdbc는 서버가 권한을 확인한 계좌·거래일과 조회 함수를 전달받아 실행한다. 이 변경은 한투 전송이나 주기 조회를 시작하지 않는다. 실전 주문 API와 실전 알림함 API, 정정·취소 복구 연동은 별도 작업이다.
+JdbcLiveOrderJournal과 JdbcLiveInbox는 demo 외 프로필에서 사용한다. ExecutionRecovery.jdbc는 서버가 권한을 확인한 계좌·거래일과 조회 함수를 전달받아 실행한다. 이 변경은 한투 전송이나 주기 조회를 시작하지 않는다. 실전 주문 알림함은 아래 경로에서 커밋된 기록을 읽는다.
+
+### 실전 체결·거부 알림
+
+`local` 프로필에서 `prod`, `demo`, `mock-orders`가 모두 꺼져 있어야 한다. 주문 전송이 비활성화된 경우에도 로그인과 필수 동의를 마친 회원은 본인에게 연결된 실전계좌의 기록을 확인할 수 있다. 기본 경로는 `/api/accounts/{accountId}/live-notifications`다.
+
+- 기본 경로에 `GET`을 보내면 `data`에 최신 100건을 반환한다. 이전 페이지는 `?before={가장 작은 id}`로 조회한다.
+- `GET /stream?after={마지막 id}`는 그 다음부터 오름차순으로 SSE `live-notification`을 보낸다. 최초 목록을 표시한 후 가장 큰 ID를 전달한다. 빈 목록은 0을 쓴다. 커서를 생략하면 처음부터 재생한다. 자동 재접속 시 `Last-Event-ID` 헤더가 우선한다. 클라이언트는 계좌별로 ID를 저장하고 같은 ID를 한 번만 표시한다.
+- `POST /{id}/read`에는 `X-CSRF-TOKEN`이 필요하다. 204 응답 후 재요청해도 최초 읽음 시각이 유지된다.
+- 목록 항목과 SSE 데이터에는 `id`, `orderId`, `symbol`, `kind`, `cumulative`, `createdAt`, `readAt`이 있다. `FILL`은 누적 체결량, `REJECTION`은 누적 거부량이다. 접수 전 차단과 즉시 거부의 누계는 0이다. 조회와 전송으로는 읽음 처리되지 않는다.
+
+스트림은 약 1초마다 커밋된 알림을 조회하며 각 전송 직전 로그인과 연결 상태를 다시 확인한다. 로그인 교체나 계좌 연결 해제 시 전송을 종료한다. 서버당 최대 64개 연결을 허용하며 5분마다 재연결한다. 이 경로는 한투 조회나 주문을 시작하지 않는다.
 
 ## 녹화 시연과 조건부 예약
 

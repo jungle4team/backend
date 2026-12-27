@@ -31,6 +31,16 @@ public class KisAccountResolver {
         return ids.getFirst();
     }
 
+    /** Streaming inbox reads need only the active binding, never the credential payload. */
+    boolean active(long userId, long accountId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM broker_accounts a
+                JOIN broker_account_credentials c ON c.broker_account_id = a.id
+                WHERE a.user_id = ? AND a.id = ? AND a.broker = 'KIS'
+                  AND NOT a.is_mock AND a.disconnected_at IS NULL)
+                """, Boolean.class, userId, accountId));
+    }
+
     public Authorized requireOwnedAccount(long userId, long accountId) {
         return jdbc.query("""
                 SELECT a.account_ref, c.key_version, c.nonce, c.ciphertext, c.account_fingerprint
