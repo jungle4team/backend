@@ -24,6 +24,12 @@ final class MockDepth {
             levels.add(level);
             consumed.computeIfPresent(price, (ignored, used) -> Math.min(used, level.quantity()));
         }
+        // A malformed suffix leaves the prefix tradable but cannot prove any withdrawal.
+        // Only trailing (0, 0) slots mark the end of a short book.
+        for (int i = levels.size(); i < snapshot.size(); i++) {
+            var slot = snapshot.get(i);
+            if (slot.price() != 0 || slot.quantity() != 0) return;
+        }
         // A price disappearing inside the visible range was withdrawn. If pushed beyond
         // the tenth level, keep its usage until the price can be observed again.
         long edge = previous;
