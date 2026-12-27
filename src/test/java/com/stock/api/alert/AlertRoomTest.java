@@ -113,6 +113,22 @@ class AlertRoomTest {
         assertNotNull(room.inbox().getFirst().readAt());
     }
 
+    @Test void firstReadUsesServerTimeButNeverPrecedesReplayEvent() throws Exception {
+        start(row(0, 0, 0), row(1, 95, 1), row(2, 0, 0));
+        room.save(BELOW);
+        room.save(new Rule("005930", Venue.KRX, Condition.AT_OR_ABOVE, 90L, null, null, null));
+        feed.advance(Duration.ofSeconds(1));
+        var notices = room.inbox();
+        assertEquals(2, notices.size());
+        var at = OPEN.plusSeconds(1);
+        var later = InstantSource.fixed(at.plusSeconds(60));
+        var first = room.markRead(notices.getFirst().id(), InstantSource.fixed(OPEN));
+        assertEquals(at, first.at());
+        assertEquals(at, first.readAt());
+        assertEquals(first, room.markRead(first.id(), later));
+        assertEquals(later.instant(), room.markRead(notices.getLast().id(), later).readAt());
+    }
+
     @Test void rejectionAndReplayOfSameEventOnlyNotifyOnce() throws Exception {
         start(row(0, 0, 0), row(1, 94, 1), row(2, 90, 2));
         room.save(reservation(100));

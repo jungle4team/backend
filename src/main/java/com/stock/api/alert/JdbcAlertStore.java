@@ -130,7 +130,7 @@ final class JdbcAlertStore {
     }
 
     Notice read(UUID id, Instant now) {
-        return transaction.execute(tx -> db.query("UPDATE alert_notices SET read_at=COALESCE(read_at,:at) WHERE "
+        return transaction.execute(tx -> db.query("UPDATE alert_notices SET read_at=COALESCE(read_at,GREATEST(event_at,:at)) WHERE "
                 + SCOPE + " AND id=:id RETURNING *", params().addValue("id", id).addValue("at", Timestamp.from(now)), NOTICE)
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND)));
     }
