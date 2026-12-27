@@ -69,7 +69,9 @@ final class MockOrderFeed implements AutoCloseable {
         for (var watch : watches.values()) {
             if (!watch.books.key().equals(event.key()) || !watch.books.isCurrent(event.generation())) continue;
             var filled = engine.onBook(account, watch.books, event);
-            filled.forEach(receipt -> release(receipt.order().key()));
+            for (var receipt : filled) {
+                if (receipt.remainingQuantity() == 0) release(receipt.order().key());
+            }
             return filled;
         }
         return List.of();
