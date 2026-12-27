@@ -32,7 +32,7 @@ class StockSearchTests {
             new Listing("0001A0", "KR70001A0001", "덕양에너젠", StockType.COMMON)));
 
     @BeforeEach void useIsolatedTables() {
-        // 같은 PostgreSQL 연결의 임시 테이블만 사용한다. 기존 개발용 종목은 수정하지 않는다.
+        // 앱이 사용하는 search_path에서 원본 구조를 찾고 이 트랜잭션만 임시 테이블을 사용한다.
         for (String name : List.of("sectors", "stocks", "stock_master_syncs")) {
             db.execute("CREATE TEMP TABLE " + name + " (LIKE " + name + " INCLUDING ALL) ON COMMIT DROP");
         }

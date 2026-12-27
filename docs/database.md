@@ -2,6 +2,20 @@
 
 이 문서는 패키지 간 데이터 소유권과 참조 관계를 맞추는 설계안이다. 화면 흐름과 세부 정책은 [팀 기능명세서](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b)에서 관리한다. 실제 DB 스키마의 기준은 병합된 Flyway SQL이다. 회원 테이블은 [V1__create_users.sql](../src/main/resources/db/migration/V1__create_users.sql)에서 생성한다. 이후 번호는 [Flyway 병합 순서](../README.md#flyway-마이그레이션-순서)에 맞춘다.
 
+## 민희 담당 구현 범위
+
+[실제 테이블과 물리 ERD](minhee-storage.md)에 분봉, 실전 원장, 가상 주문, 예약과 알림의 키·제약·복구 조건을 정리했다. 아래는 팀 전체의 논리 설계다. 민희 영역의 실제 키와 자료형은 물리 ERD와 SQL을 따른다.
+
+| 논리 모델 | 현재 구현 |
+| --- | --- |
+| 시세 | minute_candles |
+| orders, order_drafts, order_events | live_orders, live_order_events 및 별도 가상 주문 테이블 |
+| executions | live_executions 누계, live_execution_notices 관측, virtual_executions 가상 체결 |
+| price_alerts, conditional_orders | alert_watches의 감시 조건과 선택적 모의 예약 |
+| notifications | live_order_alerts와 녹화용 alert_notices |
+
+## 팀 논리 ERD
+
 ```mermaid
 erDiagram
     users ||--o{ broker_accounts : owns
