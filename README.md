@@ -1,12 +1,72 @@
 # backend
 
-[DB 설계와 ERD](docs/database.md) · [환경변수와 오류 응답](docs/runtime.md)
+[DB 설계와 ERD](docs/database.md) · [환경변수와 오류 응답](docs/runtime.md) · [다중 종목·시장 구독](docs/market-subscriptions.md) · [실시간 시세 복구](docs/market-recovery.md) · [가상 주문과 잔고 계약](docs/virtual-order-contract.md)
 
 ## 협업 기준
 
 - [팀 기능명세서](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b)에서 사용자 흐름과 기능 범위를 관리한다. 로그인 방식이나 온보딩 순서가 바뀌면 이 페이지를 갱신한다.
 - 레포에는 모듈별 책임과 공통 규격을 남긴다. 요청·응답 변경은 구현과 Swagger에 함께 반영하고 PR에서 영향을 받는 호출 측을 명시한다.
 - [공통 응답 예시](docs/runtime.md#rest-응답)와 [ERD](docs/database.md)는 각각 통신 형식과 데이터 관계를 확인할 때 사용한다.
+
+## MVC 패키지 구조
+
+도메인을 먼저 나누고 필요한 계층만 추가한다. Spring은 JSON을 반환하고 화면은 React가 담당한다.
+
+```text
+com.stock.api
+├── common
+│   ├── config       OpenApiConfig
+│   ├── controller   HealthController
+│   ├── exception    ApiExceptionHandler
+│   └── response     ApiResponse<T>, ApiError
+├── order            아래는 기능 구현 시 사용할 구조 예시
+│   ├── controller   OrderController
+│   ├── service      OrderService
+│   ├── repository   OrderRepository
+│   ├── entity       Order
+│   ├── dto
+│   │   ├── request  OrderCreateRequest
+│   │   └── response OrderResponse
+│   └── event        OrderFilledEvent
+└── kis              client, dto, config, websocket
+```
+
+기존 브랜치에서 `common.ApiResponse`를 사용했다면 import를 `com.stock.api.common.response.ApiResponse`로 변경한다. HTTP 응답 형식은 그대로 유지한다.
+
+| 계층 | 책임 |
+| --- | --- |
+| Controller | 경로와 HTTP 상태 지정, `@Valid` 요청 검증, 서비스 호출, 성공 응답 포장. Repository 직접 호출 금지 |
+| Service | 업무 규칙과 권한 검사, 트랜잭션, 응답 DTO 변환. 조회 전용 작업은 `@Transactional(readOnly = true)` 권장 |
+| Repository | 해당 도메인의 DB 조회·저장. 다른 도메인은 공개된 Service를 통해 접근 |
+| Entity | JPA 테이블 매핑과 상태 관리. API 응답으로 직접 반환하지 않음 |
+| DTO | 요청과 응답을 분리하고 불변 값은 Java `record` 사용 권장 |
+| Event | 도메인 사이에서 발생한 사실 전달. 예를 들어 주문 체결 후 알림 처리 |
+| Client | 외부 API 요청과 응답 변환. 한투 연동은 `kis` 안에서 처리 |
+
+생성자로 의존성을 주입한다. 구현이 하나인 서비스는 구체 클래스로 시작한다. 공통 예외 응답은 `ApiExceptionHandler`가 처리한다. 외부 API를 호출할 때는 DB 트랜잭션을 불필요하게 오래 유지하지 않는다.
+
+### 예시 도메인 · 종목 태그
+
+[등록·조회 예제](src/test/java/com/stock/example/tag)는 테스트 전용이다. 기능을 개발할 때는 `src/main/java/com/stock/api/{도메인}` 아래에 필요한 클래스만 만들고, 실제 테이블은 Flyway 마이그레이션으로 추가한다.
+
+1. [TagController](src/test/java/com/stock/example/tag/controller/TagController.java)가 [TagCreateRequest](src/test/java/com/stock/example/tag/dto/request/TagCreateRequest.java)의 공백과 최대 길이를 검사한다.
+2. [TagService](src/test/java/com/stock/example/tag/service/TagService.java)가 이름을 정리하고 [TagRepository](src/test/java/com/stock/example/tag/repository/TagRepository.java)를 통해 [Tag](src/test/java/com/stock/example/tag/entity/Tag.java)를 저장한다.
+3. [TagResponse](src/test/java/com/stock/example/tag/dto/response/TagResponse.java)로 변환한 결과를 컨트롤러가 `ApiResponse<T>`에 담아 반환한다.
+
+| 예시 요청 | 결과 |
+| --- | --- |
+| `POST /api/tags` · `{"name":" 반도체 "}` | 201 · `{"data":{"id":1,"name":"반도체"}}` |
+| `GET /api/tags/1` | 200 · 저장된 태그 |
+| 공백 이름으로 등록 | 400 · `VALIDATION_FAILED` |
+| 없는 ID 조회 | 404 · `NOT_FOUND` |
+
+PostgreSQL을 켜고 backend 폴더에서 [TagMvcTests](src/test/java/com/stock/example/tag/TagMvcTests.java)를 실행한다.
+
+```bash
+./gradlew test --tests 'com.stock.example.tag.TagMvcTests'
+```
+
+테스트마다 PostgreSQL 임시 테이블을 만들고 트랜잭션을 롤백한다. 예시의 필터 비활성화와 스키마 검증 제외는 테스트에만 적용된다. 일반 실행과 Swagger에는 `/api/tags`가 등록되지 않는다.
 
 ## API 명세 작성 규칙
 
@@ -62,11 +122,25 @@ docker run --rm --network infra_default -p 127.0.0.1:8080:8080 \
 - `auth`의 `SocialUserService.findOrCreateGoogleUserId`는 검증된 구글 ID 토큰의 `sub`로 회원을 찾는다. 처음이면 회원을 등록하고 이후에는 같은 내부 회원 ID를 반환한다. 클라이언트가 보낸 식별자를 직접 전달하지 않는다.
 - 현재는 회원 저장까지 구현했다. 구글 인증과 세션 연결은 아직 지원하지 않는다.
 
+## 한투 실전계좌 조회
+
+개인 로컬 DB를 사용하는 팀원은 `backend` 폴더에서 한 번 실행한다. JDK 21로 키 파일을 생성하고 `.env`에 경로를 설정한다. 기존 키는 재사용한다.
+
+```sh
+java scripts/SetupKisKeys.java
+```
+
+- [계좌 설정과 API](docs/accounts.md)에서 로컬 저장 키 설정과 로그인 연동 조건을 확인한다. 기존 모의계좌는 전환하지 않는다. 본인의 실전 인증 정보로 새로 연결한다.
+- 잔고·현재가·매수 가능 금액과 수량·매도 가능 수량 조회는 [공통 REST 인증 클라이언트](docs/accounts.md#공통-rest-인증-클라이언트)를 사용한다. 주문 테스트는 가상 데이터로 팀 Mock Server에서만 진행한다. 실전 주문 경로는 제공하지 않는다.
+- `local`에서 본인 계좌의 잔고·총자산·종목별 비중, 당일 주문 내역과 종목별 매매 가능량을 조회한다. 구글 세션과 필수 동의가 연결되기 전에는 보호된 요청이 거부된다.
+- [매매 가능량](docs/accounts.md#실전계좌-주문-가능량)의 매수 한도는 시장가 기준이며 지정가 참고값은 `limitReference`로 구분한다. 당일 주문의 `orderRole`로 원주문과 정정·취소 요청을 구분한다. 계좌 403 응답은 [오류 코드](docs/runtime.md#mvc-오류-응답)에 따라 처리한다.
+- 주문 테스트용 [가상 계좌 초기값](docs/accounts.md#주문-테스트용-가상-계좌)은 `local,order-mock`에서만 제공한다. 주문 테스트는 실전 조회와 별도 경로를 사용한다.
+
 ## 담당 범위
 
 | 패키지 | 담당 | 내용 |
 | --- | --- | --- |
-| `kis` | 민희 | 한국투자증권 API 호출만. 토큰, 실시간 접속키, 호출 제한. 한투 응답 이름은 이 폴더 밖으로 내보내지 않는다 |
+| `kis` | 동연·민희 | 공통 REST 인증, 잔고·당일 주문·매매 가능량 조회는 동연, 실시간 접속키와 호출 제한은 민희. 한투 응답 이름은 이 폴더 밖으로 내보내지 않는다 |
 | `market` | 민희 | 현재가·장 상태·VI, 봉, 호가, 체결, 수급, 구독 격리. 종목 검색·관심 종목은 동연, 재무·기업 개요는 민서 |
 | `order` | 민희 | 주문서·한도 검사, 제출·정정·취소, 조건 예약과 중복 방지. 주문 내역은 동연. AI 서버와 alert를 직접 부르지 않는다 |
 | `alert` | 민희 | 체결·거부·가격·하락률 알림, 알림함. 텔레그램·웹 푸시 발송은 동연 |
@@ -106,7 +180,8 @@ docker run --rm --network infra_default -p 127.0.0.1:8080:8080 \
 | 버전 | 담당 | 용도 |
 | --- | --- | --- |
 | `V1` | 동연 · `auth` | `V1__create_users.sql` 회원 테이블 생성 |
-| `V2`부터 | 각 기능 담당자 | 병합 순서에 맞춰 다음 번호 사용 |
+| `V2` | 동연 · `auth` | `V2__create_broker_accounts.sql` 계좌와 암호화된 인증 정보. V1 선행 |
+| `V3`부터 | 각 기능 담당자 | 병합 순서에 맞춰 다음 번호 사용 |
 
 1. **작업 시작** — 최신 `develop`과 열린 PR에서 사용 중인 번호를 확인한다. PR 설명에 버전, 파일명, 선행 PR을 적는다. 예를 들어 `V2__create_orders.sql`은 파일명 예시이며 주문 기능에 예약된 번호는 아니다.
 2. **병합 순서** — `V1`을 먼저 병합하고 이후에도 낮은 번호부터 적용한다. 회원 테이블을 참조하는 작업은 로그인 PR을 선행 PR로 표시한다. 높은 번호를 먼저 적용한 DB에서는 뒤늦게 추가한 낮은 버전이 자동 적용되지 않을 수 있다.

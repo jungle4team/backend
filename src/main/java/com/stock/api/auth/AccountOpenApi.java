@@ -1,0 +1,63 @@
+package com.stock.api.auth;
+
+import io.swagger.v3.oas.models.Operation;
+import io.swagger.v3.oas.models.media.Content;
+import io.swagger.v3.oas.models.media.MediaType;
+import io.swagger.v3.oas.models.media.Schema;
+import io.swagger.v3.oas.models.responses.ApiResponse;
+import org.springdoc.core.customizers.OpenApiCustomizer;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
+
+@Configuration(proxyBeanMethods = false)
+@Profile("local & !prod")
+class AccountOpenApi {
+    @Bean
+    OpenApiCustomizer accountResponses() {
+        return api -> {
+            var accounts = api.getPaths().get("/api/accounts");
+            if (accounts != null && accounts.getGet() != null) {
+                protectedOperation(accounts.getGet());
+            }
+            if (accounts != null && accounts.getPost() != null) {
+                Operation connect = accounts.getPost();
+                upstream(connect);
+                var ok = connect.getResponses().get("200");
+                ok.setDescription("기존 계좌 ID를 유지하고 검증된 인증 정보로 갱신");
+                connect.getResponses().addApiResponse("201",
+                        new ApiResponse().description("신규 연결").content(ok.getContent()));
+                error(connect, "400", "입력 형식 또는 필수 값 오류 (environment는 REAL만 허용)");
+                error(connect, "403", "CONSENT_REQUIRED, CSRF_INVALID 또는 KIS_AUTH_FAILED");
+            }
+            for (String suffix : new String[]{"balance", "orders/today", "order-capacity"}) {
+                var path = api.getPaths().get("/api/accounts/{accountId}/" + suffix);
+                if (path == null || path.getGet() == null) continue;
+                Operation get = path.getGet();
+                upstream(get);
+                error(get, "400", "order-capacity".equals(suffix)
+                        ? "잘못된 계좌 ID, 종목 코드 또는 지정가" : "잘못된 계좌 ID 형식");
+                error(get, "404", "본인의 활성 실전계좌를 찾을 수 없음");
+            }
+        };
+    }
+
+    private void protectedOperation(Operation operation) {
+        error(operation, "401", "로그인 필요");
+        error(operation, "403", "필수 동의 누락(CONSENT_REQUIRED)");
+    }
+
+    private void upstream(Operation operation) {
+        protectedOperation(operation);
+        error(operation, "403", "CONSENT_REQUIRED 또는 KIS_AUTH_FAILED");
+        error(operation, "502", "한투 조회 실패 또는 응답 불완전");
+        error(operation, "503", "한투 호출 제한 또는 일시 중단");
+        error(operation, "504", "한투 응답 시간 초과");
+    }
+
+    private void error(Operation operation, String status, String description) {
+        var schema = new Schema<>().$ref("#/components/schemas/ApiError");
+        var content = new Content().addMediaType("application/json", new MediaType().schema(schema));
+        operation.getResponses().addApiResponse(status, new ApiResponse().description(description).content(content));
+    }
+}

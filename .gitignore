@@ -1,6 +1,7 @@
 .gradle/
 build/
 .env
+stock-kis-keys.properties
 .idea/
 *.iml
 .vscode/
