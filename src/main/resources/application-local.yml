@@ -10,6 +10,8 @@ spring:
   config:
     activate:
       on-profile: "local & !prod"
+kis:
+  keys-file: ${KIS_KEYS_FILE:}
 springdoc:
   api-docs:
     enabled: true
