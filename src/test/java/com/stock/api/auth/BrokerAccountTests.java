@@ -493,6 +493,27 @@ class BrokerAccountTests {
         assertEquals(2, kis.requests.size());
     }
 
+    @Test void detailedQuoteUsesReconnectedAccountWithoutReusingOldToken() throws Exception {
+        long id = link();
+        var request = new DetailedQuote(Market.INTEGRATED, "0001A0");
+        String reply = QUOTE.replace("005930", "0001A0");
+        kis.reply(reply);
+        client.executeRead(member.userId(), id, request);
+        assertTrue(kis.requests.getLast().contains("Bearer sample-token"));
+
+        kis.reset();
+        kis.reply(TOKEN.replace("sample-token", "next-token"));
+        kis.reply(EMPTY);
+        mvc.perform(connect(INPUT.replace("fixture-secret", "next-secret")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.accountId").value(id));
+        kis.reply(reply);
+        var quote = client.executeRead(member.userId(), id, request);
+        assertEquals(Market.INTEGRATED, quote.market());
+        assertEquals("0001A0", quote.symbol());
+        assertEquals(3, kis.requests.size());
+        assertTrue(kis.requests.getLast().contains("Bearer next-token"));
+    }
+
     @Test void detailedQuoteUsesOneAuthenticatedPriceRequestPerMarket() throws Exception {
         long id = link();
         kis.reset();
