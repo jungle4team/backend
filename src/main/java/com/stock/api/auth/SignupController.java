@@ -28,7 +28,8 @@ class SignupController {
             parameters = @Parameter(name = "X-CSRF-TOKEN", in = ParameterIn.HEADER, required = true))
     @ApiResponse(responseCode = "204", description = "가입 완료")
     @ApiResponse(responseCode = "400", description = "약관 또는 프로필 오류", content = @Content(schema = @Schema(implementation = ApiError.class)))
-    @ApiResponse(responseCode = "401", description = "세션 없음", content = @Content(schema = @Schema(implementation = ApiError.class)))
+    @ApiResponse(responseCode = "401", description = "세션이 없거나 가입 상태가 달라져 재로그인 필요",
+            content = @Content(schema = @Schema(implementation = ApiError.class)))
     @ApiResponse(responseCode = "403", description = "CSRF_INVALID", content = @Content(schema = @Schema(implementation = ApiError.class)))
     @ApiResponse(responseCode = "409", description = "이미 가입한 회원", content = @Content(schema = @Schema(implementation = ApiError.class)))
     void register(@Parameter(hidden = true) @RequestAttribute(AccountSession.ATTRIBUTE) AccountSession member,

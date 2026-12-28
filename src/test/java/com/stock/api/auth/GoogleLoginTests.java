@@ -19,6 +19,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -225,9 +227,54 @@ class GoogleLoginTests {
         mvc.perform(post("/api/auth/logout").session(session).header("X-CSRF-TOKEN", member(session).csrfToken()))
                 .andExpect(status().isNoContent());
         assertTrue(session.isInvalid());
-        mvc.perform(get("/api/auth/me").session(login("/#stock"))).andExpect(status().isOk())
+        mvc.perform(get("/api/auth/me").session(login("/#home"))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.userId").value(old.userId()))
                 .andExpect(jsonPath("$.data.profile.nickname").value("테스트"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/api/auth/me", "/api/accounts"})
+    void signupInvalidatesOtherPendingSessionOnItsFirstRequest(String path) throws Exception {
+        var first = login("/#signup");
+        var other = login("/#signup");
+        long id = member(first).userId();
+        String oldToken = member(other).csrfToken();
+        assertEquals(id, member(other).userId());
+        assertNotEquals(first.getId(), other.getId());
+        mvc.perform(get("/api/accounts").session(other)).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("CONSENT_REQUIRED"));
+
+        mvc.perform(signup(first, SIGNUP)).andExpect(status().isNoContent());
+        entities.clear();
+        mvc.perform(get(path).session(other)).andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("UNAUTHORIZED"))
+                .andExpect(jsonPath("$.data").doesNotExist());
+        assertTrue(other.isInvalid());
+        mvc.perform(get("/api/auth/me").session(first)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.registered").value(true));
+        mvc.perform(get("/api/accounts").session(first)).andExpect(status().isOk());
+
+        var fresh = login("/#home");
+        assertEquals(id, member(fresh).userId());
+        assertTrue(member(fresh).consented());
+        assertNotEquals(oldToken, member(fresh).csrfToken());
+        mvc.perform(post("/api/auth/logout").session(fresh).header("X-CSRF-TOKEN", oldToken))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("CSRF_INVALID"));
+        mvc.perform(get("/api/auth/me").session(fresh)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.nextStep").value("STOCK"));
+        mvc.perform(get("/api/accounts").session(fresh)).andExpect(status().isOk());
+    }
+
+    @Test void activeSessionLosesAccessIfMembershipReturnsToPending() throws Exception {
+        var session = login("/#signup");
+        mvc.perform(signup(session, SIGNUP)).andExpect(status().isNoContent());
+        long id = member(session).userId();
+        assertTrue(member(session).consented());
+        db.update("UPDATE users SET status='PENDING' WHERE id=?", id);
+        entities.clear();
+        mvc.perform(post("/api/auth/logout").session(session).header("X-CSRF-TOKEN", member(session).csrfToken()))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("UNAUTHORIZED"));
+        assertTrue(session.isInvalid());
     }
 
     @Test void marketAccessFollowsSignupAndLogoutOfTheGoogleSession() throws Exception {
@@ -263,7 +310,7 @@ class GoogleLoginTests {
         long userId = ((AccountSession)first.getAttribute(AccountSession.ATTRIBUTE)).userId();
         mvc.perform(signup(first, SIGNUP.replace("[\"AI\",\"금융\"]", "[]"))).andExpect(status().isNoContent());
         entities.clear();
-        var session = login("/#stock");
+        var session = login("/#home");
         var me = mvc.perform(get("/api/auth/me").session(session)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.userId").value(userId))
                 .andExpect(jsonPath("$.data.registered").value(true))
@@ -323,7 +370,10 @@ class GoogleLoginTests {
 
     @Test void documentationIncludesSessionAndCsrf() throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.paths['/api/auth/me'].get.responses['401']").exists())
+                .andExpect(jsonPath("$.paths['/api/auth/me'].get.responses['401'].description")
+                        .value(org.hamcrest.Matchers.containsString("재로그인")))
+                .andExpect(jsonPath("$.paths['/api/accounts'].get.responses['401'].description")
+                        .value(org.hamcrest.Matchers.containsString("재로그인")))
                 .andExpect(jsonPath("$.paths['/api/auth/me'].get.responses['200']").exists())
                 .andExpect(jsonPath("$.paths['/api/auth/logout'].post.responses['204']").exists())
                 .andExpect(jsonPath("$.paths['/api/auth/logout'].post.responses['403']").exists())

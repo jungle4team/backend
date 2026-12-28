@@ -297,7 +297,7 @@ public final class ExecutionRecovery implements AutoCloseable {
                 if (orders.containsKey(id) && !orders.get(id).equals(row.order())) throw incomplete();
             }
             switch (header) {
-                case "D", "E" -> { return rows; }
+                case "", "D", "E" -> { return rows; }
                 case "F", "M" -> {
                     var fk = root.path("ctx_area_fk100");
                     var nk = root.path("ctx_area_nk100");
