@@ -292,6 +292,8 @@ class GoogleLoginTests {
         assertTrue(attributes.isEmpty());
 
         mvc.perform(signup(session, SIGNUP)).andExpect(status().isNoContent());
+        // MockMvc shares one test transaction. Reload the JDBC status update on the next request.
+        entities.clear();
         var allowed = new ServletServerHttpResponse(new MockHttpServletResponse());
         assertTrue(handshake.beforeHandshake(servlet, allowed, handler, attributes));
         var principal = assertInstanceOf(AccountMarketHandshake.Member.class,
