@@ -1,4 +1,166 @@
-# 데이터베이스 설계 초안
+# 데이터베이스 설계와 ERD
+
+## 스키마 적용 범위
+
+| 구분 | SQL에 정의된 범위 | 확인 기준 |
+| --- | --- | --- |
+| [Flyway V1~V15](../src/main/resources/db/migration) | 기본 스키마에 테이블 22개, 외래키 21개 | 애플리케이션 테이블만 집계한다. V15는 기존 실전 주문 테이블에 열과 제약을 추가한다. |
+| [가상 주문 SQL](../src/main/resources/db/order/virtual_orders.sql) | 가상 주문·체결·이벤트 테이블 3개, 외래키 2개 | 녹화용 스키마에 별도로 적용하며 기본 스키마 집계에서 제외한다. |
+
+특정 DB에 적용된 버전은 해당 DB의 `flyway_schema_history`에서 확인한다. 앞의 두 물리 ERD에서 연결선은 SQL 외래키를 나타낸다. [팀 논리 설계](#팀-논리-설계와-구현-후보)에는 구현 후보와 업무상 연결도 포함된다.
+
+## 회원·계좌·분봉과 가상 주문의 물리 ERD
+
+아래 그림은 기본 스키마에서 회원·소셜 로그인·가입 정보·계좌(V1~V2, V13~V14)와 분봉(V4)의 주요 열을 발췌하고, 녹화용 스키마의 가상 주문 테이블 3개를 함께 표시한다.
+
+```mermaid
+erDiagram
+    users ||--o{ social_accounts : authenticates
+    users ||--o| user_profiles : has
+    users ||--o{ user_consents : records
+    users ||--o{ broker_accounts : owns
+    broker_accounts ||--o| broker_account_credentials : authenticates
+    users {
+        bigint id PK
+        varchar status
+        timestamptz kis_connected_at
+        timestamptz created_at
+    }
+    social_accounts {
+        varchar provider PK
+        varchar provider_user_id PK
+        bigint user_id FK
+    }
+    user_profiles {
+        bigint user_id PK,FK
+        varchar nickname
+        varchar investment_style
+        text[] interests
+        timestamptz registered_at
+    }
+    user_consents {
+        bigint user_id PK,FK
+        varchar version PK
+        varchar kind PK
+        boolean accepted
+        timestamptz decided_at
+    }
+    broker_accounts {
+        bigint id PK
+        bigint user_id FK
+        uuid account_ref
+        timestamptz disconnected_at
+    }
+    broker_account_credentials {
+        bigint broker_account_id PK,FK
+        bytea account_fingerprint UK
+    }
+    minute_candles {
+        varchar symbol PK
+        varchar venue PK
+        date trading_day PK
+        time minute_start PK
+        varchar state
+    }
+    virtual_orders ||--o{ virtual_executions : fills
+    virtual_orders ||--o{ virtual_order_events : records
+    virtual_orders {
+        uuid id PK
+        bigint user_id
+        uuid account_id
+        uuid client_order_id
+        varchar symbol
+        varchar state
+    }
+    virtual_executions {
+        uuid order_id PK,FK
+        text execution_id PK
+        bigint price
+        bigint quantity
+    }
+    virtual_order_events {
+        bigint id PK
+        uuid order_id FK
+        varchar event_type
+    }
+```
+
+- [V4의 `minute_candles`](../src/main/resources/db/migration/V4__minute_candles.sql)는 종목·거래 시장(`KRX`, `NXT`, `INTEGRATED`)·거래일·분 시작 시각으로 분봉을 구분한다. 같은 분의 진행 중 봉과 확정 봉은 동일한 키를 사용한다.
+- 가상 계좌 ID는 UUID다. 실계좌의 `broker_accounts.id`와 연결하지 않는다. 가상 주문은 계좌와 `client_order_id` 조합으로 중복을 막고, 한 주문에 여러 체결을 기록할 수 있다.
+
+## V1~V15 기본 스키마의 물리 ERD
+
+아래 그림은 기본 스키마의 전체 테이블과 외래키를 표시한다. 열은 일부만 표시하며 복합 외래키는 연결선 하나로 그린다.
+
+| 버전 | 변경 범위 |
+| --- | --- |
+| V1~V2 | 회원, 연결 계좌, 계좌 인증 정보 |
+| V3 · [#17](https://github.com/jungle4team/backend/pull/17) | 종목·섹터·시장별 동기화 기록 |
+| V4~V8 · [#37](https://github.com/jungle4team/backend/pull/37) | 분봉, 실전 주문·매수 한도, 체결 누계·통보, 감시·알림, 계좌 소유권 검사 |
+| V9 · [#38](https://github.com/jungle4team/backend/pull/38) | ETF 프로필과 섹터 분류 |
+| V10~V12 · [#27](https://github.com/jungle4team/backend/pull/27) | 정정·취소 원주문 참조, 주문 초안 예상 단가·비중, 계좌별 거래 잠금·종목별 수량 한도 |
+| [V13](../src/main/resources/db/migration/V13__split_social_accounts.sql) | 소셜 로그인 식별자 분리, 회원 상태 추가 |
+| [V14](../src/main/resources/db/migration/V14__signup_profile_and_consent.sql) | 회원 프로필과 약관 버전·항목별 동의 기록 |
+| [V15](../src/main/resources/db/migration/V15__live_change_baseline.sql) | 정정·취소 전 원주문 취소 누계 기준값 |
+
+```mermaid
+erDiagram
+    users ||--o{ social_accounts : authenticates
+    users ||--o| user_profiles : has
+    users ||--o{ user_consents : records
+    users ||--o{ broker_accounts : owns
+    broker_accounts ||--o| broker_account_credentials : authenticates
+    sectors |o--o{ stocks : classifies
+    stocks ||--o| etf_profiles : describes
+    sectors |o--o{ etf_profiles : classifies
+    stock_master_syncs {
+        varchar market PK
+    }
+    minute_candles {
+        varchar symbol PK
+        varchar venue PK
+        date trading_day PK
+        time minute_start PK
+    }
+    users ||--o{ live_orders : owns
+    broker_accounts ||--o{ live_orders : receives
+    live_orders {
+        uuid id PK
+        bigint user_id FK
+        bigint account_id FK
+        date trading_day FK
+        varchar symbol FK
+        varchar side FK
+        uuid original_id FK
+        varchar action_kind
+        varchar state
+        bigint quantity
+        bigint parent_canceled_before
+    }
+    live_orders |o--o{ live_orders : changes
+    live_orders ||--o{ live_order_events : records
+    live_orders ||--o{ live_order_alerts : notifies
+    live_orders ||--o{ live_execution_notices : observes
+    live_orders ||--o{ live_executions : reconciles
+    users ||--o{ live_buy_limits : sets
+    live_buy_limits ||--o{ live_buy_blocks : blocks
+    live_buy_limits ||--o{ live_trading_permissions : scopes
+    broker_accounts ||--o{ live_trading_permissions : authorizes
+    live_trading_permissions ||--o{ live_symbol_limits : permits
+    alert_watches |o--o| alert_notices : triggers
+```
+
+- **종목과 시장** · `stocks.market`은 상장시장(KOSPI/KOSDAQ)이다. ETF의 섹터는 `etf_profiles.sector_id`에 둔다. 분봉과 주문은 6자리 종목코드 `symbol`을 직접 저장한다.
+- **실전 주문** · 초안부터 `live_orders` 한 행으로 관리한다. 정정·취소는 같은 회원·계좌·거래일·종목·방향의 원주문을 참조한다. 예상 단가와 비중은 초안 생성 시점의 값이다.
+  - 정정·취소의 복합 외래키는 `(original_id, user_id, account_id, trading_day, symbol, side)`로 원주문의 `(id, user_id, account_id, trading_day, symbol, side)`를 참조한다.
+  - V15의 `parent_canceled_before`는 변경 요청 전 원주문의 취소 누계다. `NULL`은 기준을 모르는 경우 또는 해당 없음이며, `0`은 확인된 누계가 0주인 경우다. 기존 주문은 `NULL`로 남기고 사후 조회값으로 추정하지 않는다.
+  - DB는 `original_id`가 있고 상태가 `DRAFT`가 아닌 행에서만 값을 허용한다. 허용 범위는 0부터 `9223372036854775807 - quantity`까지다. 이 제약은 저장 시점이나 이후 덮어쓰기를 제한하지 않는다.
+- **체결 대조** · `live_execution_notices`는 실시간 통보이고 `live_executions`는 조회로 확인한 누계다. 누계가 3주에서 10주로 바뀌면 총 체결량은 10주다.
+- **거래 권한** · 회원·거래일별 매수 한도 아래 계좌별 권한과 종목별 수량 상한을 둔다. 기존 주문으로 권한을 자동 생성하지 않는다. 권한 행의 기본값은 잠금이다.
+
+> 이전 개발 DB에 실전 주문 변경이 V9로 적용됐다면 위 ETF V9와 이력이 겹친다. 기존 DB를 보존하고 새 DB 또는 빈 스키마에서 검증한다.
+
+## 팀 논리 설계와 구현 후보
 
 이 문서는 패키지 간 데이터 소유권과 참조 관계를 맞추는 설계안이다. 화면 흐름과 세부 정책은 [팀 기능명세서](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b)에서 관리한다. 실제 DB 스키마의 기준은 병합된 Flyway SQL이다. 회원 테이블은 [V1__create_users.sql](../src/main/resources/db/migration/V1__create_users.sql)에서 생성한다. 이후 번호는 [Flyway 병합 순서](../README.md#flyway-마이그레이션-순서)에 맞춘다.
 
@@ -62,7 +224,7 @@ erDiagram
     orders ||--o| trade_reasons : explains
 ```
 
-## 테이블과 제약 조건
+## 논리 모델의 테이블과 제약 조건
 
 기본적으로 `id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`와 `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`를 둔다. [V2 계좌 인증 정보](../src/main/resources/db/migration/V2__create_broker_accounts.sql)는 계좌와 일대일이므로 계좌 FK를 기본 키로 사용한다. 아래 표에서 `?`는 NULL 허용이다. 참조 컬럼은 BIGINT 외래키로 정의하고 조회에 쓰는 외래키에는 인덱스를 둔다. 복합 UNIQUE의 선두 컬럼과 중복되는 인덱스는 피한다.
 
@@ -98,7 +260,7 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 
 마스터 갱신 시 활성 ETF의 프로필을 같은 트랜잭션에서 갱신한다. 분류표와 불일치하면 `UNMAPPED`로 덮어써서 이전 매핑을 제거한다. 같은 시장·코드가 다른 유형의 활성 종목에 재사용되면 마스터 갱신과 ETF 단독 동기화 모두 기존 프로필을 삭제한다. 비활성 ETF의 프로필은 유지하고 검색에서 제외한다.
 
-배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 V1~V9를 순서대로 적용한다.
+배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 V1~V15를 순서대로 적용한다.
 
 ## 추가 설계 대상
 
@@ -128,6 +290,7 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 - 이전 애플리케이션이 users의 제공자 컬럼에 의존하므로 구버전 쓰기를 중지하고 백업한 뒤 적용한다. 적용 전후 회원 수와 이전한 연결 수, 계좌 소유자를 확인한다. [로그인 브랜치 실행 조건](google-login.md)을 먼저 확인한다.
 
 - 테이블명은 복수형, 컬럼명은 snake_case로 쓴다. 시각은 TIMESTAMPTZ, 금액은 NUMERIC과 Java BigDecimal을 쓴다. 수량과 가격은 양수로 제한한다. 상태는 VARCHAR와 CHECK로 허용값을 명시한다.
+  - 주문 가격을 정수 원 단위로 저장하는 경우에는 BIGINT를 쓴다. 주문 수량도 BIGINT로 저장한다.
 - `orders`의 소유자는 연결 계좌에서 결정한다. 중복 요청은 같은 client_order_id로 조회하고, 다른 내용으로 재사용하면 409를 반환한다. 증권사 응답이 끊기면 접수 여부를 확인하기 전까지 재주문하지 않는다. 계좌 연결을 끊어도 주문·체결 기록은 연쇄 삭제하지 않는다.
 - `users.kis_connected_at`은 화면 표시용이다. 계좌 연결·해제 시 활성 계좌와 함께 갱신한다. 주문 전에는 해당 계좌의 소유권과 활성 상태를 다시 확인한다.
 - 한투 개인 키는 본인 로컬 개발 환경에서만 사용한다. 앱키, 시크릿, 토큰, 계좌번호 원문을 DB·로그·알림·화면 배치에 기록하지 않는다. 공용 서버 연동은 별도 검토가 필요하다.
