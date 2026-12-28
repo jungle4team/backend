@@ -36,15 +36,29 @@ public final class KisRestTransport {
         return new OrderPermit(executor.reserve(alias, wait, lifetime));
     }
 
-    // Legacy callers have no configured alias. Share one conservative process-wide budget.
+    // Read once per process. Never increase the budget just because live orders were enabled.
     private static final class Default {
         private static final String ALIAS = "shared-rest";
         private static final KisRestTransport INSTANCE = new KisRestTransport(
-                new KisRestExecutor(Map.of(ALIAS, new KisRestExecutor.Policy(
-                        1, Duration.ofSeconds(1), 32, Duration.ofSeconds(3)))), ALIAS);
+                new KisRestExecutor(Map.of(ALIAS, sharedPolicy(System.getenv("KIS_REST_CALLS_PER_SECOND")))), ALIAS);
+    }
+
+    static KisRestExecutor.Policy sharedPolicy(String configured) {
+        int calls = 1;
+        if (configured != null) {
+            try {
+                calls = Integer.parseInt(configured);
+            } catch (NumberFormatException invalid) {
+                throw new IllegalArgumentException("KIS_REST_CALLS_PER_SECOND must be a positive integer");
+            }
+            if (calls <= 0) throw new IllegalArgumentException("KIS_REST_CALLS_PER_SECOND must be a positive integer");
+        }
+        return new KisRestExecutor.Policy(calls, Duration.ofSeconds(1), 32, Duration.ofSeconds(3));
     }
 
     public static KisRestTransport shared() { return Default.INSTANCE; }
+
+    public KisRestExecutor.Policy policy() { return executor.policy(alias); }
 
     private final KisRestExecutor executor;
     private final String alias;

@@ -3,6 +3,7 @@ package com.stock.api.kis;
 import com.stock.api.auth.KisAccountResolver;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.order.guard.JdbcLiveOrderJournal;
+import com.stock.api.order.guard.LiveOrderPreview;
 import com.stock.api.order.guard.LiveOrderGuard;
 import com.stock.api.order.guard.LiveOrderGuard.*;
 import com.stock.api.order.guard.LiveOrderSender;
@@ -11,6 +12,7 @@ import com.stock.api.order.port.OrderGateway.LimitOrder;
 import java.time.Duration;
 import java.time.InstantSource;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.function.LongFunction;
 
 /** Explicit server composition only. No HTTP, voice, demo or scheduled submit route. */
@@ -21,6 +23,14 @@ public final class KisLiveOrders {
         long currentUserId();
         boolean tradingLocked(long userId, BrokerAccount account);
         Market market(long userId, BrokerAccount account, MarketKey key, long price);
+        /** Market-price orders (including revisions) require an independent VI check. */
+        default Supplier<Market> prepareMarketPrice(long user, BrokerAccount account, MarketKey key) {
+            throw new IllegalStateException("Missing volatility interruption check");
+        }
+        /** Complete broker reads before taking a send permit. Only local checks may run under the permit. */
+        default Supplier<Market> prepareMarket(long user, BrokerAccount account, MarketKey key, long price) {
+            return () -> market(user, account, key, price);
+        }
     }
 
     private final Policy policy;
@@ -29,6 +39,7 @@ public final class KisLiveOrders {
     private final InstantSource clock;
     private final Duration maxAge;
     private final KisOrderCapacity capacity;
+    private final KisAuthenticatedClient reads;
     private final LongFunction<LiveOrderSender> channels;
 
     public KisLiveOrders(Policy policy, KisAccountResolver accounts, JdbcLiveOrderJournal journal,
@@ -39,6 +50,7 @@ public final class KisLiveOrders {
         this.journal = journal;
         this.clock = clock;
         this.maxAge = maxAge;
+        this.reads = reads;
         this.capacity = new KisOrderCapacity(reads, clock);
         this.channels = channels;
     }
@@ -51,12 +63,28 @@ public final class KisLiveOrders {
     }
 
     public Draft draft(LimitOrder order) {
+        return draft(order, false);
+    }
+
+    public Draft draftForReview(LimitOrder order) {
+        return draft(order, true);
+    }
+
+    private Draft draft(LimitOrder order, boolean includePreview) {
         long user = principal();
         if (!(order.key().account() instanceof BrokerAccount account))
             throw new SecurityException("Broker account required");
         accounts.requireOwnedAccount(user, account.id());
         if (policy.tradingLocked(user, account)) throw new SecurityException("Trading locked");
-        return journal.saveDraft(user, account, new Draft(UUID.randomUUID(), user, order, clock.instant()));
+        var preview = LiveOrderPreview.NONE;
+        if (includePreview) {
+            Math.multiplyExact(order.limitPrice(), order.quantity());
+            var balance = reads.executeRead(user, account.id(), new KisReadRequest.Balance());
+            if (principal() != user || policy.tradingLocked(user, account)) throw new SecurityException();
+            accounts.requireOwnedAccount(user, account.id());
+            preview = LiveOrderPreview.estimate(balance, order.symbol(), order.side(), order.quantity(), order.limitPrice());
+        }
+        return journal.saveDraft(user, account, new Draft(UUID.randomUUID(), user, order, clock.instant()), preview);
     }
 
     /** Read the trusted draft from storage. The caller supplies only the independently reviewed terms. */
@@ -72,6 +100,9 @@ public final class KisLiveOrders {
             }
             public Market market(long id, BrokerAccount account, MarketKey key, long price) {
                 return policy.market(id, account, key, price);
+            }
+            public Supplier<Market> prepareMarket(long id, BrokerAccount account, MarketKey key, long price) {
+                return policy.prepareMarket(id, account, key, price);
             }
             public BuyLimits buyLimits(long id, MarketKey key) { return journal.buyLimits(id, key); }
         };

@@ -14,6 +14,7 @@ import java.time.InstantSource;
 import java.time.ZoneId;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /** Server-only entry point. No automatic registration or fallback from simulated orders. */
 public final class LiveOrderGuard {
@@ -49,6 +50,10 @@ public final class LiveOrderGuard {
         long currentUserId();
         Access access(long userId, BrokerAccount account);
         Market market(long userId, BrokerAccount account, MarketKey key, long limitPrice);
+        /** Complete broker reads before taking a send permit. Only local checks may run under the permit. */
+        default Supplier<Market> prepareMarket(long user, BrokerAccount account, MarketKey key, long price) {
+            return () -> market(user, account, key, price);
+        }
         BuyLimits buyLimits(long userId, MarketKey key);
     }
 
@@ -105,9 +110,10 @@ public final class LiveOrderGuard {
                     checkTime(draft, clock.instant());
                     checkAccess(userId, account);
                     Capacity capacity = accounts.requireOwnedCapacity(userId, account.id(), key, order.limitPrice(), order.side());
+                    var preparedMarket = checks.prepareMarket(userId, account, key, order.limitPrice());
                     channel.prepare().run();
                     requireLive(userId);
-                    Market market = checks.market(userId, account, key, order.limitPrice());
+                    Market market = preparedMarket.get();
                     checkAccess(userId, account);
                     journal.requireClaim(draft);
                     if (order.side() == Side.BUY && !journal.limitsForClaim(draft).allows(amount))

@@ -5,10 +5,11 @@
 | 요청 예 | 성공 본문 `data`의 주요 필드 |
 | --- | --- |
 | `/api/stocks/005930/quotes?venue=KRX` | 원주가 기준 현재가 price, 시가 open, 당일 고가 high, 당일 저가 low, 누적 거래량 volume, tradingDay, basis, 52주 최고·최저가와 기록일 및 대비율 |
+| `/api/stocks/005930/market-calendar?venue=KRX` | 개장일 여부 openDay, 다음 거래일 nextTradingDay, 확인된 다음 개장 시각 nextRegularOpenAt |
 | `/api/stocks/005930/market-status?venue=NXT` | 장 구간 phase, 원본 operatingCode, 호가 접수 시각 quoteTime, tradingDay |
 | `/api/stocks/005930/candles?venue=INTEGRATED&period=DAILY&basis=ADJUSTED&from=2021-12-25&to=2026-12-25` | period, basis, from, to, 거래일 오름차순 candles 배열. 각 봉은 tradingDay, open, high, low, close, volume을 담는다. |
 
-세 응답에 symbol, venue, fetchedAt이 들어간다. 가격은 원, 거래량은 주 단위다. fetchedAt은 서버가 조회를 마친 한국 시각이다. 체결 시각이나 데이터의 최신성을 보장하지 않는다. 현재가와 장 상태의 tradingDay는 한투가 stck_bsop_date를 제공할 때만 채운다. 날짜를 알 수 없는 호가 접수 시각은 날짜 없이 `09:00:01+09:00` 형식으로 전달한다.
+달력은 거래소 단위로 응답한다. 종목별 응답에는 symbol, venue, fetchedAt이 들어간다. 가격은 원, 거래량은 주 단위다. fetchedAt은 서버가 조회를 마친 한국 시각이다. 체결 시각이나 데이터의 최신성을 보장하지 않는다. 현재가와 장 상태의 tradingDay는 한투가 stck_bsop_date를 제공할 때만 채운다. 날짜를 알 수 없는 호가 접수 시각은 날짜 없이 `09:00:01+09:00` 형식으로 전달한다.
 
 ## 52주 최고·최저가
 
@@ -46,14 +47,11 @@
 
 ## 인증과 오류
 
-[한투 인증 PR #11](https://github.com/jungle4team/backend/pull/11/commits/0e948b341a9de44abf62078cb0596174bcb297b8) 기준으로 계좌 인터셉터는 `/api/accounts/**`에만 적용된다. [회원 PR #10](https://github.com/jungle4team/backend/pull/10)에는 로그인 세션 발급이 없다. 두 PR만 병합해도 시세는 자동으로 활성화되지 않는다.
+1. local 프로필에서 prod·demo가 비활성일 때 [SessionQuoteProvider](../src/main/java/com/stock/api/auth/SessionQuoteProvider.java)가 매 요청마다 로그인 세션과 동의를 검사한다. 시세 조회 계좌는 활성 한투 실계좌 한 개로 한정한다. 요청의 사용자 ID나 계좌 ID는 사용하지 않는다.
+2. 계좌별 [KisQuoteSource](../src/main/java/com/stock/api/market/quote/KisQuoteSource.java)가 기존 시세 변환기를 인증된 읽기 경로에 연결한다. 서버의 Endpoint 열거형이 URL과 거래 ID를 결정한다. 한투 토큰 재발급과 REST 호출 한도는 기존 계좌 조회와 공유한다.
+3. 거래소 달력만 서버에서 한국 날짜별로 재사용한다. 로그인과 계좌 소유권은 캐시를 읽기 전에도 확인한다. 장 상태와 현재가는 매번 새로 조회한다. 주문 시 검사 항목과 시간표 설정은 [실전 주문 전 검증](live-order-guard.md)을 따른다.
 
-1. 인증 연동 시 `QuoteClientProvider.forCurrentUser(symbol, venue)` 구현 빈에서 매 요청마다 서버 세션과 필수 동의를 검증한다. #11의 AccountSession.consented()는 auth 패키지에서만 접근할 수 있다. 시세 경로에도 동일한 검증을 적용하거나 인증 쪽에서 검증된 사용자만 제공해야 한다. Principal 이름이나 요청의 userId, accountId를 신뢰하지 않는다.
-2. 서버가 선정한 소유 계좌의 내부 ID와 회원 ID로 `KisAuthenticatedClient.executeRead`를 호출한다. #11의 구현은 local에서만 활성화되며 prod는 제외한다. 가용 계좌가 없으면 Optional.empty()를 반환한다. 클라이언트를 사용자 간 공유하지 않는다.
-3. 현재가는 `KisReadRequest.CurrentPrice(KisReadRequest.Market.valueOf(venue.name()), symbol)`로 요청한다. 반환된 Price의 market, symbol을 대조하고 `QuoteController.Price.currentOnly(symbol, venue, price.currentPriceKrw())`로 변환한다. 원 단위 정수만 허용한다. 이 경로에서 제공되지 않는 open, high, low, volume, tradingDay와 52주 관련 여섯 필드는 null이다.
-4. #11의 sealed KisReadRequest에는 장 상태와 기간별 시세가 없다. 두 요청이 추가되기 전까지 현재가 전용 Client는 해당 조회를 503으로 거절한다. 임의 URL, TR ID, 인증 헤더를 받는 공통 API를 추가하지 않는다. KisQuotes는 전체 응답을 변환하는 패키지 내부 구현이며 자체 인증이나 전송을 하지 않는다.
-
-[공통 오류 형식](runtime.md#mvc-오류-응답)을 따른다. 입력 오류는 400, 연동 후 로그인·동의 누락은 각각 401·403이다. 제공 빈이나 가용 계좌가 없거나 지원하지 않는 조회는 503이다. 단건 데이터 없음과 계좌 소유권 조회 실패는 404다. 한투 전송·응답 변환 실패는 502로 처리한다. 한투 원문과 예외 메시지는 반환하지 않는다.
+[공통 오류 형식](runtime.md#mvc-오류-응답)을 따른다. 입력 오류는 400, 로그인·동의 누락은 각각 401·403이다. 제공 빈이 없거나 지원하지 않는 조회는 503이다. 단건 데이터가 없거나 활성 계좌를 하나로 확인하지 못하면 404다. 한투 전송·응답 변환 실패는 502로 처리한다. 한투 원문과 예외 메시지는 반환하지 않는다.
 
 ## 현재가와 종목 위험 표시
 
@@ -84,4 +82,5 @@
 - [한투 주식현재가 투자자](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_investor/inquire_investor.py)는 KRX·NXT만 요청한다. 장 마감 후 자료이므로 장중 추정치를 만들지 않는다. 최신 날짜는 서버 조회일과 다를 수 있다. 단일 응답의 중복 날짜를 제거하며 같은 날 값이 충돌하면 502다. 표본 수가 모자라거나 빈 수량이 있는 기간은 null이다. 날짜가 통째로 누락되었는지는 이 응답만으로 알 수 없다.
 - 업종 비교는 현재가 기준 종목 1개와 후보 1~4개만 조회한다. 시장은 동일하게 유지한다. 업종명과 조회일이 같고, 보고된 거래일도 일치하는 후보를 표시한다. 양쪽 모두 거래일이 없으면 거래일은 null이며 종목별 `fetchedAt`을 표시한다. 한투가 기준 업종을 주지 않으면 503이다. 전체 업종 종목 탐색이나 과거 업종 분류 조회는 포함하지 않는다.
 - [국내휴장일조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/chk_holiday/chk_holiday.py)의 `opnd_yn`을 사용한다. 전체 응답 변환기는 한국 기준 같은 날짜에 성공한 KRX 공통 일정을 메모리에서 재사용한다. 날짜가 빠져 있으면 건너뛰어 다음 영업일을 단정하지 않는다. 개장일 여부와 거래 가능한 장 구간은 별개다. 한투 응답에는 개장 시각이 없어 검증한 날짜별 정규장 시작 시각을 `KrxCalendar`에 주입한 경우에만 시각을 표시한다. 기본값은 null이다. 주말·특별 개장일을 추정하지 않는다.
-- [한투 VI 현황](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_vi_status/inquire_vi_status.py)의 종목과 영업일을 대조한다. [발동 상태 코드](https://docs.pyqqq.net/_modules/pyqqq/brokerage/kis/domestic_stock.html) Y와 해제 시각 없음은 발동, N과 해제 시각 있음은 해제로 표시한다. 빈 결과·상태 불명·코드와 해제 시각 불일치는 null로 표시한다. 현재가의 VI 적용 구분이나 VI 기준가로 발동을 추정하지 않는다. 주문 검사에는 별도의 실시간 상태 확인이 필요하다.
+- [한투 VI 현황](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_vi_status/inquire_vi_status.py)의 종목과 영업일을 대조한다. [발동 상태 코드](https://docs.pyqqq.net/_modules/pyqqq/brokerage/kis/domestic_stock.html) Y와 해제 시각 없음은 발동, N과 해제 시각 있음은 해제로 표시한다. 빈 결과·상태 불명·코드와 해제 시각 불일치는 null로 표시한다. 현재가의 VI 적용 구분이나 VI 기준가로 발동을 추정하지 않는다. [한투 응답 예제](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_vi_status/chk_inquire_vi_status.py)는 발동·해제 이력의 필드를 설명하지만 빈 배열이 현재 미발동을 보장한다고 명시하지 않는다. `rt_cd=0`과 `output=[]`이면 조회된 이력이 없다는 뜻으로만 해석한다. 빈 객체가 섞인 배열이나 미완료 페이지는 정상 이력으로 사용하지 않는다.
+- [실전 시장가 주문](live-order-preview.md#프론트-연동-시-시장가-제한)은 당일 명시적인 해제 기록이 필요하다. 이력이 없는 종목까지 허용하려면 현재 상태를 확인할 별도 근거가 필요하다. 12월 28일 녹화본의 전체 시장 조회 1,457건 중 빈 배열 195건은 모두 09시 이전이었다. 종목별 장중 미발동 응답의 의미는 이 표본으로 확인할 수 없다.

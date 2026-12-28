@@ -49,6 +49,20 @@ public final class KisOrderChannels implements AutoCloseable {
         this.testPort = testPort;
     }
 
+    /** Budget for an already full window, without new contention, retries or network latency.
+     * Limit buy: two capacity reads, price, session and POST. A market revision can also need
+     * cash, price, VI, session, changeable quantity and POST. Freshness is strictly less than maxAge.
+     */
+    public void requireLiveBudget(Duration maxAge) {
+        var policy = rest.policy();
+        int windows = Math.ceilDiv(6, policy.calls());
+        if (policy.window().multipliedBy(windows).compareTo(maxAge) >= 0) {
+            throw new IllegalStateException("Live orders disabled: KIS REST budget of " + policy.calls()
+                    + " per " + policy.window() + " is insufficient for maxAge=" + maxAge
+                    + ". Check the permitted KIS_REST_CALLS_PER_SECOND or disable orders.live.enabled.");
+        }
+    }
+
     private KisOrderAdapter adapter(long userId, BrokerAccount account) {
         return adapters.computeIfAbsent(new Owner(userId, account), owner ->
                 new KisOrderAdapter(account, clock,

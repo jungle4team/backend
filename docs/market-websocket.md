@@ -37,6 +37,21 @@
 - `status.data.lastTradeReceivedAt`과 `lastBookReceivedAt`은 현재 선택에서 마지막으로 확인한 체결과 표시 가능한 호가의 UTC 수신 시각이다. 각 채널을 받기 전에는 null이다. 지연·공백이 생겨도 이전 시각은 유지한다. 화면에서 실시간으로 갱신할 때는 각 이벤트의 receivedAt을 사용한다. 시각만 바뀌면 status를 추가 발송하지 않는다. 새 구독에서는 두 값을 초기화하고 같은 시장의 유효한 캐시가 있는 경우 해당 호가 시각을 표시한다.
 - `error`의 data.code는 INVALID_REQUEST, SUBSCRIPTION_UNAVAILABLE, HISTORY_BUSY, HISTORY_UNAVAILABLE 중 하나다. 구독 실패 시 기존 차트도 해제한다. 이력 오류 시 시세 구독은 유지한다. 권한 거절·철회는 1008, 서버 종료는 1001로 처리한다. 전송 실패, 단일 전송 10초 이상 지연 또는 탭 대기열 초과(512건) 시 구독을 해제하고 연결을 종료한다.
 
+## 실시간 분봉 갱신
+
+LIVE 구독이 열리면 서버는 틱을 받으면서 별도 작업으로 당일 이력을 조회한다. 저장된 확정 봉을 재사용하고, 종료 시각이 2초 이상 지난 분 중 빠진 구간을 한투 REST에서 보충한다. 같은 계좌에서 동일한 조회 범위는 30초 동안 재확인을 생략하고 저장값을 다시 읽는다. 한 번에 최대 10페이지까지 요청하며 더 필요하면 `HISTORY_UNAVAILABLE`을 보낸다. 이력 조회에 실패해도 실시간 구독은 유지된다. 거래가 없는 분에 임의로 봉을 만들지 않는다.
+
+아래 두 메시지는 같은 09:30 봉이 갱신되는 예시다. `data.receivedAt`은 서버가 봉을 발행한 UTC 시각이고 `data.candle.start`는 KST 기준 분 시작 시각이다.
+
+```jsonl
+{"type":"candle","revision":1,"source":"LIVE","tradingDay":"2026-12-24","market":{"symbol":"005930","venue":"KRX","tradingDay":"2026-12-24"},"data":{"receivedAt":"2026-12-24T00:30:12Z","candle":{"market":{"symbol":"005930","venue":"KRX","tradingDay":"2026-12-24"},"start":"09:30:00","open":100,"high":101,"low":100,"close":101,"volume":2,"state":"PROVISIONAL"}}}
+{"type":"candle","revision":1,"source":"LIVE","tradingDay":"2026-12-24","market":{"symbol":"005930","venue":"KRX","tradingDay":"2026-12-24"},"data":{"receivedAt":"2026-12-24T00:31:03Z","candle":{"market":{"symbol":"005930","venue":"KRX","tradingDay":"2026-12-24"},"start":"09:30:00","open":100,"high":101,"low":100,"close":101,"volume":7,"state":"CONFIRMED"}}}
+```
+
+- 진행 중인 봉은 워커가 약 1초 간격으로 모아 변경된 값만 `PROVISIONAL`로 보낸다. 데이터 공백이나 구독 직후의 불완전한 봉은 대조가 끝날 때까지 잠정 상태를 유지할 수 있다. 확정 봉은 저장 후 `CONFIRMED`로 보낸다.
+- 같은 구독에서 `market`과 `start`가 같으면 봉 전체를 교체한다. 위 예시의 최종 거래량은 7주다. 개별 `trade`의 수량을 더하지 않는다.
+- `history`가 늦게 와도 이미 수신한 다른 시각의 봉을 지우지 않는다. 같은 분의 확정 봉을 잠정 봉으로 되돌리지 않는다. 구독을 바꾸면 이전 `revision`의 메시지를 버린다.
+
 ## 서버 연결 조건
 
 기본값은 비활성이다. `local` 프로필에서 `market.websocket.enabled=true`를 설정하면 실시간 경로를 등록한다. `prod` 또는 `demo`를 함께 활성화하면 등록하지 않는다. 이 설정으로 실제 한투 시세 연결이 가능하므로 모의 서버를 쓰는 테스트와 구분한다.

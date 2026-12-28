@@ -5,6 +5,8 @@ import com.stock.api.kis.ratelimit.KisRestExecutor;
 import com.stock.api.kis.ratelimit.KisRestTransport;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketPhase;
+import com.stock.api.market.quote.KisQuoteSource;
+import com.stock.api.market.quote.KrxSessions;
 import com.stock.api.order.execution.KisExecutions.Scope;
 import com.stock.api.order.guard.JdbcLiveOrderJournal;
 import com.stock.api.order.guard.JdbcLiveActions;
@@ -19,6 +21,7 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -27,6 +30,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpSession;
 import tools.jackson.databind.ObjectMapper;
 
@@ -35,7 +39,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @AutoConfigureMockMvc
-@SpringBootTest(properties="orders.live.enabled=true")
+@SpringBootTest(properties={"orders.live.enabled=true", "market.krx.sessions[2026-12-24].open=09:00",
+        "market.krx.sessions[2026-12-24].close=15:30"})
 @ActiveProfiles("local")
 @Import({MockKisConfig.class,KisOrderFlowTest.Wiring.class})
 class KisOrderFlowTest {
@@ -48,13 +53,17 @@ class KisOrderFlowTest {
         }
 
         @Bean
+        LiveMarketHealth testFeed() {
+            return (user, account, key) -> key.equals(new MarketKey("0001A0",MarketKey.Venue.KRX,DAY));
+        }
+
+        @Bean
         LiveOrderController.Server testServer(KisOrderChannels channels) {
             var rules = new LiveOrderController.Rules() {
                 public Mode mode() { return Mode.LIVE; }
                 public boolean locked(long user, BrokerAccount account) { return false; }
-                public Market market(long user, BrokerAccount account, MarketKey key, long price) {
-                    return new Market(key,true,MarketPhase.REGULAR,NOW.plusSeconds(300),true,NOW,
-                            70000,true,50000,90000,100,100);
+                public LiveOrderController.Limits limits(long user, BrokerAccount account, MarketKey key, long price) {
+                    return new LiveOrderController.Limits(true,100,100);
                 }
             };
             return new LiveOrderController.Server(rules, Clock.fixed(NOW,ZoneOffset.UTC), Duration.ofSeconds(3), channels);
@@ -62,6 +71,8 @@ class KisOrderFlowTest {
     }
 
     @Autowired MockMvc mvc;
+    @Autowired LiveOrderController.Server wired;
+    @Autowired KrxOrderMarket marketData;
     @Autowired BrokerAccountService accounts;
     @Autowired SocialUserService users;
     @Autowired KisAccountResolver resolver;
@@ -102,6 +113,9 @@ class KisOrderFlowTest {
         policy = new KisLiveOrders.Policy() {
             public Mode mode() { return mode; }
             public long currentUserId() { return owner; }
+            public java.util.function.Supplier<Market> prepareMarketPrice(long user, BrokerAccount broker, MarketKey key) {
+                return () -> market(user, broker, key, 0);
+            }
             public boolean tradingLocked(long user, BrokerAccount broker) { return locked; }
             public Market market(long user, BrokerAccount broker, MarketKey key, long price) {
                 onMarket.run();
@@ -588,6 +602,377 @@ class KisOrderFlowTest {
         }
     }
 
+    private static final String PORTFOLIO = """
+            {"rt_cd":"0","output1":[
+              {"pdno":"0001A0","prdt_name":"A","hldg_qty":"5","pchs_avg_pric":"70000","prpr":"70000",
+               "fltt_rt":"0","evlu_pfls_amt":"0","evlu_pfls_rt":"0","evlu_amt":"350000"},
+              {"pdno":"005930","prdt_name":"B","hldg_qty":"1","pchs_avg_pric":"100000","prpr":"100000",
+               "fltt_rt":"0","evlu_pfls_amt":"0","evlu_pfls_rt":"0","evlu_amt":"100000"}],
+             "output2":[{"dnca_tot_amt":"550000","prvs_rcdl_excc_amt":"550000","tot_evlu_amt":"1000000",
+               "evlu_amt_smtl_amt":"450000","evlu_pfls_smtl_amt":"0"}]}
+            """;
+
+    @Test void limitReviewRepricesExistingSharesAndFreezesFirstBalanceForRetryAndSubmit() throws Exception {
+        var session = new MockHttpSession();
+        var member = new AccountSession(owner, true);
+        session.setAttribute(AccountSession.ATTRIBUTE, member);
+        String endpoint = "/api/accounts/" + account.id() + "/live-orders";
+        String terms = """
+                {"clientOrderId":"%s","tradingDay":"2026-12-24","kind":"LIMIT",
+                 "symbol":"0001A0","side":"BUY","quantity":2,"limitPrice":71000}
+                """.formatted(UUID.randomUUID());
+        kis.reply(PORTFOLIO);
+        var postDraft = post(endpoint+"/drafts").session(session).header("X-CSRF-TOKEN",member.csrfToken())
+                .contentType("application/json").content(terms);
+        var result = mvc.perform(postDraft).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.review.expectedAmount").value(142000))
+                .andExpect(jsonPath("$.data.review.estimatedPrice").value(71000))
+                .andExpect(jsonPath("$.data.review.projectedWeightPercent").value(49.45)).andReturn();
+        var review = json.readTree(result.getResponse().getContentAsString()).at("/data/review");
+        String path = endpoint + "/" + review.path("id").asString();
+        mvc.perform(postDraft).andExpect(status().isOk()).andExpect(content().json(result.getResponse().getContentAsString()));
+        mvc.perform(get(path).session(session)).andExpect(status().isOk())
+                .andExpect(content().json(result.getResponse().getContentAsString()));
+        assertEquals(1,kis.requests.size());
+        assertTrue(kis.requests.getFirst().contains("TTTC8434R"));
+        for (String tampered : List.of(review.toString().replace("142000","142001"),
+                review.toString().replace("49.45","49.46"))) {
+            mvc.perform(post(path+"/submit").session(session).header("X-CSRF-TOKEN",member.csrfToken())
+                    .contentType("application/json").content("{\"review\":"+tampered+",\"confirmed\":true}"))
+                    .andExpect(status().isConflict());
+        }
+        assertEquals(1,kis.requests.size());
+    }
+
+    @Test void unpricedHoldingsAndInsufficientSharesNeverBecomeInventedWeights() {
+        kis.reply(MockKisConfig.EMPTY);
+        kis.reply(PORTFOLIO);
+        kis.reply(PORTFOLIO.replace("450000","460000"));
+        kis.reply(PORTFOLIO);
+        for (var candidate : List.of(
+                new LimitOrder(nextKey(),order.symbol(),DAY,Side.BUY,70000,1),
+                new LimitOrder(nextKey(),order.symbol(),DAY,Side.SELL,70000,6),
+                new LimitOrder(nextKey(),order.symbol(),DAY,Side.SELL,70000,1),
+                new LimitOrder(nextKey(),order.symbol(),DAY,Side.BUY,70000,8))) {
+            var saved = service.draftForReview(candidate);
+            var preview = new JdbcLiveActions(database).find(owner,saved.id()).orElseThrow().preview();
+            assertEquals(70000L, preview.estimatedPrice());
+            assertNull(preview.projectedWeightPercent());
+        }
+        kis.reply("{}");
+        assertThrows(ResponseStatusException.class, () -> service.draftForReview(order));
+        assertTrue(journal.find(owner,order.key()).isEmpty());
+    }
+
+    @Test void fullSaleIsZeroAndFirstPurchasePreservesOtherHoldings() {
+        var journal = new JdbcLiveActions(database);
+        kis.reply(PORTFOLIO);
+        var sale = service.draftForReview(new LimitOrder(nextKey(),order.symbol(),DAY,Side.SELL,70000,5));
+        assertEquals("0.00", journal.find(owner,sale.id()).orElseThrow().preview().projectedWeightPercent().toPlainString());
+        kis.reply(PORTFOLIO);
+        var buy = service.draftForReview(new LimitOrder(nextKey(),"000660",DAY,Side.BUY,70000,2));
+        assertEquals("14.00", journal.find(owner,buy.id()).orElseThrow().preview().projectedWeightPercent().toPlainString());
+    }
+
+    @Test void revisedQuantityAloneIsProjectedAndCancellationHasNoFillEstimate() {
+        var parent = service.draft(order);
+        capacity(10,10);
+        service.submit(parent.id(),order,true);
+        kis.reset();
+        try (var channels = kis.channels(resolver,vault,tokens,json,fixed)) {
+            var actions = actions(channels);
+            for (var price : List.<KisOrder.Price>of(new KisOrder.Limit(71000), KisOrder.Market.INSTANCE)) {
+                kis.reply(PORTFOLIO);
+                var revision = actions.draftForReview(new KisOrder.Revise(nextKey(), DAY, order.key(), price, 2));
+                var preview = revision.preview();
+                assertEquals(price instanceof KisOrder.Limit ? 71000 : 70000, preview.estimatedPrice());
+                assertEquals(price instanceof KisOrder.Limit ? "49.45" : "49.00",
+                        preview.projectedWeightPercent().toPlainString());
+            }
+            var cancel = actions.draftForReview(new KisOrder.Cancel(nextKey(),DAY,order.key(),2));
+            assertNull(cancel.preview().estimatedPrice());
+            assertNull(cancel.preview().projectedWeightPercent());
+            assertEquals(2,kis.requests.size());
+        }
+    }
+
+    private void quote(String code) { quote(code, false); }
+
+    private void price() {
+        kis.reply("""
+                {"rt_cd":"0","output":{"stck_shrn_iscd":"0001A0","stck_prpr":"70000","stck_oprc":"70000",
+                "stck_hgpr":"71000","stck_lwpr":"69000","acml_vol":"32","temp_stop_yn":"N",
+                "stck_mxpr":"90000","stck_llam":"50000"}}
+                """);
+    }
+
+    private void quote(String code, boolean marketPrice) { quote(code, marketPrice, fixed); }
+
+    private void quote(String code, boolean marketPrice, Clock clock) {
+        price();
+        if (marketPrice) kis.reply("""
+                {"rt_cd":"0","output":[{"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
+                 "cntg_vi_hour":"093000","vi_cncl_hour":"093200","vi_cls_code":"N"}]}
+                """);
+        // Generate the KST book time when the shared queue actually hands off this read.
+        kis.reply(() -> """
+                {"rt_cd":"0","output1":{"new_mkop_cls_code":"%s","aspr_acpt_hour":"%s"},
+                "output2":{"stck_shrn_iscd":"0001A0"}}
+                """.formatted(code, java.time.format.DateTimeFormatter.ofPattern("HHmmss")
+                        .withZone(ZoneId.of("Asia/Seoul")).format(clock.instant())));
+    }
+
+    private static Clock budgetClock() {
+        // Keep the real rate limiter, but align the order clock with the stub's HHmmss quotes.
+        // Sub-second HTTP jitter otherwise puts a three-window wait on either side of the cutoff.
+        return Clock.tick(Clock.offset(Clock.systemUTC(), Duration.between(Instant.now(), NOW)), Duration.ofSeconds(1));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {1, 3})
+    void revisionWithRealMarketReadsSharesOneBudgetAndBlocksStaleDispatch(int calls) {
+        openParent(Side.BUY);
+        var request = new MockHttpServletRequest();
+        var login = new AccountSession(owner, true);
+        request.getSession().setAttribute(AccountSession.ATTRIBUTE, login);
+        request.setAttribute(AccountSession.ATTRIBUTE, login);
+        var schedule = new KrxSessions(Map.of(DAY,
+                new KrxSessions.Hours(LocalTime.of(9, 0), LocalTime.of(15, 30))));
+        var clock = budgetClock();
+        try (var queue = new KisRestExecutor(Map.of("shared",
+                new KisRestExecutor.Policy(calls, Duration.ofSeconds(1), 32, Duration.ofSeconds(3))))) {
+            var rest = new KisRestTransport(queue, "shared");
+            var client = kis.reads(resolver, vault, tokens, json, rest);
+            var market = new KrxOrderMarket(new KisQuoteSource(client, schedule), schedule, Optional.of(new Wiring().testFeed()));
+            try (var channels = kis.channels(resolver, vault, tokens, json, clock, rest)) {
+                var server = new LiveOrderController.Server(new Wiring().testServer(channels).rules(),
+                        clock, Duration.ofSeconds(3), channels);
+                var controller = new LiveOrderController(server, market, resolver, journal, database, client);
+                var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.REVISE_LIMIT,
+                        order.symbol(), Side.BUY, 3, 71000L, order.key().clientOrderId());
+                kis.reply("""
+                        {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"Y"}]}
+                        """);
+                quote("20", false, clock);
+                kis.reply(PORTFOLIO);
+                LiveOrderController.Review review;
+                if (calls == 1) {
+                    // Calendar, price, session and portfolio can exhaust the quote age before review.
+                    var stale = assertThrows(IllegalStateException.class,
+                            () -> controller.draft(request, account.id(), terms));
+                    assertEquals("Market unavailable", stale.getMessage());
+                    assertEquals(4, kis.requests.size());
+                    assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET")));
+                    // Isolate submission with a previously reviewed draft. Retain the same shared budget
+                    // for every controller read and the POST reservation in submit.
+                    kis.reply(PORTFOLIO);
+                    var draft = actions(channels).draftForReview(new KisOrder.Revise(
+                            new Key(account, terms.clientOrderId()), DAY, order.key(), new KisOrder.Limit(71000), 3));
+                    review = controller.get(request, account.id(), draft.review().id()).data().review();
+                } else {
+                    review = controller.draft(request, account.id(), terms).data().review();
+                }
+                var confirmed = new LiveOrderController.Confirmation(review, true);
+                kis.reset();
+                quote("20", false, clock);
+                freeCash(3000);
+                quote("20", false, clock);
+                possible(10);
+                accepted(8);
+                if (calls == 1) {
+                    var stale = assertThrows(IllegalStateException.class,
+                            () -> controller.submit(request, account.id(), review.id(), confirmed));
+                    assertEquals("Stale or interrupted market", stale.getMessage());
+                    assertEquals(6, kis.requests.size());
+                    assertTrue(kis.requests.getLast().contains("TTTC0084R"));
+                    assertBlocked(review.id());
+                } else {
+                    assertEquals(State.OPEN, controller.submit(request, account.id(), review.id(), confirmed).data().state());
+                    assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST")).count());
+                }
+            }
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"1,3,false", "2,3,false", "3,2,false", "3,3,true"})
+    void liveStartupChecksActualOrderLaneBeforeAnyRead(int calls, int seconds, boolean supported) {
+        try (var queue = new KisRestExecutor(Map.of("shared",
+                new KisRestExecutor.Policy(calls, Duration.ofSeconds(1), 32, Duration.ofSeconds(3))));
+             var channels = kis.channels(resolver, vault, tokens, json, fixed, new KisRestTransport(queue, "shared"))) {
+            var server = new LiveOrderController.Server(wired.rules(), fixed, Duration.ofSeconds(seconds), channels);
+            new ApplicationContextRunner()
+                    .withPropertyValues("spring.profiles.active=local", "orders.live.enabled=true")
+                    .withBean(LiveOrderController.class, () ->
+                            new LiveOrderController(server, marketData, resolver, journal, database, reads))
+                    .run(context -> {
+                        if (supported) {
+                            assertNull(context.getStartupFailure());
+                            assertNotNull(context.getBean(LiveOrderController.class));
+                        } else {
+                            Throwable failure = context.getStartupFailure();
+                            assertNotNull(failure);
+                            while (failure.getCause() != null) failure = failure.getCause();
+                            assertInstanceOf(IllegalStateException.class, failure);
+                            assertTrue(failure.getMessage().contains("KIS_REST_CALLS_PER_SECOND"));
+                        }
+                        assertTrue(kis.requests.isEmpty());
+                    });
+        }
+    }
+
+    // Direct construction deliberately skips Spring startup to retain the original 1/s failure
+    // as a regression test for the independent, last-moment freshness checks.
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {1, 3})
+    void newLimitBuyWithSharedRestBudget(int calls) {
+        var request = new MockHttpServletRequest("POST", "/");
+        var login = new AccountSession(owner, true);
+        request.getSession().setAttribute(AccountSession.ATTRIBUTE, login);
+        request.setAttribute(AccountSession.ATTRIBUTE, login);
+        var schedule = new KrxSessions(Map.of(DAY,
+                new KrxSessions.Hours(LocalTime.of(9, 0), LocalTime.of(15, 30))));
+        var clock = budgetClock();
+        try (var queue = new KisRestExecutor(Map.of("shared",
+                new KisRestExecutor.Policy(calls, Duration.ofSeconds(1), 32, Duration.ofSeconds(3))))) {
+            var rest = new KisRestTransport(queue, "shared");
+            var client = kis.reads(resolver, vault, tokens, json, rest);
+            var market = new KrxOrderMarket(new KisQuoteSource(client, schedule), schedule, Optional.of(new Wiring().testFeed()));
+            try (var channels = kis.channels(resolver, vault, tokens, json, clock, rest)) {
+                var server = new LiveOrderController.Server(wired.rules(),
+                        clock, Duration.ofSeconds(3), channels);
+                var controller = new LiveOrderController(server, market, resolver, journal, database, client);
+                var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.LIMIT,
+                        order.symbol(), Side.BUY, 1, 70000L, null);
+                kis.reply(PORTFOLIO);
+                var review = controller.draft(request, account.id(), terms).data().review();
+                var confirmed = new LiveOrderController.Confirmation(review, true);
+                kis.reset();
+                kis.reply("""
+                        {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"Y"}]}
+                        """);
+                quote("20", false, clock);
+                capacity(10, 10);
+                quote("20", false, clock);
+                accepted(7);
+                if (calls == 1) {
+                    var stale = assertThrows(IllegalStateException.class,
+                            () -> controller.submit(request, account.id(), review.id(), confirmed));
+                    assertEquals("Stale or interrupted market", stale.getMessage());
+                    assertEquals(7, kis.requests.size());
+                    assertBlocked(review.id());
+                } else {
+                    assertEquals(State.OPEN, controller.submit(request, account.id(), review.id(), confirmed).data().state());
+                    assertEquals(7, kis.requests.stream().filter(r -> r.startsWith("GET")).count());
+                    assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST")).count());
+                }
+            }
+        }
+    }
+
+    private LiveOrderController viController(MockHttpServletRequest request) {
+        var login = new AccountSession(owner, true);
+        request.getSession().setAttribute(AccountSession.ATTRIBUTE, login);
+        request.setAttribute(AccountSession.ATTRIBUTE, login);
+        // Do not share the cached trading day with other tests.
+        var schedule = new KrxSessions(Map.of(DAY,
+                new KrxSessions.Hours(LocalTime.of(9, 0), LocalTime.of(15, 30))));
+        var market = new KrxOrderMarket(new KisQuoteSource(reads, schedule), schedule, Optional.of(new Wiring().testFeed()));
+        kis.reply("""
+                {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"Y"}]}
+                """);
+        return new LiveOrderController(wired, market, resolver, journal, database, reads);
+    }
+
+    @Test void marketDraftDistinguishesNoHistoryFromIncompleteOrInvalidEvidence() {
+        var request = new MockHttpServletRequest();
+        openParent(Side.SELL);
+        var controller = viController(request);
+        String released = """
+                {"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
+                 "cntg_vi_hour":"093000","vi_cncl_hour":"093200","vi_cls_code":"N"}
+                """;
+        record Snapshot(String rows, String continuation, String error, boolean noHistory) {}
+        for (var sample : List.of(
+                new Snapshot("[]", "", "VI_UNCONFIRMED", true),
+                new Snapshot("null", "", "VI_UNCONFIRMED", false),
+                new Snapshot("[{}," + released + "]", "", "VI_UNCONFIRMED", false),
+                new Snapshot("[" + released + "]", "M", "VI_UNCONFIRMED", false),
+                new Snapshot("[" + released.replace("093200","000000").replace("N","Y") + "]",
+                        "", "VI_ACTIVE", false))) {
+            price();
+            kis.reply(200, "{\"rt_cd\":\"0\",\"output\":" + sample.rows() + "}", sample.continuation());
+            var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.REVISE_MARKET,
+                    order.symbol(), Side.SELL, 2, null, order.key().clientOrderId());
+            var blocked = assertThrows(KrxOrderMarket.InterruptedMarket.class,
+                    () -> controller.draft(request, account.id(), terms));
+            var error = controller.interrupted(blocked);
+            assertEquals(409, error.status());
+            assertEquals(sample.error(), error.code());
+            assertEquals(sample.noHistory(), error.message().contains("이력이 없어"));
+            assertTrue(kis.requests.getLast().contains("FHPST01390000"));
+            assertTrue(kis.requests.getLast().contains("FID_INPUT_ISCD=0001A0"));
+            assertTrue(kis.requests.getLast().contains("FID_INPUT_DATE_1=20261224"));
+        }
+        assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST")));
+    }
+
+    @Test void marketDispatchDoesNotReuseReleaseWhenLastViReadIsEmpty() {
+        var request = new MockHttpServletRequest();
+        var controller = viController(request);
+        var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.MARKET,
+                order.symbol(), Side.SELL, 2, null, null);
+        quote("20", true);
+        kis.reply(PORTFOLIO);
+        var review = controller.draft(request, account.id(), terms).data().review();
+        quote("20", true);
+        sellingPower();
+        price();
+        kis.reply("""
+                {"rt_cd":"0","output":[]}
+                """);
+        var confirmed = new LiveOrderController.Confirmation(review, true);
+        var blocked = assertThrows(KrxOrderMarket.InterruptedMarket.class,
+                () -> controller.submit(request, account.id(), review.id(), confirmed));
+        assertEquals("VI_UNCONFIRMED", controller.interrupted(blocked).code());
+        assertEquals(3, kis.requests.stream().filter(r -> r.contains("FHPST01390000")).count());
+        assertBlocked(review.id());
+    }
+
+    @Test void swaggerDocumentsViConflictsOnBothMarketOrderSteps() throws Exception {
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn();
+        var paths = json.readTree(result.getResponse().getContentAsByteArray()).path("paths");
+        for (String suffix : List.of("/drafts", "/{id}/submit")) {
+            var responses = paths.path("/api/accounts/{accountId}/live-orders" + suffix).at("/post/responses");
+            assertTrue(responses.has("200"));
+            var conflict = responses.path("409");
+            assertEquals("#/components/schemas/ApiError",
+                    conflict.at("/content/application~1json/schema/$ref").asString());
+            String description = conflict.path("description").asString();
+            for (String detail : List.of("VI_ACTIVE", "VI_UNCONFIRMED", "output=[]", "발동 중", "당일 이력"))
+                assertTrue(description.contains(detail), suffix + " missing " + detail);
+        }
+    }
+
+    private void assertViConflicts(MockHttpSession session, AccountSession member, String path, String body)
+            throws Exception {
+        for (boolean active : List.of(false, true)) {
+            price();
+            kis.reply(active ? """
+                    {"rt_cd":"0","output":[{"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
+                     "cntg_vi_hour":"093000","vi_cncl_hour":"000000","vi_cls_code":"Y"}]}
+                    """ : """
+                    {"rt_cd":"0","output":[]}
+                    """);
+            mvc.perform(post(path).session(session).header("X-CSRF-TOKEN",member.csrfToken())
+                    .contentType("application/json").content(body)).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.status").value(409))
+                    .andExpect(jsonPath("$.code").value(active ? "VI_ACTIVE" : "VI_UNCONFIRMED"));
+            assertTrue(kis.requests.getLast().contains("FHPST01390000"));
+            assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST")));
+        }
+    }
+
     @Test void liveApiChecksSessionCsrfExactTermsAndExplicitConfirmationBeforeMarketPost() throws Exception {
         var session = new MockHttpSession();
         var member = new AccountSession(owner, true);
@@ -601,8 +986,23 @@ class KisOrderFlowTest {
                 .andExpect(status().isUnauthorized());
         mvc.perform(post(endpoint+"/drafts").session(session).contentType("application/json").content(terms))
                 .andExpect(status().isForbidden());
+        assertTrue(kis.requests.isEmpty());
+        kis.reply("""
+                {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"Y"}]}
+                """);
+        assertViConflicts(session, member, endpoint+"/drafts", terms);
+        assertEquals(5,kis.requests.size()); // Calendar plus two price/VI pairs.
+        assertTrue(kis.requests.getFirst().contains("BASS_DT=20261224"));
+        assertTrue(kis.requests.getFirst().contains("CTCA0903R"));
+        kis.reset();
+        quote("20", true);
+        kis.reply(PORTFOLIO);
         var result = mvc.perform(post(endpoint+"/drafts").session(session).header("X-CSRF-TOKEN",member.csrfToken())
                 .contentType("application/json").content(terms)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.review.estimatedPrice").value(70000))
+                .andExpect(jsonPath("$.data.review.riskPrice").value(90000))
+                .andExpect(jsonPath("$.data.review.expectedAmount").value(140000))
+                .andExpect(jsonPath("$.data.review.projectedWeightPercent").value(21))
                 .andExpect(jsonPath("$.data.state").value("DRAFT")).andReturn();
         var review = json.readTree(result.getResponse().getContentAsString()).at("/data/review");
         var path = endpoint + "/" + review.path("id").asString();
@@ -611,8 +1011,14 @@ class KisOrderFlowTest {
             mvc.perform(post(path+"/submit").session(session).header("X-CSRF-TOKEN",member.csrfToken())
                     .contentType("application/json").content(invalid)).andExpect(status().isConflict());
         }
-        assertTrue(kis.requests.isEmpty());
+        assertEquals(4,kis.requests.size());
+        assertTrue(kis.requests.get(2).contains("FHKST01010200"));
+        assertTrue(kis.requests.get(2).contains("FID_COND_MRKT_DIV_CODE=J"));
+        assertViConflicts(session, member, path+"/submit", body);
+        kis.reset();
+        quote("20", true);
         sellingPower();
+        quote("20", true);
         accepted(7);
         mvc.perform(post(path+"/submit").session(session).header("X-CSRF-TOKEN",member.csrfToken())
                 .contentType("application/json").content(body)).andExpect(status().isOk())
@@ -621,7 +1027,28 @@ class KisOrderFlowTest {
                 .andExpect(jsonPath("$.data.review.terms.side").value("SELL"));
         mvc.perform(post(path+"/submit").session(session).header("X-CSRF-TOKEN",member.csrfToken())
                 .contentType("application/json").content(body)).andExpect(status().isConflict());
-        assertEquals(2,kis.requests.size());
+        assertEquals(8,kis.requests.size());
+        assertEquals(2,kis.requests.stream().filter(x -> x.contains("FHPST01390000")).count());
+        assertTrue(kis.requests.getLast().contains("TTTC0011U"));
+
+        // A second order enters closing auction while the capacity read is in progress.
+        var limit = """
+                {"clientOrderId":"%s","tradingDay":"2026-12-24","kind":"LIMIT",
+                 "symbol":"0001A0","side":"SELL","quantity":2,"limitPrice":70000}
+                """.formatted(UUID.randomUUID());
+        kis.reply(MockKisConfig.EMPTY);
+        var draft = mvc.perform(post(endpoint+"/drafts").session(session).header("X-CSRF-TOKEN",member.csrfToken())
+                .contentType("application/json").content(limit)).andExpect(status().isOk()).andReturn();
+        var limitReview = json.readTree(draft.getResponse().getContentAsString()).at("/data/review");
+        quote("20");
+        sellingPower();
+        quote("21");
+        mvc.perform(post(endpoint+"/"+limitReview.path("id").asString()+"/submit").session(session)
+                .header("X-CSRF-TOKEN",member.csrfToken()).contentType("application/json")
+                .content("{\"review\":"+limitReview+",\"confirmed\":true}")).andExpect(status().isConflict());
+        assertEquals(1,kis.requests.stream().filter(x -> x.startsWith("POST ")).count());
+        assertEquals(0,kis.requests.stream().filter(x -> x.contains("CTCA0903R")).count());
+        assertTrue(kis.requests.getLast().contains("FHKST01010200"));
     }
 
     @Test void encryptedMarketExecutionReconcilesRestAndPersistsPartialFill() throws Exception {

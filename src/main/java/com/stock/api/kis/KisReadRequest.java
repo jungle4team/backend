@@ -1,11 +1,22 @@
 package com.stock.api.kis;
 
+import com.stock.api.market.quote.KisQuotes.Endpoint;
+import java.util.Map;
+import tools.jackson.databind.JsonNode;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 
 /** 허용된 읽기 작업만 추가한다. 호출자는 호스트, URL, 거래 ID, 인증 헤더를 지정할 수 없다. */
 public sealed interface KisReadRequest<T> {
     T execute(KisReadSession session);
+
+    record QuotePage(Endpoint endpoint, Map<String, String> query) implements KisReadRequest<JsonNode> {
+        public QuotePage { query = Map.copyOf(query); }
+
+        @Override public JsonNode execute(KisReadSession session) {
+            return session.quote(this);
+        }
+    }
 
     record Balance() implements KisReadRequest<KisBalanceClient.Balance> {
         @Override public KisBalanceClient.Balance execute(KisReadSession session) {

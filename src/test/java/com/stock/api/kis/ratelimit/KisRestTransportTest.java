@@ -43,6 +43,13 @@ class KisRestTransportTest {
 
     @AfterEach void close() { executor.close(); }
 
+    @Test void sharedRateOnlyChangesWithAnExplicitPositiveSetting() {
+        assertEquals(new Policy(1, WINDOW, 32, Duration.ofSeconds(3)), KisRestTransport.sharedPolicy(null));
+        assertEquals(3, KisRestTransport.sharedPolicy("3").calls());
+        for (var value : new String[]{"", "0", "-1", "1.5", "invalid", "2147483648"})
+            assertThrows(IllegalArgumentException.class, () -> KisRestTransport.sharedPolicy(value));
+    }
+
     private void advance() {
         now.addAndGet(WINDOW.toNanos());
         executor.clockAdvanced();

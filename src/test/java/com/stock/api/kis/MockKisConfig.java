@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Base64;
 import java.util.List;
+import java.util.function.Supplier;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -37,7 +38,7 @@ public class MockKisConfig {
     }
 
     public static class Stub implements AutoCloseable {
-        private record Reply(int status, String body, String continuation) {}
+        private record Reply(int status, Supplier<String> body, String continuation) {}
         private final LinkedBlockingQueue<Reply> replies = new LinkedBlockingQueue<>();
         public final List<String> requests = new CopyOnWriteArrayList<>();
         private final HttpServer server;
@@ -55,11 +56,11 @@ public class MockKisConfig {
                             + " " + headers.getFirst("authorization")
                             + " " + new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
                     var reply = replies.poll();
-                    if (reply == null) reply = new Reply(500, "{}", "");
+                    if (reply == null) reply = new Reply(500, () -> "{}", "");
                     if (!reply.continuation.isEmpty()) {
                         exchange.getResponseHeaders().set("tr_cont", reply.continuation);
                     }
-                    byte[] body = reply.body.getBytes(StandardCharsets.UTF_8);
+                    byte[] body = reply.body.get().getBytes(StandardCharsets.UTF_8);
                     exchange.sendResponseHeaders(reply.status, body.length);
                     exchange.getResponseBody().write(body);
                 }
@@ -69,7 +70,10 @@ public class MockKisConfig {
 
         public void reply(String body) { reply(200, body, ""); }
         public void reply(int status, String body, String continuation) {
-            replies.add(new Reply(status, body, continuation));
+            replies.add(new Reply(status, () -> body, continuation));
+        }
+        public void reply(Supplier<String> body) {
+            replies.add(new Reply(200, body, ""));
         }
         public KisOrderChannels channels(com.stock.api.auth.KisAccountResolver resolver, KisVault vault,
                                          KisTokenProvider tokens, ObjectMapper json, java.time.Clock clock) {

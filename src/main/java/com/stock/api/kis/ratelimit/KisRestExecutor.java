@@ -68,6 +68,12 @@ public final class KisRestExecutor implements AutoCloseable {
         lanes.values().forEach(lane -> Thread.startVirtualThread(lane::run));
     }
 
+    Policy policy(String alias) {
+        Lane lane = lanes.get(alias);
+        if (lane == null) throw new IllegalArgumentException("Unknown KIS alias");
+        return lane.policy;
+    }
+
     /** Start exactly one non-blocking HTTP exchange per supplier invocation. */
     public <T> Ticket<T> submit(String alias, Priority priority, Duration maxWait,
             Supplier<? extends CompletionStage<T>> start) {

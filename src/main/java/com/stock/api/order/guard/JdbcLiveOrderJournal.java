@@ -37,6 +37,10 @@ public final class JdbcLiveOrderJournal implements LiveOrderJournal {
 
     /** The authenticated principal and owned account must come from server-side access checks. */
     public Draft saveDraft(long authenticatedUserId, BrokerAccount ownedAccount, Draft draft) {
+        return saveDraft(authenticatedUserId, ownedAccount, draft, LiveOrderPreview.NONE);
+    }
+
+    public Draft saveDraft(long authenticatedUserId, BrokerAccount ownedAccount, Draft draft, LiveOrderPreview preview) {
         var order = draft.order();
         if (draft.userId() != authenticatedUserId || !order.key().account().equals(ownedAccount))
             throw new SecurityException("Wrong draft owner or account");
@@ -45,11 +49,12 @@ public final class JdbcLiveOrderJournal implements LiveOrderJournal {
         return tx.execute(status -> {
             int inserted = db.update("""
                     INSERT INTO live_orders(id,user_id,account_id,client_order_id,trading_day,symbol,
-                        side,quantity,limit_price,created_at,created_submicro,state)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,'DRAFT') ON CONFLICT DO NOTHING
+                        side,quantity,limit_price,created_at,created_submicro,state,estimated_price,projected_weight_percent)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,'DRAFT',?,?) ON CONFLICT DO NOTHING
                     """, draft.id(), authenticatedUserId, ownedAccount.id(), order.key().clientOrderId(),
                     order.tradingDay(), order.symbol(), order.side().name(), order.quantity(), order.limitPrice(),
-                    Timestamp.from(draft.createdAt().truncatedTo(ChronoUnit.MICROS)), draft.createdAt().getNano() % 1000);
+                    Timestamp.from(draft.createdAt().truncatedTo(ChronoUnit.MICROS)), draft.createdAt().getNano() % 1000,
+                    preview.estimatedPrice(), preview.projectedWeightPercent());
             if (inserted == 1) {
                 event(draft.id(), "DRAFT");
                 return draft;

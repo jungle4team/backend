@@ -2,6 +2,7 @@ package com.stock.api.kis;
 
 import com.stock.api.market.candle.CandleStore;
 import com.stock.api.market.candle.CandleTimeline;
+import com.stock.api.market.candle.MinuteCandle;
 import com.stock.api.market.model.*;
 import com.stock.api.market.recovery.MarketRecovery;
 import com.stock.api.market.recovery.MarketRecovery.*;
@@ -93,6 +94,26 @@ public final class KisMarketProvider implements MarketDataProvider {
         return candles;
     }
 
+    // Only sample subscription state under the provider lock. History and persistence run outside it.
+    synchronized long candleGeneration(SubscriptionKey key) {
+        var market = key.market();
+        var slot = slots.get(new KisFrames.Route(market.symbol(), market.venue(), Channel.TRADE));
+        return !closed && slot != null && slot.key.equals(key) && slot.current()
+                && slot.recovery.isCurrent(slot.local) ? slot.generation : 0;
+    }
+
+    synchronized Optional<MinuteCandle> currentMinute(MarketKey market) {
+        var slot = slots.get(new KisFrames.Route(market.symbol(), market.venue(), Channel.TRADE));
+        if (slot == null || slot.series == null || !market.equals(slot.key.market())) return Optional.empty();
+        var latest = slot.series.preview();
+        return latest != null && latest.generation() == candleGeneration(slot.key)
+                ? Optional.of(latest.candle()) : Optional.empty();
+    }
+
+    void publishMinute(MarketCandle event) {
+        if (event.generation() == candleGeneration(event.key())) publisher.publishEvent(event);
+    }
+
     synchronized void bindExecutions(KisCredentials credentials, KisExecutionSession session,
                                      BooleanSupplier activeAccount) {
         if (closed || executions != null || !slots.isEmpty() || active != null
@@ -162,8 +183,8 @@ public final class KisMarketProvider implements MarketDataProvider {
         };
     }
 
-    private boolean eligible(MarketKey market) {
-        if (market.venue() != MarketKey.Venue.KRX) return false;
+    synchronized boolean eligible(MarketKey market) {
+        if (closed || market.venue() != MarketKey.Venue.KRX || !market.tradingDay().equals(LocalDate.now(clock))) return false;
         var trades = slots.get(new KisFrames.Route(market.symbol(), market.venue(), Channel.TRADE));
         var books = slots.get(new KisFrames.Route(market.symbol(), market.venue(), Channel.BOOK));
         return trades != null && books != null && trades.regular() && books.regular() && books.twoSided
@@ -266,7 +287,7 @@ public final class KisMarketProvider implements MarketDataProvider {
         Slot(KisFrames.Route route, SubscriptionKey key) {
             this.route = route;
             this.key = key;
-            series = candles != null && key.channel() == Channel.TRADE ? candles.new Series(key.market()) : null;
+            series = candles != null && key.channel() == Channel.TRADE ? candles.new Series(key) : null;
             recovery = new MarketRecovery(policy, millis, key.market().tradingDay(), key.channel(), clock);
         }
 

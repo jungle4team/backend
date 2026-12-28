@@ -1,5 +1,6 @@
 package com.stock.api.market.web;
 
+import com.stock.api.market.stream.MarketCandle;
 import com.stock.api.market.stream.MarketEvent;
 import com.stock.api.market.subscription.MarketGap;
 import java.io.IOException;
@@ -66,6 +67,10 @@ final class MarketWebSocket extends TextWebSocketHandler implements AutoCloseabl
 
     // Publishers hold the provider lock. Never call into the chart or write to a socket here.
     @EventListener public void quote(MarketEvent event) {
+        tabs.values().forEach(tab -> tab.offer(event.key(), event));
+    }
+
+    @EventListener public void candle(MarketCandle event) {
         tabs.values().forEach(tab -> tab.offer(event.key(), event));
     }
 

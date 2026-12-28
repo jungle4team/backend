@@ -1,0 +1,166 @@
+package com.stock.api.auth;
+
+import com.stock.api.kis.KisAuthenticatedClient;
+import com.stock.api.kis.KisReadRequest;
+import com.stock.api.kis.LiveMarketHealth;
+import com.stock.api.market.model.MarketKey;
+import com.stock.api.market.model.MarketPhase;
+import com.stock.api.market.quote.KisQuoteSource;
+import com.stock.api.market.quote.KrxSessions;
+import com.stock.api.order.guard.LiveOrderGuard.Market;
+import com.stock.api.order.port.OrderGateway.BrokerAccount;
+import java.time.*;
+import java.util.*;
+import java.util.function.Supplier;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+
+import static com.stock.api.auth.KrxOrderMarket.ViBlock.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class KrxOrderMarketTest {
+    private static final LocalDate DAY = LocalDate.of(2026,12,24);
+    private static final ZoneId KST = ZoneId.of("Asia/Seoul");
+    private static final MarketKey KEY = new MarketKey("0001A0",MarketKey.Venue.KRX,DAY);
+    private static final BrokerAccount ACCOUNT = new BrokerAccount(11);
+    private final ObjectMapper json = new ObjectMapper();
+    private String openDay = "Y", code = "20", halt = "N", bookTime = "100000";
+    private String priceDate = "20261224", bookDate = "20261224";
+    private String viRows = "[]";
+    private boolean marketPrice;
+    private boolean connected = true;
+    private int calls;
+    private KrxSessions sessions = new KrxSessions(Map.of(DAY,
+            new KrxSessions.Hours(LocalTime.of(10,0),LocalTime.of(14,0))));
+
+    private final KisAuthenticatedClient reads = new KisAuthenticatedClient() {
+        @SuppressWarnings("unchecked")
+        public <T> T executeRead(long user, long account, KisReadRequest<T> request) {
+            assertEquals(35,user);
+            assertEquals(11,account);
+            calls++;
+            var page = assertInstanceOf(KisReadRequest.QuotePage.class,request);
+            return (T) json.readTree(switch (page.endpoint()) {
+                case HOLIDAY -> """
+                        {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"%s","bzdy_yn":"Y"}]}
+                        """.formatted(openDay);
+                case VI -> "{\"rt_cd\":\"0\",\"output\":" + viRows + "}";
+                case PRICE -> """
+                        {"rt_cd":"0","output":{"stck_shrn_iscd":"0001A0","stck_prpr":"70500","stck_oprc":"70000",
+                        "stck_hgpr":"71000","stck_lwpr":"66000","acml_vol":"10","stck_mxpr":"90000",
+                        "stck_llam":"50000","temp_stop_yn":"%s","stck_bsop_date":"%s"}}
+                        """.formatted(halt,priceDate);
+                case SESSION -> """
+                        {"rt_cd":"0","output1":{"new_mkop_cls_code":"%s","aspr_acpt_hour":"%s"},
+                        "output2":{"stck_shrn_iscd":"0001A0","stck_bsop_date":"%s"}}
+                        """.formatted(code,bookTime,bookDate);
+                default -> throw new AssertionError();
+            });
+        }
+    };
+
+    private Supplier<Market> prepare(MarketKey key, LocalTime time) {
+        var clock = Clock.fixed(DAY.atTime(time).atZone(KST).toInstant(),ZoneOffset.UTC);
+        var rules = new LiveOrderController.Rules() {
+            public boolean locked(long user, BrokerAccount target) { return false; }
+            public LiveOrderController.Limits limits(long user, BrokerAccount target, MarketKey instrument, long limit) {
+                return new LiveOrderController.Limits(true,100,50);
+            }
+        };
+        LiveMarketHealth health = (user, account, market) ->
+                connected && user == 35 && account == ACCOUNT.id() && KEY.equals(market);
+        var service = new KrxOrderMarket(new KisQuoteSource(reads,sessions),sessions,Optional.of(health));
+        if (marketPrice) return service.prepareMarketPrice(35,ACCOUNT,key,
+                new LiveOrderController.Server(rules,clock,Duration.ofSeconds(3),null));
+        return service.prepare(35,ACCOUNT,key,70000,
+                new LiveOrderController.Server(rules,clock,Duration.ofSeconds(3),null));
+    }
+
+    private Market at(int hour, int minute, int second) {
+        return prepare(KEY,LocalTime.of(hour,minute,second)).get();
+    }
+
+    @Test void usesSeoulSchedulePriceBoundsAndChecksFeedAgainAfterWaiting() {
+        var prepared = prepare(KEY, LocalTime.of(10,0));
+        var market = prepared.get();
+        assertEquals(MarketPhase.REGULAR,market.phase());
+        assertEquals(70500,market.lastPrice());
+        assertEquals(50000,market.minPrice());
+        assertEquals(90000,market.maxPrice());
+        assertEquals(Instant.parse("2026-12-24T05:00:00Z"),market.sessionEnd());
+        connected = false;
+        assertThrows(IllegalStateException.class,prepared::get);
+        assertEquals(3,calls);
+    }
+
+    @ParameterizedTest @ValueSource(strings={"N","", "?"})
+    void closedOrMissingCalendarStopsBeforePrice(String flag) {
+        openDay = flag;
+        assertThrows(IllegalStateException.class,() -> at(10,0,0));
+        assertEquals(1,calls);
+    }
+
+    @Test void delayedOpeningEarlyClosingAndMissingScheduleDoNotUseDefaultTimes() {
+        assertThrows(IllegalStateException.class,() -> at(9,59,59));
+        assertThrows(IllegalStateException.class,() -> at(14,0,0));
+        sessions = new KrxSessions(Map.of());
+        assertThrows(IllegalStateException.class,() -> at(10,0,0));
+        assertEquals(3,calls);
+    }
+
+    @ParameterizedTest @ValueSource(strings={"10","21","30","49","00",""})
+    void calendarAloneCannotAuthorizeTrading(String phase) {
+        code = phase;
+        assertThrows(IllegalStateException.class,() -> at(10,0,0));
+    }
+
+    @Test void rejectsStaleFutureAndUndatedTimeWithoutCurrentFeed() {
+        assertThrows(IllegalStateException.class,() -> at(10,0,3));
+        bookTime = "100001";
+        assertThrows(IllegalStateException.class,() -> at(10,0,0));
+        bookTime = "";
+        assertThrows(IllegalStateException.class,() -> at(10,0,0));
+        bookTime = "100000";
+        priceDate = bookDate = "";
+        connected = false;
+        assertThrows(IllegalStateException.class,() -> at(10,0,0));
+    }
+
+    @Test void rejectsWrongDayVenueHaltAndInconsistentBusinessDates() {
+        for (var key : List.of(new MarketKey(KEY.symbol(),MarketKey.Venue.NXT,DAY),
+                new MarketKey(KEY.symbol(),MarketKey.Venue.KRX,DAY.minusDays(1))))
+            assertThrows(IllegalStateException.class,() -> prepare(key,LocalTime.of(10,0)));
+        assertEquals(0,calls);
+        halt = "Y";
+        assertThrows(IllegalStateException.class,() -> at(10,0,0));
+        halt = "";
+        assertThrows(IllegalStateException.class,() -> at(10,0,0));
+        halt = "N";
+        priceDate = "20261223";
+        assertThrows(IllegalStateException.class,() -> at(10,0,0));
+        priceDate = "";
+        bookDate = "20261223";
+        assertThrows(IllegalStateException.class,() -> at(10,0,0));
+    }
+
+    @Test void marketPriceRequiresCurrentExplicitReleaseAndDoesNotReuseThePreviousObservation() {
+        marketPrice = true;
+        assertEquals(NO_HISTORY, assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).reason);
+        String row = """
+                [{"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
+                 "cntg_vi_hour":"093000","vi_cncl_hour":"%s","vi_cls_code":"%s"}]
+                """;
+        viRows = row.formatted("093200","N");
+        assertTrue(at(10,0,0).allowed());
+        viRows = row.formatted("000000","Y");
+        assertEquals(ACTIVE, assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).reason);
+        viRows = row.formatted("000000","N");
+        assertEquals(UNCONFIRMED, assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).reason);
+        viRows = row.formatted("093200","N").replace("0001A0","005930");
+        assertEquals(UNCONFIRMED, assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).reason);
+        marketPrice = false;
+        assertTrue(at(10,0,0).allowed());
+    }
+}

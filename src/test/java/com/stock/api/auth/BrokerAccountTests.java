@@ -109,6 +109,34 @@ class BrokerAccountTests {
         return json.readTree(response.getContentAsByteArray()).path("data").path("accountId").asLong();
     }
 
+    @Test void authenticatedQuoteRoutesUseTheOwnersKisAccountAndReuseOnlyExchangeDates() throws Exception {
+        var url = "/api/stocks/0001A0/market-calendar?venue=KRX";
+        mvc.perform(get(url)).andExpect(status().isUnauthorized());
+        mvc.perform(get(url).session(session(member(false)))).andExpect(status().isForbidden());
+        link();
+        kis.reset();
+        var today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+        kis.reply("""
+                {"rt_cd":"0","output":[{"bass_dt":"%s","opnd_yn":"N","bzdy_yn":"Y"}]}
+                """.formatted(today.format(DateTimeFormatter.BASIC_ISO_DATE)));
+        for (int i=0; i<2; i++)
+            mvc.perform(get(url).session(session(member))).andExpect(status().isOk())
+                    .andExpect(header().string("Cache-Control","no-store"))
+                    .andExpect(jsonPath("$.data.date").value(today.toString()))
+                    .andExpect(jsonPath("$.data.openDay").value(false));
+        mvc.perform(get(url).session(session(member(true)))).andExpect(status().isNotFound());
+        assertEquals(1,kis.requests.size());
+        assertTrue(kis.requests.getFirst().contains("chk-holiday"));
+        kis.reply("""
+                {"rt_cd":"0","output1":{"aspr_acpt_hour":"100000","new_mkop_cls_code":"21"},
+                "output2":{"stck_shrn_iscd":"0001A0"}}
+                """);
+        mvc.perform(get("/api/stocks/0001A0/market-status?venue=KRX").session(session(member)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.phase").value("CLOSING"));
+        assertTrue(kis.requests.getLast().contains("FID_INPUT_ISCD=0001A0"));
+        assertTrue(kis.requests.getLast().contains("Bearer sample-token"));
+    }
+
     @Test void sessionConsentCsrfAndInputAreRequiredBeforeKis() throws Exception {
         mvc.perform(get(API).param("userId", "1")).andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("UNAUTHORIZED"));
