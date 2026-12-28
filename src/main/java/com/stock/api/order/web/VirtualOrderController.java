@@ -2,12 +2,12 @@ package com.stock.api.order.web;
 
 import com.stock.api.common.response.ApiError;
 import com.stock.api.common.response.ApiResponse;
-import com.stock.api.market.model.StockSymbol;
 import com.stock.api.order.application.OrderDraft.Terms;
 import com.stock.api.order.application.OrderJournal.Entry;
 import com.stock.api.order.application.VirtualOrderService;
 import com.stock.api.order.port.OrderGateway.*;
 import io.swagger.v3.oas.annotations.Operation;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.*;
 import org.springframework.context.annotation.Profile;
@@ -21,7 +21,14 @@ import org.springframework.web.bind.annotation.*;
 public final class VirtualOrderController {
     public record Approval(Terms terms, boolean confirmed) {}
     public record View(UUID id, Terms terms, Instant expiresAt, State state, boolean cancelPending,
-                       long filledQuantity, long remainingQuantity, List<Execution> executions, Rejection rejection) {
+                       long filledQuantity, long remainingQuantity, List<Execution> executions, Rejection rejection,
+                       long expectedAmount, BigDecimal projectedWeightPercent) {
+        public View(UUID id, Terms terms, Instant expiresAt, State state, boolean cancelPending,
+                    long filledQuantity, long remainingQuantity, List<Execution> executions, Rejection rejection) {
+            this(id, terms, expiresAt, state, cancelPending, filledQuantity, remainingQuantity, executions,
+                    rejection, Math.multiplyExact(terms.limitPrice(), terms.quantity()), null);
+        }
+
         static View of(Entry e) {
             var d = e.draft();
             var o = d.order();
@@ -29,7 +36,8 @@ public final class VirtualOrderController {
             var r = e.receipt();
             return new View(d.id(), terms, d.expiresAt(), e.state(), e.cancelPending(),
                     r == null ? 0 : r.filledQuantity(), r == null ? 0 : r.remainingQuantity(),
-                    r == null ? List.of() : r.executions(), r == null ? null : r.rejection().orElse(null));
+                    r == null ? List.of() : r.executions(), r == null ? null : r.rejection().orElse(null),
+                    d.expectedAmount(), d.projectedWeightPercent());
         }
     }
 
@@ -37,24 +45,16 @@ public final class VirtualOrderController {
 
     public VirtualOrderController(VirtualOrderService service) { this.service = service; }
 
-    private static Terms validate(Terms terms) {
-        if (terms == null || terms.clientOrderId() == null || terms.side() == null
-                || !StockSymbol.valid(terms.symbol()) || terms.limitPrice() <= 0 || terms.quantity() <= 0
-                || terms.quantity() > Long.MAX_VALUE / terms.limitPrice())
-            throw new IllegalArgumentException("Invalid terms");
-        return terms;
-    }
-
     @PostMapping("/drafts")
     @Operation(summary = "가상 지정가 주문 초안 생성", tags = "가상 주문")
     public ApiResponse<View> draft(@RequestBody Terms terms) {
-        return new ApiResponse<>(View.of(service.draft(validate(terms))));
+        return new ApiResponse<>(View.of(service.draft(Terms.validate(terms))));
     }
 
     @PostMapping("/{id}/submit")
     @Operation(summary = "최종 확인한 가상 주문 제출", tags = "가상 주문")
     public ApiResponse<View> submit(@PathVariable UUID id, @RequestBody Approval approval) {
-        return new ApiResponse<>(View.of(service.submit(id, validate(approval.terms()), approval.confirmed())));
+        return new ApiResponse<>(View.of(service.submit(id, approval.terms(), approval.confirmed())));
     }
 
     @GetMapping("/{id}")

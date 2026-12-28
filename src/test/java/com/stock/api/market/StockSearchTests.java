@@ -5,8 +5,13 @@ import static com.stock.api.market.KisStockMaster.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+import com.stock.api.market.model.MarketKey;
+import com.stock.api.order.application.OrderDraft;
+import com.stock.api.order.port.OrderGateway.Side;
+import com.stock.api.order.port.OrderGateway.VirtualAccount;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,6 +29,7 @@ class StockSearchTests {
     @Autowired JdbcTemplate db;
     @Autowired StockMasterStore store;
     @Autowired EtfProfiles etfs;
+    @Autowired StockCatalog catalog;
     private static final LocalDate DATE = LocalDate.of(2026, 12, 26);
     private static final Listing SAMSUNG = new Listing("005930", "KR7005930003", "삼성전자", StockType.COMMON);
     private static final Snapshot KOSPI = new Snapshot(Market.KOSPI, DATE, List.of(SAMSUNG,
@@ -37,6 +43,17 @@ class StockSearchTests {
         for (String name : List.of("sectors", "stocks", "stock_master_syncs", "etf_profiles")) {
             db.execute("CREATE TEMP TABLE " + name + " (LIKE " + name + " INCLUDING ALL) ON COMMIT DROP");
         }
+    }
+
+    @Test void catalogSymbolKeepsLeadingZerosAndLettersAcrossQuotesAndVirtualDrafts() {
+        store.replace(KOSPI, KOSDAQ);
+        var stock = catalog.search("덕양에너젠", 1).getFirst();
+        assertEquals("KOSDAQ", stock.market());
+        var key = new MarketKey(stock.symbol(), MarketKey.Venue.KRX, DATE);
+        var terms = OrderDraft.Terms.validate(new OrderDraft.Terms(UUID.randomUUID(),
+                key.symbol(), Side.BUY, 10000, 1));
+        var order = terms.forAccount(new VirtualAccount(UUID.randomUUID()), key.tradingDay());
+        assertEquals("0001A0", order.symbol());
     }
 
     @Test void emptyCatalogDistinguishesNotReadyFromNoMatch() throws Exception {
