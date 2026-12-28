@@ -42,6 +42,7 @@ erDiagram
     live_orders |o--o{ live_orders : changes
     live_orders ||--o{ live_order_events : records
     live_orders ||--o{ live_execution_notices : observes
+    live_orders ||--o{ live_pending_notices : stages
     live_orders ||--o{ live_executions : reconciles
     live_orders ||--o{ live_order_alerts : notifies
     live_orders {
@@ -68,6 +69,16 @@ erDiagram
         uuid order_id FK
         varchar event_type
         timestamptz recorded_at
+    }
+    live_pending_notices {
+        uuid candidate_id FK
+        string broker_branch
+        string broker_order_no
+        varchar receipt_code
+        varchar event_type
+        time notice_time
+        bigint quantity
+        bigint price
     }
     live_execution_notices {
         uuid order_id PK,FK
@@ -115,7 +126,7 @@ erDiagram
 | 분봉 V4 | 종목·시장·거래일·분 단위 OHLCV. KRX, NXT, 통합을 구분한다. 진행 중 봉과 확정 봉을 구분한다. |
 | 주문 V5 | 초안부터 한 행을 사용한다. 계좌별 client_order_id와 계좌·거래일·지점·한투 주문번호 조합이 각각 유일하다. 제출 선점과 결과는 live_order_events에 남긴다. |
 | 매수 한도 V5 | 사용자·거래일 단위로 잠가 여러 계좌의 동시 매수를 검사한다. 초안과 거절을 제외한 건은 취소 후에도 당일 매수 총액과 횟수에 보수적으로 포함한다. |
-| 체결 V6 | WebSocket 관측은 live_execution_notices에 기록한다. 계좌·거래일별 조회 누계는 live_executions에 순서대로 저장한다. 예를 들어 3주, 3주, 10주가 오면 누계 3주와 10주만 기록한다. 합산하면 안 된다. 개별 체결 단가·시각을 추정하지 않는다. |
+| 체결 V6·V16 | 접수번호보다 먼저 온 통보는 live_pending_notices에 보관한다. 주문과 지점·주문번호가 일치한 관측만 live_execution_notices에 기록한다. 계좌·거래일별 조회 누계는 live_executions에 순서대로 저장한다. 예를 들어 3주, 3주, 10주가 오면 누계 3주와 10주만 기록한다. 합산하면 안 된다. 개별 체결 단가·시각을 추정하지 않는다. |
 | 실전 알림 V5·V6 | 거절·체결 알림과 원장 변경을 함께 커밋한다. 주문·유형·누계로 중복을 막는다. 읽음 시각과 내부 이벤트 전달 시각은 독립적이다. 외부 발송 성공을 의미하지 않는다. |
 | 계좌 참조 V8 | users, broker_accounts는 계좌 모듈 소유다. 신규 주문의 소유자·실전 여부·연결 상태를 검사한다. 연결 해제 뒤에도 기존 주문의 결과는 기록할 수 있다. |
 | 주문 변경 V10 | 기존 주문은 LIMIT다. MARKET과 시장가 정정은 market_risk_price에 한도 평가 단가를 저장한다. REVISE와 CANCEL은 같은 회원·계좌·거래일·종목·방향의 원주문을 참조한다. 같은 원주문에 SUBMITTING 또는 UNKNOWN인 변경은 최대 한 건이다. |
@@ -179,7 +190,7 @@ erDiagram
 
 ## 적용 순서
 
-기본 스키마는 로그인 V1 → 계좌 V2 → 종목 V3 → 분봉·원장·알림·소유권 V4~V8 → [ETF V9](../src/main/resources/db/migration/V9__create_etf_profiles.sql) → 주문 변경·초안·거래 권한 V10~V12 → 회원 로그인·가입 V13~V14 → [정정·취소 전 누계 V15](live-receipt-recovery.md) 순으로 적용한다.
+기본 스키마는 로그인 V1 → 계좌 V2 → 종목 V3 → 분봉·원장·알림·소유권 V4~V8 → [ETF V9](../src/main/resources/db/migration/V9__create_etf_profiles.sql) → 주문 변경·초안·거래 권한 V10~V12 → 회원 로그인·가입 V13~V14 → [정정·취소 전 누계 V15](live-receipt-recovery.md) → [접수 전 체결통보 V16](kis-executions.md) 순으로 적용한다.
 
 **기존 DB에 적용하기 전** Flyway 이력에서 V9의 설명과 체크섬을 확인한다. 이전 실험용 주문 SQL이 V9~V11로 적용된 DB는 이 통합본과 버전이 겹친다. 해당 DB는 그대로 보존하고 새 DB 또는 빈 스키마를 사용한다. 이번 [검증](after27-integration.md)은 신규 설치와 V8 → ETF V9 → V12 경로를 다룬다.
 

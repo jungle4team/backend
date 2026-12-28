@@ -4,7 +4,7 @@
 
 | 구분 | SQL에 정의된 범위 | 확인 기준 |
 | --- | --- | --- |
-| [Flyway V1~V15](../src/main/resources/db/migration) | 기본 스키마에 테이블 22개, 외래키 21개 | 애플리케이션 테이블만 집계한다. V15는 기존 실전 주문 테이블에 열과 제약을 추가한다. |
+| [Flyway V1~V16](../src/main/resources/db/migration) | 기본 스키마에 테이블 23개, 외래키 22개 | 애플리케이션 테이블만 집계한다. V16은 접수번호를 기다리는 통보를 보관한다. |
 | [가상 주문 SQL](../src/main/resources/db/order/virtual_orders.sql) | 가상 주문·체결·이벤트 테이블 3개, 외래키 2개 | 녹화용 스키마에 별도로 적용하며 기본 스키마 집계에서 제외한다. |
 
 특정 DB에 적용된 버전은 해당 DB의 `flyway_schema_history`에서 확인한다. 앞의 두 물리 ERD에서 연결선은 SQL 외래키를 나타낸다. [팀 논리 설계](#팀-논리-설계와-구현-후보)에는 구현 후보와 업무상 연결도 포함된다.
@@ -88,7 +88,7 @@ erDiagram
 - [V4의 `minute_candles`](../src/main/resources/db/migration/V4__minute_candles.sql)는 종목·거래 시장(`KRX`, `NXT`, `INTEGRATED`)·거래일·분 시작 시각으로 분봉을 구분한다. 같은 분의 진행 중 봉과 확정 봉은 동일한 키를 사용한다.
 - 가상 계좌 ID는 UUID다. 실계좌의 `broker_accounts.id`와 연결하지 않는다. 가상 주문은 계좌와 `client_order_id` 조합으로 중복을 막고, 한 주문에 여러 체결을 기록할 수 있다.
 
-## V1~V15 기본 스키마의 물리 ERD
+## V1~V16 기본 스키마의 물리 ERD
 
 아래 그림은 기본 스키마의 전체 테이블과 외래키를 표시한다. 열은 일부만 표시하며 복합 외래키는 연결선 하나로 그린다.
 
@@ -102,6 +102,7 @@ erDiagram
 | [V13](../src/main/resources/db/migration/V13__split_social_accounts.sql) | 소셜 로그인 식별자 분리, 회원 상태 추가 |
 | [V14](../src/main/resources/db/migration/V14__signup_profile_and_consent.sql) | 회원 프로필과 약관 버전·항목별 동의 기록 |
 | [V15](../src/main/resources/db/migration/V15__live_change_baseline.sql) | 정정·취소 전 원주문 취소 누계 기준값 |
+| [V16](../src/main/resources/db/migration/V16__pending_execution_notices.sql) | 접수번호 확인 전 주문 후보별 통보 보관 |
 
 ```mermaid
 erDiagram
@@ -141,6 +142,7 @@ erDiagram
     live_orders ||--o{ live_order_events : records
     live_orders ||--o{ live_order_alerts : notifies
     live_orders ||--o{ live_execution_notices : observes
+    live_orders ||--o{ live_pending_notices : stages
     live_orders ||--o{ live_executions : reconciles
     users ||--o{ live_buy_limits : sets
     live_buy_limits ||--o{ live_buy_blocks : blocks
@@ -155,7 +157,7 @@ erDiagram
   - 정정·취소의 복합 외래키는 `(original_id, user_id, account_id, trading_day, symbol, side)`로 원주문의 `(id, user_id, account_id, trading_day, symbol, side)`를 참조한다.
   - V15의 `parent_canceled_before`는 변경 요청 전 원주문의 취소 누계다. `NULL`은 기준을 모르는 경우 또는 해당 없음이며, `0`은 확인된 누계가 0주인 경우다. 기존 주문은 `NULL`로 남기고 사후 조회값으로 추정하지 않는다.
   - DB는 `original_id`가 있고 상태가 `DRAFT`가 아닌 행에서만 값을 허용한다. 허용 범위는 0부터 `9223372036854775807 - quantity`까지다. 이 제약은 저장 시점이나 이후 덮어쓰기를 제한하지 않는다.
-- **체결 대조** · `live_execution_notices`는 실시간 통보이고 `live_executions`는 조회로 확인한 누계다. 누계가 3주에서 10주로 바뀌면 총 체결량은 10주다.
+- **체결 대조** · `live_pending_notices`는 주문 후보별로 접수번호를 기다리는 통보다. `live_execution_notices`는 접수번호가 일치한 실시간 통보이고 `live_executions`는 조회로 확인한 누계다. 누계가 3주에서 10주로 바뀌면 총 체결량은 10주다.
 - **거래 권한** · 회원·거래일별 매수 한도 아래 계좌별 권한과 종목별 수량 상한을 둔다. 기존 주문으로 권한을 자동 생성하지 않는다. 권한 행의 기본값은 잠금이다.
 
 > 이전 개발 DB에 실전 주문 변경이 V9로 적용됐다면 위 ETF V9와 이력이 겹친다. 기존 DB를 보존하고 새 DB 또는 빈 스키마에서 검증한다.
@@ -260,7 +262,7 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 
 마스터 갱신 시 활성 ETF의 프로필을 같은 트랜잭션에서 갱신한다. 분류표와 불일치하면 `UNMAPPED`로 덮어써서 이전 매핑을 제거한다. 같은 시장·코드가 다른 유형의 활성 종목에 재사용되면 마스터 갱신과 ETF 단독 동기화 모두 기존 프로필을 삭제한다. 비활성 ETF의 프로필은 유지하고 검색에서 제외한다.
 
-배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 V1~V15를 순서대로 적용한다.
+배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 V1~V16를 순서대로 적용한다.
 
 ## 추가 설계 대상
 

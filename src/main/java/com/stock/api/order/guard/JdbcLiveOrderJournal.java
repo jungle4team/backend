@@ -97,8 +97,10 @@ public final class JdbcLiveOrderJournal implements LiveOrderJournal {
 
     void event(UUID id, String type) {
         db.update("INSERT INTO live_order_events(order_id,event_type) VALUES (?,?)", id, type);
-        if ("REJECTED".equals(type) || "BLOCKED".equals(type))
+        if ("REJECTED".equals(type) || "BLOCKED".equals(type)) {
+            db.update("DELETE FROM live_pending_notices WHERE candidate_id=?", id);
             JdbcLiveInbox.append(db, id, Kind.REJECTION, 0);
+        }
     }
 
     /** Configure daily totals, not remaining amounts. Updating a policy never resets usage. */
@@ -221,6 +223,17 @@ public final class JdbcLiveOrderJournal implements LiveOrderJournal {
                 UPDATE live_orders SET broker_branch=?, broker_order_no=?
                 WHERE id=? AND state IN ('SUBMITTING','UNKNOWN') AND broker_order_no IS NULL
                 """, branch, number, id) != 1) throw new IllegalStateException("Conflicting receipt");
+        // Both paths lock the candidate row. Transfer only the verified reference before OPEN
+        // can fail, and discard unrelated observations for this candidate in the same commit.
+        db.update("""
+                WITH pending AS (
+                    DELETE FROM live_pending_notices WHERE candidate_id=? RETURNING *
+                )
+                INSERT INTO live_execution_notices(order_id, receipt_code, event_type, notice_time, quantity, price)
+                SELECT candidate_id, receipt_code, event_type, notice_time, quantity, price FROM pending
+                WHERE broker_branch=? AND broker_order_no=?
+                ON CONFLICT DO NOTHING
+                """, id, branch, number);
     }
 
     void confirmReceipt(UUID id, String branch, String number) {

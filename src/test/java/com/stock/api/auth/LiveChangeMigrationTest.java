@@ -63,6 +63,14 @@ class LiveChangeMigrationTest {
             assertEquals(1, db.update(setBaseline, 0L, child));
             assertEquals(0L, db.queryForObject("SELECT parent_canceled_before FROM " + schema
                     + ".live_orders WHERE id=?", Long.class, child));
+
+            var pending = migration(source, schema, "16");
+            assertEquals(1, pending.migrate().migrationsExecuted);
+            pending.validate();
+            assertEquals(0, pending.migrate().migrationsExecuted);
+            assertEquals(0, db.queryForObject("SELECT count(*) FROM " + schema + ".live_pending_notices", Integer.class));
+            assertEquals(0L, db.queryForObject("SELECT parent_canceled_before FROM " + schema
+                    + ".live_orders WHERE id=? AND state='UNKNOWN'", Long.class, child));
         } finally {
             db.execute("DROP SCHEMA " + schema + " CASCADE");
         }

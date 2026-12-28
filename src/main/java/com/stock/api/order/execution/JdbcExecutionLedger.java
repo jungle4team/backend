@@ -61,18 +61,6 @@ final class JdbcExecutionLedger {
         Unmapped() { super("No confirmed order mapping"); }
     }
 
-    boolean awaitingReceipt(Order order) {
-        return scope.equals(order.id().scope())
-                && Boolean.TRUE.equals(db.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM live_orders WHERE account_id=? AND trading_day=?
-                    AND symbol=? AND side=? AND quantity=? AND broker_order_no IS NULL
-                    AND (SELECT p.broker_order_no FROM live_orders p WHERE p.id=live_orders.original_id)
-                        IS NOT DISTINCT FROM ?
-                    AND state IN ('SUBMITTING','UNKNOWN'))
-                """, Boolean.class, scope.account().id(), scope.day(), order.symbol(),
-                order.side().name(), order.quantity(), order.original().orElse(null)));
-    }
-
     private Mapping require(Order order) {
         var id = order.id();
         if (!scope.equals(id.scope())) throw new IllegalArgumentException("Invalid tracking scope");
@@ -88,20 +76,74 @@ final class JdbcExecutionLedger {
         tx.executeWithoutResult(status -> require(order));
     }
 
+    private static boolean valid(Notice notice, boolean cancel, Long limit) {
+        if (notice.time().getNano() != 0) return false;
+        if (notice.event() != Event.FILL) return true;
+        // A market risk estimate is never an execution price constraint.
+        return !cancel && (limit == null || (notice.order().side() == Side.BUY
+                ? notice.price() <= limit : notice.price() >= limit));
+    }
+
+    private void store(UUID key, Notice notice) {
+        db.update("""
+                INSERT INTO live_execution_notices(order_id, receipt_code, event_type, notice_time, quantity, price)
+                VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+                """, key, notice.receiptCode(), notice.event().name(), notice.time(),
+                notice.quantity(), notice.event() == Event.FILL ? notice.price() : null);
+    }
+
     void record(Notice notice) {
         tx.executeWithoutResult(status -> {
             var mapped = require(notice.order());
-            boolean fill = notice.event() == Event.FILL;
-            // A market risk estimate is never an execution price constraint.
-            boolean outsideLimit = mapped.limit() != null && (mapped.order().side() == Side.BUY
-                    ? notice.price() > mapped.limit() : notice.price() < mapped.limit());
-            if (notice.time().getNano() != 0 || fill && (mapped.cancel() || outsideLimit))
-                throw new IllegalArgumentException("Invalid execution notice");
-            db.update("""
-                    INSERT INTO live_execution_notices(order_id, receipt_code, event_type, notice_time, quantity, price)
-                    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
-                    """, mapped.key(), notice.receiptCode(), notice.event().name(), notice.time(),
-                    notice.quantity(), fill ? notice.price() : null);
+            if (!valid(notice, mapped.cancel(), mapped.limit())) throw new IllegalArgumentException("Invalid execution notice");
+            store(mapped.key(), notice);
+        });
+    }
+
+    private record Target(UUID key, State state, boolean bound, boolean cancel, Long limit) {}
+
+    /** Only a confirmed mapping can trigger a daily refresh. Never derive a receipt from a notice. */
+    boolean recordAuthenticated(Notice notice) {
+        var order = notice.order();
+        var ref = order.id();
+        if (!scope.equals(ref.scope()) || ref.branch().length() != 5 || ref.branch().equals("00000")
+                || ref.number().length() != 10) throw new Unmapped();
+        return tx.execute(status -> {
+            // Serialize with receipt binding and recovery. A waiting SELECT rechecks the updated row.
+            var targets = db.query("""
+                    SELECT id, state, broker_order_no, action_kind, limit_price FROM live_orders
+                    WHERE account_id=? AND trading_day=? AND symbol=? AND side=? AND quantity=?
+                      AND (SELECT p.broker_order_no FROM live_orders p WHERE p.id=live_orders.original_id)
+                          IS NOT DISTINCT FROM ?
+                      AND ((broker_branch=? AND broker_order_no=? AND state <> 'DRAFT')
+                        OR (broker_order_no IS NULL AND state IN ('SUBMITTING','UNKNOWN')))
+                    ORDER BY id FOR UPDATE
+                    """, (rs, i) -> new Target(rs.getObject("id", UUID.class), State.valueOf(rs.getString("state")),
+                    rs.getString("broker_order_no") != null, "CANCEL".equals(rs.getString("action_kind")),
+                    rs.getObject("limit_price", Long.class)), scope.account().id(), scope.day(), order.symbol(),
+                    order.side().name(), order.quantity(), order.original().orElse(null), ref.branch(), ref.number());
+            for (var target : targets) {
+                if (!target.bound()) continue;
+                if (!valid(notice, target.cancel(), target.limit())) throw new IllegalArgumentException("Invalid execution notice");
+                store(target.key(), notice);
+                return target.state().confirmed();
+            }
+
+            // Several identical submissions can be in flight. Keep each observation separate from
+            // confirmed evidence until the broker response identifies the right candidate.
+            boolean staged = false;
+            for (var target : targets) {
+                if (!valid(notice, target.cancel(), target.limit())) continue;
+                db.update("""
+                        INSERT INTO live_pending_notices(candidate_id, broker_branch, broker_order_no,
+                            receipt_code, event_type, notice_time, quantity, price)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+                        """, target.key(), ref.branch(), ref.number(), notice.receiptCode(), notice.event().name(),
+                        notice.time(), notice.quantity(), notice.event() == Event.FILL ? notice.price() : null);
+                staged = true;
+            }
+            if (!staged) throw new Unmapped();
+            return false;
         });
     }
 

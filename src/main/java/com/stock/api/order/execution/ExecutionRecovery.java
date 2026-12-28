@@ -57,7 +57,6 @@ public final class ExecutionRecovery implements AutoCloseable {
     private final Map<Id, ExecutionReconciler> books = new HashMap<>();
     private final Map<Id, Long> filled = new HashMap<>();
     private final ArrayDeque<Alert> pending = new ArrayDeque<>();
-    private final java.util.LinkedHashSet<Notice> early = new java.util.LinkedHashSet<>();
     private RecoveryFile file;
     private JdbcExecutionLedger ledger;
     private boolean refreshing;
@@ -147,7 +146,6 @@ public final class ExecutionRecovery implements AutoCloseable {
     @Override public synchronized void close() throws IOException {
         if (refreshing) throw new IllegalStateException("Recovery in progress");
         stopped = true;
-        early.clear();
         if (file != null) file.close();
     }
 
@@ -185,33 +183,9 @@ public final class ExecutionRecovery implements AutoCloseable {
     public synchronized Report onAuthenticatedNotice(Notice notice) {
         checkReady();
         if (ledger == null) throw new IllegalStateException("Live ledger required");
-        try {
-            ledger.record(notice);
-        } catch (JdbcExecutionLedger.Unmapped missing) {
-            if (!ledger.awaitingReceipt(notice.order())) {
-                // The mapping may have committed between the two reads. Otherwise reject it.
-                ledger.record(notice);
-            } else {
-                early.add(notice);
-                if (early.size() > 128) early.removeFirst();
-                return new Report(Map.of(), Set.of(notice.order().id()));
-            }
-        }
+        if (!ledger.recordAuthenticated(notice))
+            return new Report(Map.of(), Set.of(notice.order().id()));
         return refresh();
-    }
-
-    private void attachEarlyNotices() {
-        for (var it = early.iterator(); it.hasNext();) {
-            var notice = it.next();
-            try {
-                ledger.record(notice);
-            } catch (JdbcExecutionLedger.Unmapped missing) {
-                if (ledger.awaitingReceipt(notice.order())) continue;
-            } catch (IllegalArgumentException conflict) {
-                // A subsequently confirmed mapping rules out this observation.
-            }
-            it.remove();
-        }
     }
 
     /** Recover one durable submission only. No broker call runs under a database lock. */
@@ -235,7 +209,6 @@ public final class ExecutionRecovery implements AutoCloseable {
         try {
             Map<Id, Snapshot> rows;
             try {
-                if (!early.isEmpty()) attachEarlyNotices();
                 rows = loadCompleteDay();
             } catch (RuntimeException failure) {
                 // An independent lookup outage should not strand previously committed alerts.

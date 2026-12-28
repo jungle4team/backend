@@ -423,6 +423,72 @@ class KisOrderFlowTest {
         }
     }
 
+    private void failOpenAfterReceipt(UUID id) {
+        db.execute("ALTER TABLE live_order_events ADD CONSTRAINT fail_open CHECK (order_id <> '"
+                + id + "' OR event_type <> 'OPEN')");
+        try {
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
+                    () -> journal.record(new LiveOrderSender.Accepted(order, "00012", "0000000007")));
+        } finally {
+            db.execute("ALTER TABLE live_order_events DROP CONSTRAINT fail_open");
+        }
+        journal.unknown(order.key());
+        var pending = journal.find(owner, id).orElseThrow();
+        assertEquals(State.UNKNOWN, pending.state());
+        assertEquals("0000000007", pending.brokerOrderNo());
+    }
+
+    private int noticeCount(UUID id) {
+        return db.queryForObject("SELECT count(*) FROM live_execution_notices WHERE order_id=?", Integer.class, id);
+    }
+
+    @Test void matchingNoticeBetweenReceiptAndOpenSurvivesReconnect() throws Exception {
+        var draft = service.draft(order);
+        assertTrue(journal.claim(draft, NOW));
+        failOpenAfterReceipt(draft.id());
+        try (var stream = session(owner)) {
+            for (String invalid : List.of(notice().replace("00012^10", "00099^10"),
+                    notice().replace("0000000007", "0000000008"), notice().replace("0001A0", "005930"),
+                    notice().replace("69900", "70100"), notice().replace("^02^", "^01^"),
+                    notice().replace("^10^", "^11^")))
+                assertThrows(IllegalArgumentException.class, () -> stream.onNotice(invalid));
+            assertEquals(0, noticeCount(draft.id()));
+            assertEquals(1, stream.onNotice(notice()).missing().size());
+            assertEquals(1, stream.onNotice(notice()).missing().size());
+            assertTrue(kis.requests.isEmpty());
+        }
+        assertEquals(1, noticeCount(draft.id()));
+        assertTrue(inbox.list(owner, account).isEmpty());
+        kis.reply(200, page("00012", 3), "D");
+        recover(draft.id()).andExpect(jsonPath("$.data.state").value("PARTIALLY_FILLED"));
+        recover(draft.id()).andExpect(jsonPath("$.data.state").value("PARTIALLY_FILLED"));
+        assertEquals(1, noticeCount(draft.id()));
+        assertEquals(1, inbox.list(owner, account).size());
+        assertEquals(1, kis.requests.size());
+    }
+
+    @Test void earlyNoticesAreMatchedOnlyByTheVerifiedReceiptAfterRestart() throws Exception {
+        var draft = service.draft(order);
+        assertTrue(journal.claim(draft, NOW));
+        try (var stream = session(owner)) {
+            stream.onNotice(notice().replace("00012^10", "00099^10").replace("69900", "69600"));
+            stream.onNotice(notice().replace("0000000007", "0000000008").replace("69900", "69700"));
+            stream.onNotice(notice());
+            stream.onNotice(notice());
+            assertThrows(IllegalArgumentException.class, () -> stream.onNotice(notice().replace("69900", "70100")));
+        }
+        assertEquals(0, noticeCount(draft.id()));
+        String count = "SELECT count(*) FROM live_pending_notices WHERE candidate_id=?";
+        assertEquals(3, db.queryForObject(count, Integer.class, draft.id()));
+        assertNull(journal.find(owner, draft.id()).orElseThrow().brokerOrderNo());
+        failOpenAfterReceipt(draft.id());
+        assertEquals(0, db.queryForObject(count, Integer.class, draft.id()));
+        assertEquals(1, noticeCount(draft.id()));
+        assertEquals(69900L, db.queryForObject("SELECT price FROM live_execution_notices WHERE order_id=?",
+                Long.class, draft.id()));
+        assertTrue(inbox.list(owner, account).isEmpty());
+    }
+
     @Test void earlyNoticeWaitsForExactBranchAndNumberBeforePersistence() throws Exception {
         var draft = service.draft(order);
         assertTrue(journal.claim(draft,NOW));
