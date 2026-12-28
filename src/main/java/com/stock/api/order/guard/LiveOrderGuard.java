@@ -118,7 +118,12 @@ public final class LiveOrderGuard {
                     checkMarket(market, key, order, dispatch);
                     checkCapacity(capacity, order, amount, dispatch);
                     dispatching = true;
-                    decision = channel.send().apply(order);
+                    try {
+                        decision = channel.send().apply(order);
+                    } catch (NotDispatched blocked) {
+                        dispatching = false;
+                        throw blocked;
+                    }
                     if (!order.equals(decision.order())) throw new IllegalStateException("Unexpected decision");
                 }
             }

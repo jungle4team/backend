@@ -5,6 +5,7 @@ import com.stock.api.order.kis.KisOrderTransport.*;
 import com.stock.api.order.kis.KisReconciliation.Snapshot;
 import com.stock.api.order.port.OrderGateway.BrokerAccount;
 import com.stock.api.order.port.OrderGateway.Key;
+import com.stock.api.order.port.OrderGateway.NotDispatched;
 import com.stock.api.order.port.OrderGateway.OutcomeUnknown;
 import com.stock.api.order.port.OrderGateway.Side;
 import java.time.Clock;
@@ -228,6 +229,8 @@ public final class KisOrderAdapter {
             Result result;
             try {
                 result = decode(command.tradingDay(), transport.send(request));
+            } catch (NotDispatched blocked) {
+                throw blocked;
             } catch (RuntimeException failed) {
                 throw new OutcomeUnknown(null);
             }
@@ -265,6 +268,10 @@ public final class KisOrderAdapter {
         Result result;
         try {
             result = decode(command.tradingDay(), transport.send(request));
+        } catch (NotDispatched blocked) {
+            attempts.put(key, new Attempt(command, new Rejected("BLOCKED")));
+            if (command instanceof Change change) unresolvedChanges.remove(change.original());
+            throw blocked;
         } catch (RuntimeException failure) {
             // Transport exceptions may contain credentials or raw response bodies.
             throw new OutcomeUnknown(null);

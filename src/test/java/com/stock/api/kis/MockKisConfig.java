@@ -64,11 +64,27 @@ public class MockKisConfig {
         }
         public KisOrderChannels channels(com.stock.api.auth.KisAccountResolver resolver, KisVault vault,
                                          KisTokenProvider tokens, ObjectMapper json, java.time.Clock clock) {
+            return channels(resolver, vault, tokens, json, clock, budget);
+        }
+
+        public KisAuthenticatedClient reads(com.stock.api.auth.KisAccountResolver resolver, KisVault vault,
+                                            KisTokenProvider tokens, ObjectMapper json, KisRestTransport rest) {
+            return new DefaultKisAuthenticatedClient(resolver, vault, tokens,
+                    new KisGateway(json, localPort(), rest));
+        }
+
+        public KisOrderChannels channels(com.stock.api.auth.KisAccountResolver resolver, KisVault vault,
+                                         KisTokenProvider tokens, ObjectMapper json, java.time.Clock clock,
+                                         KisRestTransport rest) {
+            return new KisOrderChannels(resolver, vault, tokens, json, clock, java.util.Set.of("REFUSED"),
+                    rest, localPort());
+        }
+
+        private int localPort() {
             int port = server.getAddress().getPort();
             if (port <= 0 || !server.getAddress().getAddress().isLoopbackAddress())
                 throw new IllegalStateException("Local mock required");
-            return new KisOrderChannels(resolver, vault, tokens, json, clock, java.util.Set.of("REFUSED"),
-                    budget, port);
+            return port;
         }
 
         public void reset() { requests.clear(); replies.clear(); }

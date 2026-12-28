@@ -93,11 +93,23 @@ class KisRestTransportTest {
         var permit = transport.reserveOrder(WAIT, WINDOW);
         advance();
         var next = transport.reserveOrder(WAIT, WINDOW);
-        assertThrows(RejectedExecutionException.class, () -> permit.send(http, json, order));
+        assertThrows(KisRestExecutor.PermitUnavailable.class, () -> permit.send(http, json, order));
         next.close();
         assertThrows(RejectedExecutionException.class, () -> next.send(http, json, order));
         transport.send(http, json, query, QUERY, WAIT).result().toCompletableFuture().join();
         verify(http, never()).sendAsync(eq(order), any());
+    }
+
+    @Test void cooldownFromConcurrentQueryRefusesReservedOrderBeforeHttp() {
+        try (var shared = new KisRestExecutor(Map.of("shared", new Policy(2, WINDOW, 8, WINDOW)), now::get)) {
+            var rest = new KisRestTransport(shared, "shared");
+            try (var permit = rest.reserveOrder(WAIT, WAIT)) {
+                respond(429, "{}");
+                assertInstanceOf(RateLimited.class, failure(rest.send(http, json, query, QUERY, WAIT)));
+                assertThrows(KisRestExecutor.PermitUnavailable.class, () -> permit.send(http, json, order));
+                verify(http, never()).sendAsync(eq(order), any());
+            }
+        }
     }
 
     @Test void http429NeedsNoJsonAndNeverResendsOrder() {

@@ -1,9 +1,11 @@
 package com.stock.api.kis;
 
+import com.stock.api.kis.ratelimit.KisRestExecutor.PermitUnavailable;
 import com.stock.api.kis.ratelimit.KisRestExecutor.Priority;
 import com.stock.api.kis.ratelimit.KisRestTransport;
 import com.stock.api.order.kis.KisOrderTransport;
 import com.stock.api.order.port.OrderGateway.BrokerAccount;
+import com.stock.api.order.port.OrderGateway.NotDispatched;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -101,6 +103,8 @@ final class KisOrderHttp implements KisOrderTransport {
             if (root.has("OUTPUT") || (!output.isMissingNode() && !output.isNull() && !output.isObject())) throw unavailable();
             return new Response(text(root, "rt_cd"), text(root, "msg_cd"),
                     text(output, "krx_fwdg_ord_orgno"), text(output, "odno"));
+        } catch (PermitUnavailable refused) {
+            throw new NotDispatched();
         } catch (RuntimeException failure) {
             // Never carry credential-bearing URIs, broker payloads or token errors over this boundary.
             throw unavailable();

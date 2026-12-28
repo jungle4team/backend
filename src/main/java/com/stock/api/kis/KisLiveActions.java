@@ -9,7 +9,7 @@ import com.stock.api.order.guard.LiveOrderGuard.Market;
 import com.stock.api.order.guard.LiveOrderGuard.Mode;
 import com.stock.api.order.kis.KisOrder;
 import com.stock.api.order.kis.KisOrder.*;
-import com.stock.api.order.port.AccountReader.Capacity;
+import com.stock.api.order.kis.KisOrderAdapter;
 import com.stock.api.order.port.OrderGateway.*;
 import java.math.BigDecimal;
 import java.time.*;
@@ -99,10 +99,10 @@ public final class KisLiveActions {
         if (!journal.claim(draft, clock.instant())) throw new IllegalStateException("Order unavailable");
         class Dispatch {
             boolean started;
-            Runnable prepare() {
+            Runnable prepare(Entry parent) {
                 authorize(user, command);
                 journal.requireClaim(draft, clock.instant());
-                var capacity = capacity(draft, account, key);
+                var sampledAt = requireCapacity(draft, parent, account, key);
                 return () -> {
                     var market = policy.market(user, account, key, limit(command));
                     authorize(user, command);
@@ -112,16 +112,23 @@ public final class KisLiveActions {
                     if (now.isBefore(draft.createdAt()) || !now.isBefore(reviewed.expiresAt()))
                         throw new IllegalStateException("Draft expired");
                     checkMarket(market, key, command, draft.riskPrice(), now);
-                    if (!(command instanceof Cancel)) checkCapacity(capacity, draft, now);
+                    if (!fresh(sampledAt, now)) throw new IllegalStateException("Stale order capacity");
                     started = true;
                 };
             }
         }
         var dispatch = new Dispatch();
         try {
-            long remaining = command instanceof Change change
-                    ? journal.remaining(journal.find(user, change.original()).orElseThrow(), draft) : 0;
-            var result = channels.dispatchClaimed(user, command, draft.originalReference(), remaining, dispatch::prepare);
+            Entry parent = command instanceof Change change ? journal.find(user, change.original()).orElseThrow() : null;
+            long remaining = parent == null ? 0 : journal.remaining(parent, draft);
+            KisOrderAdapter.Result result;
+            try {
+                result = channels.dispatchClaimed(user, command, draft.originalReference(), remaining,
+                        () -> dispatch.prepare(parent));
+            } catch (NotDispatched blocked) {
+                dispatch.started = false;
+                throw blocked;
+            }
             journal.record(draft, result);
         } catch (RuntimeException failure) {
             if (!dispatch.started) {
@@ -139,27 +146,44 @@ public final class KisLiveActions {
         return find(draft.id());
     }
 
-    private Capacity capacity(Entry draft, BrokerAccount account, MarketKey key) {
-        if (draft.command() instanceof Cancel) return null;
-        if (draft.side() == Side.SELL || limit(draft.command()) > 0)
-            return new KisOrderCapacity(reads, clock).requireOwnedCapacity(draft.userId(), account.id(), key,
-                    draft.riskPrice(), draft.side());
+    // The adapter still checks the exact parent reference and psbl_qty for every change.
+    // Start the age window before any broker read, including changes with no extra cash requirement.
+    private Instant requireCapacity(Entry draft, Entry parent, BrokerAccount account, MarketKey key) {
         var started = clock.instant();
+        var command = draft.command();
+        if (command instanceof Cancel) return started;
+        if (draft.side() == Side.SELL) {
+            if (command instanceof Revise) return started;
+            var capacity = new KisOrderCapacity(reads, clock).requireOwnedCapacity(
+                    draft.userId(), account.id(), key, draft.riskPrice(), Side.SELL);
+            if (capacity.sellableQuantity() < command.quantity())
+                throw new IllegalStateException("Insufficient sellable shares");
+            return capacity.asOf();
+        }
+
+        // A market risk bound is not proof of cash reserved at that price. Credit only a known limit.
+        long reserved = 0;
+        if (command instanceof Revise) {
+            Price original = switch (parent.command()) {
+                case Cash cash -> cash.price();
+                case Revise revision -> revision.price();
+                case Cancel ignored -> throw new IllegalStateException("Invalid original order");
+            };
+            if (original instanceof Limit price) reserved = price.won();
+        }
+        long extra = Math.multiplyExact(command.quantity(), Math.max(0, draft.riskPrice() - reserved));
+        if (extra == 0) return started;
+
+        // nrcvb_buy_qty is the number of *new* shares. A revision only funds the extra won.
         var buy = reads.executeRead(draft.userId(), account.id(), new KisReadRequest.BuyableAmount(key.symbol()));
-        if (!key.symbol().equals(buy.symbol())) throw new IllegalStateException("Wrong market capacity");
-        return new Capacity(buy.buyableAmountKrw(), buy.buyableQuantity(), 0, started);
+        if (!key.symbol().equals(buy.symbol()) || buy.buyableAmountKrw().compareTo(BigDecimal.valueOf(extra)) < 0
+                || (reserved == 0 && buy.buyableQuantity() < command.quantity()))
+            throw new IllegalStateException("Insufficient purchase capacity");
+        return started;
     }
 
     private boolean fresh(Instant observed, Instant now) {
         return !observed.isAfter(now) && Duration.between(observed, now).compareTo(maxAge) < 0;
-    }
-
-    private void checkCapacity(Capacity capacity, Entry draft, Instant now) {
-        long qty = draft.command().quantity();
-        if (!fresh(capacity.asOf(), now) || (draft.side() == Side.SELL ? capacity.sellableQuantity() < qty :
-                capacity.maxBuyQuantity() < qty ||
-                capacity.buyingPower().compareTo(BigDecimal.valueOf(Math.multiplyExact(qty, draft.riskPrice()))) < 0))
-            throw new IllegalStateException("Insufficient or stale capacity");
     }
 
     private void checkMarket(Market market, MarketKey key, KisOrder command, long risk, Instant now) {

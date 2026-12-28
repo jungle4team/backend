@@ -1,6 +1,8 @@
 package com.stock.api.auth;
 
 import com.stock.api.kis.*;
+import com.stock.api.kis.ratelimit.KisRestExecutor;
+import com.stock.api.kis.ratelimit.KisRestTransport;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketPhase;
 import com.stock.api.order.execution.KisExecutions.Scope;
@@ -80,6 +82,8 @@ class KisOrderFlowTest {
     private LimitOrder order;
     private Mode mode = Mode.LIVE;
     private boolean locked;
+    private Runnable onMarket = () -> {};
+    private InstantSource marketClock = InstantSource.fixed(NOW);
     private int sent, released;
     private KisLiveOrders service;
     private KisLiveOrders.Policy policy;
@@ -100,7 +104,8 @@ class KisOrderFlowTest {
             public long currentUserId() { return owner; }
             public boolean tradingLocked(long user, BrokerAccount broker) { return locked; }
             public Market market(long user, BrokerAccount broker, MarketKey key, long price) {
-                return new Market(key,true,MarketPhase.REGULAR,NOW.plusSeconds(300),true,NOW,
+                onMarket.run();
+                return new Market(key,true,MarketPhase.REGULAR,NOW.plusSeconds(300),true,marketClock.instant(),
                         70000,true,50000,90000,100,100);
             }
         };
@@ -323,6 +328,168 @@ class KisOrderFlowTest {
         }
     }
 
+    private void openParent(Side side) {
+        order = new LimitOrder(nextKey(), order.symbol(), DAY, side, 70000, 10);
+        var draft = service.draft(order);
+        if (side == Side.BUY) capacity(10, 10);
+        else sellingPower();
+        service.submit(draft.id(), order, true);
+        kis.reset();
+    }
+
+    private KisLiveActions.Review revise(KisLiveActions actions, long price, int qty) {
+        return actions.draft(new KisOrder.Revise(nextKey(), DAY, order.key(), new KisOrder.Limit(price), qty)).review();
+    }
+
+    private void freeCash(int won) {
+        kis.reply("""
+                {"rt_cd":"0","output":{"nrcvb_buy_amt":"%d","nrcvb_buy_qty":"0"}}
+                """.formatted(won));
+    }
+
+    @Test void fullyReservedSellNeedsOnlyChangeableShares() {
+        openParent(Side.SELL);
+        try (var channels = kis.channels(resolver, vault, tokens, json, fixed)) {
+            var actions = actions(channels);
+            var change = revise(actions, 69000, 10);
+            possible(10);
+            accepted(8);
+            assertEquals(State.OPEN, actions.submit(change, true).state());
+            assertEquals(2, kis.requests.size());
+            assertTrue(kis.requests.getFirst().contains("TTTC0084R"));
+            assertTrue(kis.requests.getLast().contains("TTTC0013U"));
+        }
+    }
+
+    @Test void reducedBuyPriceNeedsNoFreeCashButStillRequiresChangeableQuantity() {
+        openParent(Side.BUY);
+        try (var channels = kis.channels(resolver, vault, tokens, json, fixed)) {
+            var actions = actions(channels);
+            var tooMany = revise(actions, 69000, 10);
+            possible(9);
+            assertThrows(IllegalStateException.class, () -> actions.submit(tooMany, true));
+            assertEquals(State.REJECTED, actions.find(tooMany.id()).state());
+            var change = revise(actions, 69000, 9);
+            possible(9);
+            accepted(8);
+            assertEquals(State.OPEN, actions.submit(change, true).state());
+            assertEquals(3, kis.requests.size());
+        }
+    }
+
+    @Test void partialBuyRevisionRequiresOnlyTheExtraCashAndNeverRoundsDown() {
+        openParent(Side.BUY);
+        try (var channels = kis.channels(resolver, vault, tokens, json, fixed)) {
+            var actions = actions(channels);
+            var change = revise(actions, 71000, 3);
+            freeCash(2999);
+            possible(10);
+            assertThrows(IllegalStateException.class, () -> actions.submit(change, true));
+            assertEquals(State.REJECTED, actions.find(change.id()).state());
+            assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST")));
+            kis.reset();
+            var exact = revise(actions, 71000, 3);
+            freeCash(3000);
+            possible(10);
+            accepted(8);
+            assertEquals(State.OPEN, actions.submit(exact, true).state());
+            assertEquals(3, kis.requests.size());
+        }
+    }
+
+    @Test void buyRevisionWithOneSharedRequestPerSecondFitsThreeSecondFreshness() {
+        openParent(Side.BUY);
+        try (var queue = new KisRestExecutor(Map.of("test",
+                new KisRestExecutor.Policy(1, Duration.ofSeconds(1), 32, Duration.ofSeconds(3))))) {
+            var rest = new KisRestTransport(queue, "test");
+            try (var channels = kis.channels(resolver, vault, tokens, json, fixed, rest)) {
+                var client = kis.reads(resolver, vault, tokens, json, rest);
+                long start = System.nanoTime();
+                marketClock = () -> NOW.plusNanos(System.nanoTime() - start);
+                var actions = new KisLiveActions(policy, resolver, new JdbcLiveActions(database),
+                        marketClock, Duration.ofSeconds(3), client, channels);
+                var change = revise(actions, 71000, 3);
+                freeCash(3000);
+                possible(10);
+                accepted(8);
+                assertEquals(State.OPEN, actions.submit(change, true).state());
+                assertEquals(3, kis.requests.size());
+                assertTrue(System.nanoTime() - start >= Duration.ofSeconds(2).toNanos());
+            }
+        }
+    }
+
+    @Test void revisionStillBlocksAtThreeSecondsEvenWithAFreshQuote() {
+        openParent(Side.BUY);
+        try (var channels = kis.channels(resolver, vault, tokens, json, fixed)) {
+            var actions = new KisLiveActions(policy, resolver, new JdbcLiveActions(database),
+                    () -> marketClock.instant(), Duration.ofSeconds(3), reads, channels);
+            var change = revise(actions, 71000, 3);
+            freeCash(3000);
+            possible(10);
+            onMarket = () -> onMarket = () -> marketClock = InstantSource.fixed(NOW.plusSeconds(3));
+            var failure = assertThrows(IllegalStateException.class, () -> actions.submit(change, true));
+            assertEquals("Stale order capacity", failure.getMessage());
+            assertBlocked(change.id());
+        }
+    }
+
+    @Test void marketRiskBoundIsNotCreditedAsReservedCash() {
+        try (var channels = kis.channels(resolver, vault, tokens, json, fixed)) {
+            var actions = actions(channels);
+            var original = new KisOrder.Cash(nextKey(), DAY, order.symbol(), Side.BUY, KisOrder.Market.INSTANCE, 2);
+            var parent = actions.draft(original);
+            kis.reply("""
+                    {"rt_cd":"0","output":{"nrcvb_buy_amt":"180000","nrcvb_buy_qty":"2"}}
+                    """);
+            accepted(7);
+            assertEquals(State.OPEN, actions.submit(parent.review(), true).state());
+            kis.reset();
+            var change = actions.draft(new KisOrder.Revise(nextKey(), DAY, original.key(), new KisOrder.Limit(71000), 2));
+            freeCash(0);
+            possible(2);
+            accepted(8);
+            assertThrows(IllegalStateException.class, () -> actions.submit(change.review(), true));
+            assertBlocked(change.review().id());
+        }
+    }
+
+    @Test void lostPermitBeforeLimitPostReleasesBuyBudget() {
+        try (var queue = new KisRestExecutor(Map.of("test",
+                new KisRestExecutor.Policy(1, Duration.ofMillis(5), 32, Duration.ofSeconds(3))));
+             var channels = kis.channels(resolver, vault, tokens, json, fixed, new KisRestTransport(queue, "test"))) {
+            var live = new KisLiveOrders(policy, resolver, journal, fixed, Duration.ofSeconds(3), reads, channels::forUser);
+            var draft = live.draft(order);
+            capacity(10, 10);
+            onMarket = () -> onMarket = queue::close;
+            assertThrows(IllegalStateException.class, () -> live.submit(draft.id(), order, true));
+            assertBlocked(draft.id());
+            assertEquals(3, journal.buyLimits(owner, new MarketKey(order.symbol(), MarketKey.Venue.KRX, DAY)).ordersRemaining());
+        }
+    }
+
+    @Test void lostPermitBeforeChangePostReleasesOriginal() {
+        openParent(Side.SELL);
+        try (var queue = new KisRestExecutor(Map.of("test",
+                new KisRestExecutor.Policy(1, Duration.ofMillis(5), 32, Duration.ofSeconds(3))));
+             var channels = kis.channels(resolver, vault, tokens, json, fixed, new KisRestTransport(queue, "test"))) {
+            var actions = actions(channels);
+            var cancel = actions.draft(new KisOrder.Cancel(nextKey(), DAY, order.key(), 10)).review();
+            possible(10);
+            // submit checks the market twice. Invalidate the permit only after reservation.
+            onMarket = () -> onMarket = queue::close;
+            assertThrows(IllegalStateException.class, () -> actions.submit(cancel, true));
+            assertBlocked(cancel.id());
+            assertDoesNotThrow(() -> revise(actions, 69000, 10));
+        }
+    }
+
+    private void assertBlocked(UUID id) {
+        assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST")));
+        assertEquals("BLOCKED", db.queryForObject(
+                "SELECT rejection_code FROM live_orders WHERE id=? AND state='REJECTED'", String.class, id));
+    }
+
     @Test void reviseAndCancelAfterRestartUsePersistedReceiptAndRecheckBothBalances() {
         var parent = service.draft(order);
         capacity(10,10);
@@ -331,7 +498,7 @@ class KisOrderFlowTest {
         try (var channels = kis.channels(resolver,vault,tokens,json,fixed)) {
             var actions = actions(channels);
             var revision = actions.draft(new KisOrder.Revise(nextKey(),DAY,order.key(),new KisOrder.Limit(71000),3));
-            capacity(3,3);
+            freeCash(3000);
             possible(10);
             accepted(8);
             assertEquals(State.OPEN,actions.submit(revision.review(),true).state());

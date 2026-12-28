@@ -92,6 +92,11 @@ public final class KisRestExecutor implements AutoCloseable {
         return ticket.result.join();
     }
 
+    /** Only the reservation check can certify that the POST supplier was never invoked. */
+    public static final class PermitUnavailable extends RejectedExecutionException {
+        private PermitUnavailable() { super("Order permit unavailable"); }
+    }
+
     final class OrderPermit implements AutoCloseable {
         private final Lane lane;
         private final long deadline;
@@ -108,7 +113,7 @@ public final class KisRestExecutor implements AutoCloseable {
                 synchronized (lane) {
                     long now = clock.getAsLong();
                     if (closed || deadline - now <= 0 || lane.resumeAt - now > 0 || !lane.reserved.remove(this))
-                        throw new RejectedExecutionException("Order permit unavailable");
+                        throw new PermitUnavailable();
                     // Keep the slot occupied until the request is actually handed off.
                     lane.inFlight++;
                 }
