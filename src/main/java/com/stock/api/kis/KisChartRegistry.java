@@ -59,10 +59,7 @@ final class KisChartRegistry {
         if (!lease.isCurrent(event.generation()) || event.status().freshness() != Freshness.FRESH)
             return Optional.empty();
         var book = event.book();
-        var ask = book.asks().getFirst();
-        var bid = book.bids().getFirst();
-        if (!book.hasBothSides() || ask.price() <= bid.price() || ask.quantity() <= 0 || bid.quantity() <= 0)
-            return Optional.empty();
+        if (!book.hasExecutableTop()) return Optional.empty();
         var quotedAt = event.key().market().tradingDay().atTime(book.time()).atZone(KST).toInstant();
         var age = Duration.between(quotedAt, feed.clock().instant());
         if (quotedAt.isAfter(event.receivedAt()) || age.isNegative() || age.toMillis() >= policy.channelMs())
