@@ -27,8 +27,10 @@ import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(properties = {"spring.flyway.enabled=false", "spring.jpa.hibernate.ddl-auto=none", "spring.datasource.hikari.maximum-pool-size=3",
-        "spring.datasource.hikari.minimum-idle=1"})
+// Each test loads V5 into a private schema without the application's JPA tables.
+@SpringBootTest(properties = {"spring.flyway.enabled=false", "spring.jpa.hibernate.ddl-auto=none",
+        "spring.datasource.hikari.maximum-pool-size=3", "spring.datasource.hikari.minimum-idle=1",
+        "spring.datasource.hikari.schema=public"})
 class JdbcLiveOrderJournalTest {
     private static final Instant NOW = Instant.parse("2026-12-24T01:00:00.999999987Z");
     private static final LocalDate DAY = LocalDate.of(2026, 12, 24);

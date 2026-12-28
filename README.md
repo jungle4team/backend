@@ -190,7 +190,7 @@ java scripts/SetupKisKeys.java
 | `V3` | 동연 · `market` | `V3__create_stock_catalog.sql` 종목·섹터·시장별 동기화 기록. V2 다음 적용 |
 | `V4`~`V8` | 민희 | [분봉·주문·체결·알림·실계좌 소유권](docs/minhee-storage.md) |
 | `V9` | 동연 · `market` | `V9__create_etf_profiles.sql` ETF 지수·배수·분류 결과 |
-| `V10`~`V12` | 민희 | 실전 원주문 연결, 주문 예상값, 계좌·종목별 거래 권한 |
+| `V10`~`V12` | 민희 | #27 실전 주문 정정·취소, 예상값, 거래 권한. V13 적용 전 develop 반영을 확인한다 |
 | `V13` | 동연 · `auth` | `V13__split_social_accounts.sql` 회원과 로그인 수단 분리. 공유 DB 적용 전 선행 버전과 병합 순서를 다시 확인한다 |
 | `V14` | 동연 · `auth` | `V14__signup_profile_and_consent.sql` 회원별 프로필과 약관 항목별 결정 저장 |
 

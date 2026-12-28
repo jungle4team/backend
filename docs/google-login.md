@@ -4,7 +4,7 @@
 
 ## 로컬에서 시작하기
 
-1. 이 브랜치의 기준 develop은 Flyway V2까지 포함한다. #17의 V3, #19의 V4~V8, #24의 V9와 #25 문서에 기록된 로컬 검증용 V10~V12를 고려해 로그인과 가입에 V13과 V14를 배정했다. 개발 중에는 **별도 PostgreSQL DB 또는 전용 스키마**를 사용한다. V13을 먼저 적용하면 추후 낮은 버전이 자동 적용되지 않을 수 있다. 공유 DB는 병합 시점에 버전 순서와 기존 앱 종료를 먼저 확인한다.
+1. 이 브랜치의 기준 develop은 #37의 V4~V8과 #38의 V9까지 포함한다. 공유 DB에는 #27의 V10~V12 다음에 로그인과 가입의 V13과 V14를 적용한다. 개발 중에는 **별도 PostgreSQL DB 또는 빈 전용 스키마**를 사용한다. 이전에 V13·V14를 먼저 적용한 로그인 테스트 DB는 보존하고 새 스키마에서 검증한다.
 2. Google Cloud에서 웹 애플리케이션용 OAuth 클라이언트를 만들고 승인된 리디렉션 URI에 `http://localhost:5173/login/oauth2/code/google`을 등록한다. [Google OIDC 설정](https://developers.google.com/identity/openid-connect/openid-connect)과 [Spring Security 로그인 설정](https://docs.spring.io/spring-security/reference/servlet/oauth2/login/core.html)을 참고한다.
 3. 백엔드 루트의 무시된 `.env`에 아래 항목을 설정한다. DB 이름은 미리 만든 로그인 개발용 DB에 맞춘다. 자격 증명은 프론트 환경변수, 저장소, 로그, 캡처에 넣지 않는다.
 
@@ -27,7 +27,7 @@ GOOGLE_REDIRECT_URI=http://localhost:5173/login/oauth2/code/google
 | 요청 | 처리 |
 | --- | --- |
 | `GET /oauth2/authorization/google` | 브라우저 전체 페이지를 이동한다. Spring Security가 state, nonce, PKCE를 포함한 인증 요청을 시작한다. |
-| `GET /login/oauth2/code/google` | 서버에서 코드를 교환하고 ID 토큰을 검증한다. 가입 대기는 `/#signup`, 가입 완료는 `/#stock`, 취소·실패·탈퇴 계정은 `/#login`으로 이동한다. |
+| `GET /login/oauth2/code/google` | 서버에서 코드를 교환하고 ID 토큰을 검증한다. 가입 대기는 `/#signup`, 가입 완료는 홈(`/#home`), 취소·실패·탈퇴 계정은 `/#login`으로 이동한다. |
 | `GET /api/auth/me` | 로그인 직후와 새로고침 시 쿠키로 현재 상태와 CSRF 토큰을 조회한다. 세션이 없으면 401이다. |
 | `POST /api/auth/signup` | `local,google` 전용이다. 세션 쿠키와 `X-CSRF-TOKEN`으로 필수 동의와 프로필을 저장한다. 성공 시 204와 새 세션 쿠키를 받고 `/api/auth/me`로 CSRF 토큰을 다시 읽는다. |
 | `POST /api/auth/logout` | 세션 쿠키와 `X-CSRF-TOKEN`을 보낸다. 성공하면 세션을 무효화하고 본문 없이 204를 반환한다. 토큰 누락·불일치는 403 `CSRF_INVALID`다. |
@@ -47,8 +47,10 @@ GOOGLE_REDIRECT_URI=http://localhost:5173/login/oauth2/code/google
 - 로컬 테스트용 요약 약관이다. `prod`와 `demo`에서는 이 가입 API를 제공하지 않는다. 서비스 이용약관(`svc`)과 투자 위험 안내(`risk`)는 모두 true여야 한다. 종목 열람(`views`), 주문 관련 행동(`acts`), AI 질문(`asks`)은 생략 시 false로 기록한다. 동의는 JSON boolean만 허용한다. 활동 수집은 시작하지 않는다.
 - 닉네임은 앞뒤 공백 제거 후 1~12자, 투자 스타일은 단타·스윙·장투 중 하나다. 관심 분야는 반도체·AI·바이오·이차전지·자동차·금융·소비재·콘텐츠 중 중복 없이 선택한다. 선택하지 않으면 빈 배열을 보낸다.
 - 신규 회원과 V1에서 옮긴 회원은 `PENDING`이다. 세션 회원의 가입 상태 변경과 프로필 1건, 항목별 결정 5건은 한 트랜잭션으로 저장한다. 잘못된 버전·동의·프로필은 400, 이미 완료한 회원의 중복 제출은 409다. CSRF 오류는 403이다. 응답이 불확실하면 상태부터 다시 조회한다.
-- 가입 후 `/api/auth/me`는 `registered=true`, `nextStep=STOCK`, `profile={"nickname":"제이","style":"스윙","interests":["AI","금융"]}`을 반환한다. 프론트 설정 화면에는 이 프로필과 로그아웃 동작을 연결한다. 로그아웃은 서비스 세션만 종료한다. 서버 재시작 시 재로그인이 필요하고 같은 구글 계정의 가입 정보는 유지된다.
+- 가입 후 `/api/auth/me`는 `registered=true`, `nextStep=STOCK`, `profile={"nickname":"제이","style":"스윙","interests":["AI","금융"]}`을 반환한다. `STOCK`은 기존 API의 가입 완료 단계 값이다. 가입 직후에는 이 값을 홈(`/#home`)으로 매핑한다. 단계 값을 소문자로 바꿔 URL을 만들면 종목 상세 창이 열린다.
+- 프론트 설정 화면에는 프로필과 로그아웃 동작을 연결한다. 로그아웃은 서비스 세션만 종료한다. 서버 재시작 시 재로그인이 필요하고 같은 구글 계정의 가입 정보는 유지된다.
 - 동의 전에도 내 상태와 로그아웃을 사용할 수 있다. 계좌 접근은 403 `CONSENT_REQUIRED`로 제한한다. `kisConnected`는 활성 실전계좌 연결 표시다. 실전 주문 잠금 해제 절차는 이번 범위에 없어 `orderLocked`는 항상 true다.
+- 같은 회원이 두 브라우저에서 가입을 시작하고 A에서 완료하면 A는 교체된 세션으로 계속 사용한다. B의 가입 전 세션은 다음 인증 또는 계좌 API 요청에서 무효화되고 401 `UNAUTHORIZED`를 받는다. B는 이전 CSRF 토큰을 버리고 다시 로그인한다. 같은 구글 계정으로 로그인하면 홈(`/#home`)으로 이동한다.
 - `csrfToken`은 브라우저 메모리에 유지해 변경 요청의 `X-CSRF-TOKEN`으로 보낸다. 401 또는 로그아웃 후 버린다. 응답에는 `Cache-Control: no-store`를 적용한다. 서버 세션 쿠키는 HttpOnly, SameSite=Lax이며 유휴 만료는 30분이다.
 - 검증된 구글 `sub`만 사용하고 이메일로 연결하지 않는다. 로그인 성공 시 임시 세션을 폐기하고 새 세션에 내부 회원 정보와 CSRF 토큰을 저장한다. Google 토큰은 서비스 세션과 DB에 보관하지 않는다. 콜백 URL의 쿼리 문자열도 접근 로그에서 제외한다.
 
