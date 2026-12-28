@@ -105,6 +105,8 @@ public final class KisLiveActions {
         }
         var key = new MarketKey(symbol, MarketKey.Venue.KRX, command.tradingDay());
         Market market = prepareForCommand(user, account, key, command).get();
+        // Cancels do not use symbol permissions, so recheck the account after the remote reads.
+        if (command instanceof Cancel) authorize(user, command);
         long risk = command instanceof Cancel ? 0 : limit(command) > 0 ? limit(command) : market.maxPrice();
         checkMarket(market, key, command, risk, clock.instant());
         var preview = LiveOrderPreview.NONE;
@@ -222,9 +224,12 @@ public final class KisLiveActions {
     private void checkMarket(Market market, MarketKey key, KisOrder command, long risk, Instant now) {
         if (!key.equals(market.key()) || !market.tradingDay() || market.phase() != MarketPhase.REGULAR
                 || !now.isBefore(market.sessionEnd()) || !market.liveAndFresh() || !fresh(market.quotedAt(), now)
-                || market.lastPrice() <= 0 || !market.allowed() || command.quantity() > market.maxQuantity())
+                || market.lastPrice() <= 0)
             throw new IllegalStateException("Market unavailable");
+        // The original order's remaining quantity and broker's psbl_qty still cap cancellations.
         if (command instanceof Cancel) return;
+        if (!market.allowed() || command.quantity() > market.maxQuantity())
+            throw new IllegalStateException("Market unavailable");
         if (market.minPrice() <= 0 || risk < market.minPrice() || risk > market.maxPrice()
                 || (limit(command) == 0 ? risk != market.maxPrice() :
                     market.tickSize() <= 0 || risk % market.tickSize() != 0))

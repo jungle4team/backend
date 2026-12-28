@@ -707,6 +707,52 @@ class KisOrderFlowTest {
         kis.reset();
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void cancelSurvivesSymbolRestrictionButNotAnAccountLock(boolean removed) {
+        openParent(Side.SELL);
+        var request = new MockHttpServletRequest("POST", "/");
+        var controller = viController(request);
+        assertEquals(1, db.update(removed ? "DELETE FROM live_symbol_limits WHERE user_id=?"
+                : "UPDATE live_symbol_limits SET max_quantity=5 WHERE user_id=?", owner));
+        var parent = order.key().clientOrderId();
+        var revise = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.REVISE_LIMIT,
+                order.symbol(), Side.SELL, 10, 71000L, parent);
+        quote("20");
+        assertThrows(IllegalStateException.class, () -> controller.draft(request, account.id(), revise));
+
+        var cancel = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.CANCEL,
+                order.symbol(), Side.SELL, 10, null, parent);
+        quote("20");
+        var review = controller.draft(request, account.id(), cancel).data().review();
+        var confirmed = new LiveOrderController.Confirmation(review, true);
+        kis.reset();
+        db.update("UPDATE live_trading_permissions SET locked=true WHERE user_id=?", owner);
+        assertThrows(SecurityException.class, () -> controller.submit(request, account.id(), review.id(), confirmed));
+        assertTrue(kis.requests.isEmpty());
+
+        db.update("UPDATE live_trading_permissions SET locked=false WHERE user_id=?", owner);
+        quote("20");
+        quote("20");
+        possible(10);
+        accepted(8);
+        assertEquals(State.OPEN, controller.submit(request, account.id(), review.id(), confirmed).data().state());
+        assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST ")).count());
+        assertTrue(kis.requests.getLast().contains("\"RVSE_CNCL_DVSN_CD\":\"02\""));
+        assertTrue(kis.requests.getLast().contains("\"ORGN_ODNO\":\"0000000007\""));
+    }
+
+    @Test void cancelDraftRechecksAccountLockAfterMarketReads() {
+        openParent(Side.SELL);
+        try (var channels = kis.channels(resolver, vault, tokens, json, fixed)) {
+            var actions = actions(channels);
+            var cancel = new KisOrder.Cancel(nextKey(), DAY, order.key(), 10);
+            onMarket = () -> locked = true;
+            assertThrows(SecurityException.class, () -> actions.draftForReview(cancel));
+            assertTrue(new JdbcLiveActions(database).find(owner, cancel.key()).isEmpty());
+        }
+    }
+
     private KisLiveActions.Review revise(KisLiveActions actions, long price, int qty) {
         return actions.draft(new KisOrder.Revise(nextKey(), DAY, order.key(), new KisOrder.Limit(price), qty)).review();
     }
