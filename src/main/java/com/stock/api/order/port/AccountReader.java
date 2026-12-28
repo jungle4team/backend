@@ -9,6 +9,11 @@ import java.util.Objects;
 public interface AccountReader {
     Capacity requireOwnedCapacity(Long userId, Long accountId, MarketKey market, long limitPrice);
 
+    default Capacity requireOwnedCapacity(Long userId, Long accountId, MarketKey market, long limitPrice,
+                                           OrderGateway.Side side) {
+        return requireOwnedCapacity(userId, accountId, market, limitPrice);
+    }
+
     /** Real account display only. Never seed or settle simulated orders with this balance. */
     record Capacity(BigDecimal buyingPower, long maxBuyQuantity, long sellableQuantity, Instant asOf) {
         public Capacity {

@@ -59,6 +59,17 @@ public final class JdbcOrderJournal implements OrderJournal {
 
     @Override public Entry get(UUID id) { return tx.execute(status -> load(id)); }
 
+    @Override public List<StatusEvent> events(UUID id) {
+        return db.query("""
+                SELECT row_number() OVER (ORDER BY id), event_type, recorded_at, reason_code
+                FROM virtual_order_events
+                WHERE order_id=? AND event_type IN
+                    ('UNKNOWN','OPEN','PARTIALLY_FILLED','FILLED','CANCELED','REJECTED')
+                ORDER BY id
+                """, (rs, row) -> new StatusEvent(rs.getLong(1), State.valueOf(rs.getString(2)),
+                rs.getTimestamp(3).toInstant(), rs.getString(4) == null ? null : Rejection.valueOf(rs.getString(4))), id);
+    }
+
     private Entry load(UUID id) {
         return db.query("SELECT * FROM virtual_orders WHERE id=? FOR UPDATE", (rs, i) -> {
             var account = new VirtualAccount(rs.getObject("account_id", UUID.class));

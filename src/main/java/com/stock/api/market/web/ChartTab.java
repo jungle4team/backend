@@ -8,6 +8,7 @@ import com.stock.api.market.stream.MarketEvent;
 import com.stock.api.market.stream.SubscriptionKey;
 import com.stock.api.market.subscription.MarketGap;
 import java.io.IOException;
+import java.time.Instant;
 import java.time.LocalTime;
 import java.util.Map;
 import java.util.Optional;
@@ -31,7 +32,8 @@ final class ChartTab {
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
                     DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private record Selection(long revision, MarketKey market) {}
-    private record State(KisChartSubscription.BookState book, Freshness trade) {}
+    private record State(KisChartSubscription.BookState book, Freshness trade,
+                         Instant lastTradeReceivedAt, Instant lastBookReceivedAt) {}
     @FunctionalInterface private interface Task { void run() throws IOException; }
 
     private final WebSocketSession socket;
@@ -51,6 +53,7 @@ final class ChartTab {
     private long revision;
     private MarketEvent.Trade lastTrade;
     private MarketEvent.Book lastBook;
+    private Instant lastBookReceivedAt;
     private State state;
     private boolean recovering;
 
@@ -184,6 +187,7 @@ final class ChartTab {
         selected = new Selection(++revision, market);
         state = null;
         lastBook = null;
+        lastBookReceivedAt = null;
         lastTrade = null;
         recovering = false;
         try {
@@ -244,14 +248,16 @@ final class ChartTab {
 
     private void refresh() throws IOException {
         var view = chart.view();
-        var next = new State(view.state(), freshness());
-        if (!next.equals(state)) {
-            state = next;
+        var book = view.book().filter(event -> event.key().market().equals(selected.market())
+                && event.key().accountId() == scope.accountId() && event.source() == scope.source()).orElse(null);
+        // Keep the last displayed receipt through a gap, but don't send an extra status on every tick.
+        if (book != null) lastBookReceivedAt = book.receivedAt();
+        var trade = freshness();
+        if (state == null || view.state() != state.book() || trade != state.trade()) {
+            state = new State(view.state(), trade, lastTrade == null ? null : lastTrade.receivedAt(), lastBookReceivedAt);
             send("status", state);
         }
-        var book = view.book().orElse(null);
-        if (book != null && book != lastBook && book.key().market().equals(selected.market())
-                && book.key().accountId() == scope.accountId() && book.source() == scope.source()) {
+        if (book != null && book != lastBook) {
             send("book", Map.of("receivedAt", book.receivedAt(), "status", book.status(), "book", book.book()));
         }
         lastBook = book;

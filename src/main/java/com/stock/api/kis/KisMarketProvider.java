@@ -1,5 +1,7 @@
 package com.stock.api.kis;
 
+import com.stock.api.market.candle.CandleStore;
+import com.stock.api.market.candle.CandleTimeline;
 import com.stock.api.market.model.*;
 import com.stock.api.market.recovery.MarketRecovery;
 import com.stock.api.market.recovery.MarketRecovery.*;
@@ -12,6 +14,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.springframework.context.ApplicationEventPublisher;
@@ -30,6 +33,8 @@ public final class KisMarketProvider implements MarketDataProvider {
     private final ScheduledExecutorService timer;
     private final Map<KisFrames.Route, Slot> slots = new LinkedHashMap<>();
     private final KisChartRegistry charts;
+    private KisChartFeed candles;
+    private KisExecutionFeed executions;
     private final Deque<Request> queue = new ArrayDeque<>();
     private record Request(Slot slot, boolean register) {}
     private Request pending;
@@ -79,6 +84,25 @@ public final class KisMarketProvider implements MarketDataProvider {
     @Override public Clock clock() { return clock; }
     long accountId() { return accountId; }
 
+    /** Bind before the first subscription. Callers must use a server-verified account ID. */
+    public synchronized KisChartFeed bindCharts(long verifiedAccountId, BooleanSupplier activeAccount,
+                                               CandleStore store, CandleTimeline.HistoryRepair repair) {
+        if (closed || candles != null || !slots.isEmpty() || verifiedAccountId != accountId)
+            throw new IllegalStateException("Cannot bind chart feed");
+        candles = new KisChartFeed(this, activeAccount, store, repair, policy.channelMs());
+        return candles;
+    }
+
+    synchronized void bindExecutions(KisCredentials credentials, KisExecutionSession session,
+                                     BooleanSupplier activeAccount) {
+        if (closed || executions != null || !slots.isEmpty() || active != null
+                || !KisCredentials.REAL.equals(credentials.environment())
+                || !appKey.equals(credentials.appKey()) || !secret.equals(credentials.appSecret())
+                || accountId != session.scope().account().id() || !LocalDate.now(clock).equals(session.scope().day()))
+            throw new IllegalStateException("Cannot bind execution feed");
+        executions = new KisExecutionFeed(credentials.htsId(), session, activeAccount, clock);
+    }
+
     public static final class CapacityExceeded extends IllegalStateException {
         private CapacityExceeded() { super("Insufficient subscription capacity"); }
     }
@@ -96,7 +120,7 @@ public final class KisMarketProvider implements MarketDataProvider {
             throw new IllegalArgumentException("Unsupported live subscription");
         var route = new KisFrames.Route(market.symbol(), market.venue(), key.channel());
         var owned = slots.computeIfAbsent(route, r -> {
-            if (slots.size() >= capacity) throw new CapacityExceeded();
+            if (slots.size() + (executions == null ? 0 : 1) >= capacity) throw new CapacityExceeded();
             var slot = new Slot(r, key);
             if (active != null) queue.addLast(new Request(slot, true));
             return slot;
@@ -126,7 +150,8 @@ public final class KisMarketProvider implements MarketDataProvider {
                     charts.forget(key);
                     owned.checkpoint = null;
                     owned.recovery.stop();
-                    if (slots.isEmpty()) detach();
+                    if (owned.series != null) owned.series.release();
+                    if (slots.isEmpty() && executions == null) detach();
                     else if (active != null) {
                         queue.removeIf(r -> r.slot == owned);
                         if (owned.registered || pending != null && pending.slot == owned && pending.register)
@@ -146,9 +171,16 @@ public final class KisMarketProvider implements MarketDataProvider {
     }
 
     synchronized void tick() {
-        if (closed || slots.isEmpty()) return;
+        if (closed || slots.isEmpty() && executions == null) return;
         long now = millis.getAsLong();
         try {
+            if (executions != null) {
+                if (!executions.current()) {
+                    if (active != null) disconnect();
+                    return;
+                }
+                executions.poll(now);
+            }
             charts.expire();
             if (active == null) {
                 if (now < retryAt) return;
@@ -165,6 +197,11 @@ public final class KisMarketProvider implements MarketDataProvider {
             if ((pending != null || active.socket == null) && now >= deadline) { disconnect(); return; }
             if (active.socket == null) return;
             if (now - active.lastFrame >= policy.silenceMs()) { disconnect(); return; }
+            if (executions != null && now >= sendAt && executions.needsSubscription(now)) {
+                sendAt = now + 350;
+                active.sendExecutions(now);
+                if (active == null) return;
+            }
             if (pending == null && !queue.isEmpty() && now >= sendAt) {
                 pending = queue.removeFirst();
                 deadline = now + policy.responseMs();
@@ -186,6 +223,7 @@ public final class KisMarketProvider implements MarketDataProvider {
         active = null;
         pending = null;
         queue.clear();
+        if (executions != null) executions.disconnected();
         if (old != null && old.socket != null) old.socket.abort();
     }
 
@@ -206,6 +244,8 @@ public final class KisMarketProvider implements MarketDataProvider {
         if (closed) return;
         closed = true;
         timer.shutdownNow();
+        if (executions != null) executions.close();
+        if (candles != null) candles.stop();
         charts.close();
         detach();
         slots.values().forEach(s -> s.recovery.stop());
@@ -217,6 +257,7 @@ public final class KisMarketProvider implements MarketDataProvider {
         final KisFrames.Route route;
         final SubscriptionKey key;
         final MarketRecovery recovery;
+        final KisChartFeed.Series series;
         long local, generation, retryAfter, socketSignal;
         int users;
         boolean gapReported, registered, retry, twoSided;
@@ -225,6 +266,7 @@ public final class KisMarketProvider implements MarketDataProvider {
         Slot(KisFrames.Route route, SubscriptionKey key) {
             this.route = route;
             this.key = key;
+            series = candles != null && key.channel() == Channel.TRADE ? candles.new Series(key.market()) : null;
             recovery = new MarketRecovery(policy, millis, key.market().tradingDay(), key.channel(), clock);
         }
 
@@ -247,7 +289,9 @@ public final class KisMarketProvider implements MarketDataProvider {
         void gap() {
             if (generation == 0 || gapReported || key.channel() != Channel.TRADE) return;
             gapReported = true;
-            publisher.publishEvent(new MarketGap(key, generation, clock.instant()));
+            var gap = new MarketGap(key, generation, clock.instant());
+            if (series != null) series.gap(gap.detectedAt());
+            publisher.publishEvent(gap);
         }
 
         void poll() {
@@ -350,7 +394,9 @@ public final class KisMarketProvider implements MarketDataProvider {
             var before = recovery.state();
             if (recovery.trade(local, tick)) {
                 gapReported = false;
-                publisher.publishEvent(new MarketEvent.Trade(key, generation, clock.instant(), status(), tick));
+                var event = new MarketEvent.Trade(key, generation, clock.instant(), status(), tick);
+                if (series != null) series.trade(event);
+                publisher.publishEvent(event);
             } else if ((before == State.LIVE || before == State.STALE) && recovery.state() == State.RECOVERING)
                 gap();
         }
@@ -405,6 +451,19 @@ public final class KisMarketProvider implements MarketDataProvider {
         void send(Request r) {
             socket.sendText(KisFrames.subscription(approval, r.slot.route, r.register), true)
                     .whenComplete((ignored, err) -> { if (err != null) fail(); });
+        }
+
+        void sendExecutions(long now) {
+            socket.sendText(executions.subscription(approval, now), true)
+                    .whenComplete((ignored, err) -> { if (err != null) fail(); });
+        }
+
+        public void executionAck(tools.jackson.databind.JsonNode ack) {
+            if (executions != null) executions.ack(ack);
+        }
+
+        public void encrypted(String count, String payload) {
+            if (executions != null) executions.receive(count, payload);
         }
 
         private void fail() {

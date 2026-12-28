@@ -1,0 +1,247 @@
+package com.stock.api.order.guard;
+
+import com.stock.api.order.kis.KisOrder;
+import com.stock.api.order.kis.KisOrder.*;
+import com.stock.api.order.kis.KisOrderAdapter;
+import com.stock.api.order.kis.KisOrderTransport.Reference;
+import com.stock.api.order.port.OrderGateway.*;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.*;
+import java.time.temporal.ChronoUnit;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+import javax.sql.DataSource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/** Market orders and child actions share the limit journal's keys, ownership constraints and risk budget. */
+public final class JdbcLiveActions {
+    public record Entry(UUID id, long userId, KisOrder command, String symbol, Side side, long riskPrice,
+                        Instant createdAt, State state, Reference reference, Reference originalReference,
+                        String rejectionCode) {
+        @Override public String toString() { return "LiveAction[" + state + "]"; }
+    }
+
+    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+    private static final String SELECT = """
+            SELECT o.*, p.client_order_id AS parent_key, p.broker_branch AS parent_branch,
+                   p.broker_order_no AS parent_no
+              FROM live_orders o LEFT JOIN live_orders p ON p.id=o.original_id
+             WHERE o.user_id=?
+            """;
+    private final JdbcTemplate db;
+    private final TransactionTemplate tx;
+    private final JdbcLiveOrderJournal limits;
+
+    public JdbcLiveActions(DataSource source) {
+        db = new JdbcTemplate(source);
+        limits = new JdbcLiveOrderJournal(source);
+        tx = new TransactionTemplate(new DataSourceTransactionManager(source));
+        tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    }
+
+    public Optional<Entry> find(long userId, UUID id) {
+        return db.query(SELECT + " AND o.id=?", this::entry, userId, id).stream().findFirst();
+    }
+
+    public Optional<Entry> find(long userId, Key key) {
+        return byKey(userId, key, false);
+    }
+
+    private Optional<Entry> byKey(long userId, Key key, boolean lock) {
+        if (!(key.account() instanceof BrokerAccount account)) throw new SecurityException("Real account required");
+        return db.query(SELECT + " AND o.account_id=? AND o.client_order_id=?" + (lock ? " FOR UPDATE OF o" : ""),
+                this::entry, userId, account.id(), key.clientOrderId()).stream().findFirst();
+    }
+
+    private Entry entry(ResultSet rs, int index) throws SQLException {
+        var account = new BrokerAccount(rs.getLong("account_id"));
+        var key = new Key(account, rs.getObject("client_order_id", UUID.class));
+        var day = rs.getObject("trading_day", LocalDate.class);
+        long quantity = rs.getLong("quantity");
+        var symbol = rs.getString("symbol");
+        var side = Side.valueOf(rs.getString("side"));
+        var parent = rs.getObject("parent_key", UUID.class);
+        var original = parent == null ? null : new Key(account, parent);
+        var limit = rs.getObject("limit_price", Long.class);
+        Price price = limit == null ? Market.INSTANCE : new Limit(limit);
+        KisOrder command = switch (rs.getString("action_kind")) {
+            case "LIMIT", "MARKET" -> new Cash(key, day, symbol, side, price, quantity);
+            case "REVISE" -> new Revise(key, day, original, price, quantity);
+            case "CANCEL" -> new Cancel(key, day, original, quantity);
+            default -> throw new IllegalStateException("Invalid action");
+        };
+        return new Entry(rs.getObject("id", UUID.class), rs.getLong("user_id"), command, symbol, side,
+                limit == null ? rs.getLong("market_risk_price") : limit,
+                rs.getTimestamp("created_at").toInstant().plusNanos(rs.getInt("created_submicro")),
+                State.valueOf(rs.getString("state")), rs.getString("broker_order_no") == null ? null :
+                new Reference(account, day, rs.getString("broker_branch"), rs.getString("broker_order_no")),
+                parent == null ? null : new Reference(account, day, rs.getString("parent_branch"), rs.getString("parent_no")),
+                rs.getString("rejection_code"));
+    }
+
+    public Entry draft(long userId, KisOrder command, long riskPrice, Instant now) {
+        if (userId <= 0 || !command.tradingDay().equals(now.atZone(SEOUL).toLocalDate()))
+            throw new IllegalArgumentException("Invalid principal or trading day");
+        if (command instanceof Cash cash && cash.price() instanceof Limit)
+            throw new IllegalArgumentException("Use the limit journal");
+        Long limit = command instanceof Revise revision && revision.price() instanceof Limit price ? price.won() : null;
+        if ((command instanceof Cancel ? riskPrice != 0 : riskPrice <= 0) || (limit != null && limit != riskPrice))
+            throw new IllegalArgumentException("Invalid action price");
+        Math.multiplyExact(command.quantity(), riskPrice);
+        return tx.execute(status -> {
+            var existing = find(userId, command.key());
+            if (existing.isPresent()) return match(existing.get(), command, riskPrice);
+            Entry parent = command instanceof Change change ? parent(userId, change, null) : null;
+            var symbol = command instanceof Cash cash ? cash.symbol() : parent.symbol();
+            var side = command instanceof Cash cash ? cash.side() : parent.side();
+            String kind = command instanceof Cash ? "MARKET" : command instanceof Revise ? "REVISE" : "CANCEL";
+            UUID id = UUID.randomUUID();
+            int inserted = db.update("""
+                    INSERT INTO live_orders(id,user_id,account_id,client_order_id,trading_day,symbol,side,quantity,
+                        limit_price,created_at,created_submicro,state,action_kind,original_id,market_risk_price)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,'DRAFT',?,?,?) ON CONFLICT DO NOTHING
+                    """, id, userId, ((BrokerAccount) command.key().account()).id(), command.key().clientOrderId(),
+                    command.tradingDay(), symbol, side.name(), command.quantity(), limit,
+                    Timestamp.from(now.truncatedTo(ChronoUnit.MICROS)), now.getNano() % 1000, kind,
+                    parent == null ? null : parent.id(), limit == null && riskPrice > 0 ? riskPrice : null);
+            if (inserted == 1) limits.event(id, "DRAFT");
+            return match(find(userId, command.key()).orElseThrow(() -> new SecurityException("Order unavailable")),
+                    command, riskPrice);
+        });
+    }
+
+    private static Entry match(Entry current, KisOrder command, long riskPrice) {
+        if (!command.equals(current.command()) || current.riskPrice() != riskPrice)
+            throw new IllegalStateException("Conflicting order key");
+        return current;
+    }
+
+    private Entry parent(long userId, Change change, UUID exclude) {
+        var parent = byKey(userId, change.original(), true).orElseThrow(() -> new SecurityException("Unknown parent"));
+        if (!parent.command().tradingDay().equals(change.tradingDay()) || cap(parent, exclude) < change.quantity())
+            throw new IllegalStateException("Insufficient original order balance");
+        return parent;
+    }
+
+    public long remaining(Entry parent) { return remaining(parent, null); }
+
+    /** A submitting child must not count against its own preflight check. */
+    public long remaining(Entry parent, Entry claimed) {
+        return tx.execute(status -> {
+            if (claimed != null && (!(claimed.command() instanceof Change action)
+                    || !action.original().equals(parent.command().key()) || claimed.userId() != parent.userId()
+                    || lock(claimed).state() != State.SUBMITTING))
+                throw new IllegalStateException("Invalid pending change");
+            var current = byKey(parent.userId(), parent.command().key(), true).orElseThrow();
+            if (!current.id().equals(parent.id()) || !Objects.equals(current.reference(), parent.reference()))
+                throw new IllegalStateException("Original order changed");
+            return cap(current, claimed == null ? null : claimed.id());
+        });
+    }
+
+    /** Use both the latest confirmed balance and the local cap until the next KIS lookup catches up. */
+    private long cap(Entry parent, UUID exclude) {
+        if (parent.reference() == null || parent.command() instanceof Cancel
+                || (parent.state() != State.OPEN && parent.state() != State.PARTIALLY_FILLED)) return 0;
+        long total = parent.command().quantity();
+        var latest = db.query("""
+                SELECT filled,remaining FROM live_executions WHERE order_id=? ORDER BY sequence_no DESC LIMIT 1
+                """, (rs, n) -> new long[]{rs.getLong("filled"),rs.getLong("remaining")}, parent.id());
+        if (latest.isEmpty() && parent.state() == State.PARTIALLY_FILLED) return 0;
+        long filled = latest.isEmpty() ? 0 : latest.getFirst()[0];
+        long remaining = latest.isEmpty() ? total : latest.getFirst()[1];
+        long reserved = db.queryForObject("""
+                SELECT CASE WHEN bool_or(state IN ('SUBMITTING','UNKNOWN')) THEN ?
+                            ELSE coalesce(sum(quantity),0) END
+                FROM live_orders WHERE original_id=? AND state NOT IN ('DRAFT','REJECTED')
+                    AND id IS DISTINCT FROM ?
+                """, Long.class, total, parent.id(), exclude);
+        return Math.max(0, Math.min(remaining, total - filled - reserved));
+    }
+
+    private Entry lock(Entry draft) {
+        if (draft.command() instanceof Cash c && c.price() instanceof Limit)
+            throw new IllegalArgumentException("Use the limit journal");
+        var current = byKey(draft.userId(), draft.command().key(), true).orElseThrow();
+        if (!draft.id().equals(current.id()) || !draft.createdAt().equals(current.createdAt())
+                || !draft.symbol().equals(current.symbol()) || draft.side() != current.side()
+                || !Objects.equals(draft.originalReference(), current.originalReference()))
+            throw new IllegalStateException("Draft identity changed");
+        return match(current, draft.command(), draft.riskPrice());
+    }
+
+    private boolean permitted(Entry draft, Instant now) {
+        var command = draft.command();
+        if (now.isBefore(draft.createdAt()) || !now.isBefore(draft.createdAt().plusSeconds(300))
+                || !command.tradingDay().equals(now.atZone(SEOUL).toLocalDate())) return false;
+        if (command instanceof Change change) parent(draft.userId(), change, draft.id());
+        return draft.side() != Side.BUY || command instanceof Cancel ||
+                limits.limits(draft.userId(), command.tradingDay(), draft.symbol(), draft.id())
+                        .allows(Math.multiplyExact(command.quantity(), draft.riskPrice()));
+    }
+
+    public boolean claim(Entry draft, Instant now) {
+        return tx.execute(status -> {
+            if (lock(draft).state() != State.DRAFT || !permitted(draft, now)) return false;
+            db.update("UPDATE live_orders SET state='SUBMITTING' WHERE id=?", draft.id());
+            limits.event(draft.id(), "SUBMITTING");
+            return true;
+        });
+    }
+
+    public void requireClaim(Entry draft, Instant now) {
+        tx.executeWithoutResult(status -> {
+            if (lock(draft).state() != State.SUBMITTING || !permitted(draft, now))
+                throw new IllegalStateException("Action unavailable");
+        });
+    }
+
+    public void blocked(Entry draft) { finish(draft, "BLOCKED", State.REJECTED); }
+    public void unknown(Entry draft) { finish(draft, "UNKNOWN", State.UNKNOWN); }
+
+    private void finish(Entry draft, String reason, State next) {
+        tx.executeWithoutResult(status -> {
+            if (lock(draft).state() != State.SUBMITTING) return;
+            db.update("UPDATE live_orders SET state=?, rejection_code=? WHERE id=?",
+                    next.name(), next == State.REJECTED ? reason : null, draft.id());
+            limits.event(draft.id(), reason);
+        });
+    }
+
+    public void record(Entry draft, KisOrderAdapter.Result result) {
+        if (result == KisOrderAdapter.Unknown.INSTANCE) {
+            unknown(draft);
+            return;
+        }
+        tx.executeWithoutResult(status -> {
+            var current = lock(draft);
+            boolean pending = current.state() == State.SUBMITTING || current.state() == State.UNKNOWN;
+            if (result instanceof KisOrderAdapter.Accepted accepted) {
+                var ref = Objects.requireNonNull(accepted.reference());
+                if (ref.equals(current.reference())) return;
+                if (!pending || !ref.account().equals(draft.command().key().account())
+                        || !ref.tradingDay().equals(draft.command().tradingDay())
+                        || (current.originalReference() != null
+                            && ref.orderNumber().equals(current.originalReference().orderNumber())))
+                    throw new IllegalStateException("Conflicting broker acceptance");
+                db.update("UPDATE live_orders SET state='OPEN',broker_branch=?,broker_order_no=? WHERE id=?",
+                        ref.branch(), ref.orderNumber(), draft.id());
+                limits.event(draft.id(), "OPEN");
+            } else if (result instanceof KisOrderAdapter.Rejected rejected) {
+                String code = rejected.messageCode();
+                String reason = code != null && code.matches("[A-Za-z0-9_-]{1,32}") ? code : "BROKER_REJECTED";
+                if (current.state() == State.REJECTED && reason.equals(current.rejectionCode())) return;
+                if (!pending) throw new IllegalStateException("Conflicting rejection");
+                db.update("UPDATE live_orders SET state='REJECTED',rejection_code=? WHERE id=?", reason, draft.id());
+                limits.event(draft.id(), "REJECTED");
+            } else throw new IllegalArgumentException("Unsupported broker decision");
+        });
+    }
+}

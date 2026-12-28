@@ -22,6 +22,16 @@ public sealed interface KisReadRequest<T> {
         }
     }
 
+    /** Internal reconciliation keeps the branch, padded cursors and the broker continuation header. */
+    record ExecutionPage(LocalDate day, String fk, String nk, boolean next)
+            implements KisReadRequest<KisGateway.Page> {
+        @Override public KisGateway.Page execute(KisReadSession session) {
+            return session.executionPage(day, fk, nk, next);
+        }
+
+        @Override public String toString() { return "ExecutionPage[redacted]"; }
+    }
+
     private static void requireSymbol(String symbol) {
         if (symbol == null || !symbol.matches("[0-9A-Z]{6}")) {
             throw new IllegalArgumentException("국내주식 종목 코드를 확인하세요.");

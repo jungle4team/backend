@@ -30,7 +30,7 @@ public final class MockOrderClient implements OrderGateway, VirtualBalanceReader
     @Override public void close() { http.shutdownNow(); }
 
     @Override public Receipt submit(LimitOrder order) {
-        var result = call("/submit", Order.of(order), Result.class).receipt();
+        var result = receipt(call("/submit", Order.of(order), Result.class));
         if (!result.order().equals(order)) throw new OutcomeUnknown(new IllegalStateException("Wrong order"));
         return result;
     }
@@ -42,8 +42,17 @@ public final class MockOrderClient implements OrderGateway, VirtualBalanceReader
 
     @Override public Receipt cancel(Key key) { return byKey("/cancel", key); }
 
+    private Receipt receipt(Result result) {
+        try {
+            return result.receipt();
+        } catch (IllegalArgumentException | NullPointerException malformed) {
+            // A 200 response without a valid receipt does not prove that a mutation was rejected.
+            throw new OutcomeUnknown(malformed);
+        }
+    }
+
     private Receipt byKey(String path, Key key) {
-        var result = call(path, Id.of(key), Result.class).receipt();
+        var result = receipt(call(path, Id.of(key), Result.class));
         if (!result.order().key().equals(key)) throw new OutcomeUnknown(new IllegalStateException("Wrong key"));
         return result;
     }
