@@ -222,7 +222,7 @@ class GoogleLoginTests {
         mvc.perform(post("/api/auth/logout").session(session).header("X-CSRF-TOKEN", member(session).csrfToken()))
                 .andExpect(status().isNoContent());
         assertTrue(session.isInvalid());
-        mvc.perform(get("/api/auth/me").session(login("/#stock"))).andExpect(status().isOk())
+        mvc.perform(get("/api/auth/me").session(login("/#home"))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.userId").value(old.userId()))
                 .andExpect(jsonPath("$.data.profile.nickname").value("테스트"));
     }
@@ -249,7 +249,7 @@ class GoogleLoginTests {
                 .andExpect(jsonPath("$.data.registered").value(true));
         mvc.perform(get("/api/accounts").session(first)).andExpect(status().isOk());
 
-        var fresh = login("/#stock");
+        var fresh = login("/#home");
         assertEquals(id, member(fresh).userId());
         assertTrue(member(fresh).consented());
         assertNotEquals(oldToken, member(fresh).csrfToken());
@@ -278,7 +278,7 @@ class GoogleLoginTests {
         long userId = ((AccountSession)first.getAttribute(AccountSession.ATTRIBUTE)).userId();
         mvc.perform(signup(first, SIGNUP.replace("[\"AI\",\"금융\"]", "[]"))).andExpect(status().isNoContent());
         entities.clear();
-        var session = login("/#stock");
+        var session = login("/#home");
         var me = mvc.perform(get("/api/auth/me").session(session)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.userId").value(userId))
                 .andExpect(jsonPath("$.data.registered").value(true))
