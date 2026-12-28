@@ -698,9 +698,7 @@ class KisOrderFlowTest {
 
     private void quote(String code) { quote(code, false); }
 
-    private void quote(String code, boolean marketPrice) { quote(code, marketPrice, fixed); }
-
-    private void currentPrice() {
+    private void price() {
         kis.reply("""
                 {"rt_cd":"0","output":{"stck_shrn_iscd":"0001A0","stck_prpr":"70000","stck_oprc":"70000",
                 "stck_hgpr":"71000","stck_lwpr":"69000","acml_vol":"32","temp_stop_yn":"N",
@@ -708,8 +706,10 @@ class KisOrderFlowTest {
                 """);
     }
 
+    private void quote(String code, boolean marketPrice) { quote(code, marketPrice, fixed); }
+
     private void quote(String code, boolean marketPrice, Clock clock) {
-        currentPrice();
+        price();
         if (marketPrice) kis.reply("""
                 {"rt_cd":"0","output":[{"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
                  "cntg_vi_hour":"093000","vi_cncl_hour":"093200","vi_cls_code":"N"}]}
@@ -722,6 +722,12 @@ class KisOrderFlowTest {
                         .withZone(ZoneId.of("Asia/Seoul")).format(clock.instant())));
     }
 
+    private static Clock budgetClock() {
+        // Keep the real rate limiter, but align the order clock with the stub's HHmmss quotes.
+        // Sub-second HTTP jitter otherwise puts a three-window wait on either side of the cutoff.
+        return Clock.tick(Clock.offset(Clock.systemUTC(), Duration.between(Instant.now(), NOW)), Duration.ofSeconds(1));
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(ints = {1, 3})
     void revisionWithRealMarketReadsSharesOneBudgetAndBlocksStaleDispatch(int calls) {
@@ -732,7 +738,7 @@ class KisOrderFlowTest {
         request.setAttribute(AccountSession.ATTRIBUTE, login);
         var schedule = new KrxSessions(Map.of(DAY,
                 new KrxSessions.Hours(LocalTime.of(9, 0), LocalTime.of(15, 30))));
-        var clock = Clock.offset(Clock.systemUTC(), Duration.between(Instant.now(), NOW));
+        var clock = budgetClock();
         try (var queue = new KisRestExecutor(Map.of("shared",
                 new KisRestExecutor.Policy(calls, Duration.ofSeconds(1), 32, Duration.ofSeconds(3))))) {
             var rest = new KisRestTransport(queue, "shared");
@@ -826,7 +832,7 @@ class KisOrderFlowTest {
         request.setAttribute(AccountSession.ATTRIBUTE, login);
         var schedule = new KrxSessions(Map.of(DAY,
                 new KrxSessions.Hours(LocalTime.of(9, 0), LocalTime.of(15, 30))));
-        var clock = Clock.offset(Clock.systemUTC(), Duration.between(Instant.now(), NOW));
+        var clock = budgetClock();
         try (var queue = new KisRestExecutor(Map.of("shared",
                 new KisRestExecutor.Policy(calls, Duration.ofSeconds(1), 32, Duration.ofSeconds(3))))) {
             var rest = new KisRestTransport(queue, "shared");
@@ -894,7 +900,7 @@ class KisOrderFlowTest {
                 new Snapshot("[" + released + "]", "M", "VI_UNCONFIRMED", false),
                 new Snapshot("[" + released.replace("093200","000000").replace("N","Y") + "]",
                         "", "VI_ACTIVE", false))) {
-            currentPrice();
+            price();
             kis.reply(200, "{\"rt_cd\":\"0\",\"output\":" + sample.rows() + "}", sample.continuation());
             var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.REVISE_MARKET,
                     order.symbol(), Side.SELL, 2, null, order.key().clientOrderId());
@@ -921,7 +927,7 @@ class KisOrderFlowTest {
         var review = controller.draft(request, account.id(), terms).data().review();
         quote("20", true);
         sellingPower();
-        currentPrice();
+        price();
         kis.reply("""
                 {"rt_cd":"0","output":[]}
                 """);
