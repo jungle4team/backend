@@ -189,10 +189,14 @@ final class JdbcExecutionLedger {
                     entry.symbol(), entry.side(), entry.command().quantity());
             var row = rows.get(id);
             if (row == null || !row.order().equals(order)) return unresolved(entry);
+            // Check the locked order's notices first. confirmParent can advance the parent and publish an alert.
+            var mapped = new Mapping(entry.id(), order, null, entry.command() instanceof KisOrder.Cancel, entry.state());
+            var result = ExecutionReconciler.restore(read(mapped)).accept(row);
+            if (result.change() != ExecutionReconciler.Change.FIRST || !supportsRecovery(result))
+                return unresolved(entry);
             if (entry.command() instanceof KisOrder.Change change && !confirmParent(entry, change, row, rows))
                 return unresolved(entry);
 
-            var mapped = new Mapping(entry.id(), order, null, entry.command() instanceof KisOrder.Cancel, entry.state());
             append(mapped, row, ExecutionRecovery.alertFor(row, 0));
             db.update("INSERT INTO live_order_events(order_id,event_type) VALUES (?,?)",
                     entry.id(), "RECOVERED_" + row.state());
@@ -205,6 +209,13 @@ final class JdbcExecutionLedger {
             db.update("UPDATE live_orders SET state='UNKNOWN' WHERE id=?", entry.id());
         db.update("INSERT INTO live_order_events(order_id,event_type) VALUES (?, 'MANUAL_REVIEW')", entry.id());
         return State.UNKNOWN;
+    }
+
+    private static boolean supportsRecovery(ExecutionReconciler.Result result) {
+        return switch (result.coverage()) {
+            case MATCHED, POSSIBLE_MISSING_NOTICE -> true;
+            case CONFLICT, NOTICE_AHEAD, UNRESOLVED, AWAITING_DAILY -> false;
+        };
     }
 
     private boolean confirmParent(Entry entry, KisOrder.Change change, Snapshot child, Map<Id, Snapshot> rows) {
@@ -224,9 +235,7 @@ final class JdbcExecutionLedger {
         }
         var history = read(mapped);
         var result = ExecutionReconciler.restore(history).accept(parent);
-        if (result.coverage() == ExecutionReconciler.Coverage.CONFLICT
-                || result.coverage() == ExecutionReconciler.Coverage.NOTICE_AHEAD
-                || result.coverage() == ExecutionReconciler.Coverage.UNRESOLVED) return false;
+        if (!supportsRecovery(result)) return false;
         switch (result.change()) {
             case FIRST, ADVANCED -> append(mapped, parent, ExecutionRecovery.alertFor(parent,
                     history.confirmed() == null ? 0 : history.confirmed().filled()));
@@ -279,8 +288,11 @@ final class JdbcExecutionLedger {
                 """, (rs, i) -> new Snapshot(item.order(), rs.getLong("filled"), rs.getLong("remaining"),
                 rs.getLong("canceled"), rs.getLong("rejected")), item.key());
         var confirmed = latest.isEmpty() ? null : latest.getFirst();
-        if (item.state() != (confirmed == null ? State.OPEN : confirmed.state()))
-            throw new IllegalStateException("Live order and execution ledger disagree");
+        boolean consistent = switch (item.state()) {
+            case SUBMITTING, UNKNOWN -> confirmed == null;
+            default -> item.state() == (confirmed == null ? State.OPEN : confirmed.state());
+        };
+        if (!consistent) throw new IllegalStateException("Live order and execution ledger disagree");
         var notices = db.query("""
                 SELECT receipt_code, event_type, notice_time, quantity, price FROM live_execution_notices
                 WHERE order_id = ? ORDER BY sequence_no

@@ -197,6 +197,50 @@ class KisOrderFlowTest {
                 .session(session).header("X-CSRF-TOKEN", login.csrfToken()));
     }
 
+    @Test void recoveryWaitsForDailyTotalsToCatchUpWithStoredFills() throws Exception {
+        var draft = service.draft(order);
+        assertTrue(journal.claim(draft, NOW));
+        db.update("""
+                UPDATE live_orders SET broker_branch='00012', broker_order_no='0000000007', created_at=?
+                WHERE id=?
+                """, java.sql.Timestamp.from(NOW.minusSeconds(361)), draft.id());
+        db.update("""
+                INSERT INTO live_execution_notices(order_id,receipt_code,event_type,notice_time,quantity,price)
+                VALUES (?, '', 'FILL', '10:00:01', 3, 69900)
+                """, draft.id());
+
+        kis.reply(200, page("00012", 2), "D");
+        recover(draft.id()).andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("UNKNOWN"))
+                .andExpect(jsonPath("$.data.manualReviewRequired").value(true));
+        assertEquals(State.UNKNOWN, journal.find(owner, draft.id()).orElseThrow().state());
+        assertEquals(1300000, journal.buyLimits(owner, new MarketKey(order.symbol(), MarketKey.Venue.KRX, DAY)).dailyRemaining());
+        assertTrue(inbox.list(owner, account).isEmpty());
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM live_executions WHERE order_id=?", Integer.class, draft.id()));
+
+        kis.reply(200, page("00012", 3), "D");
+        recover(draft.id()).andExpect(jsonPath("$.data.state").value("PARTIALLY_FILLED"));
+        recover(draft.id()).andExpect(jsonPath("$.data.manualReviewRequired").value(false));
+        assertEquals(List.of(3L), inbox.list(owner, account).stream().map(JdbcLiveInbox.Notice::cumulative).toList());
+        assertEquals(2, kis.requests.size());
+    }
+
+    @Test void conflictingRevisionNoticePreventsEvenTheParentFromAdvancing() throws Exception {
+        var id = interruptedRevision(2, 8);
+        var actions = new JdbcLiveActions(database);
+        var parent = actions.find(owner, order.key()).orElseThrow();
+        db.update("""
+                INSERT INTO live_execution_notices(order_id,receipt_code,event_type,notice_time,quantity,price)
+                VALUES (?, '', 'REJECTED', '10:00:01', 0, NULL)
+                """, id);
+        revisedRows(1, 4);
+        recover(id).andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("UNKNOWN"))
+                .andExpect(jsonPath("$.data.manualReviewRequired").value(true));
+        assertEquals(State.OPEN, actions.find(owner, parent.id()).orElseThrow().state());
+        assertEquals(0, actions.remaining(parent));
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM live_executions WHERE order_id=?", Integer.class, id));
+        assertTrue(inbox.list(owner, account).isEmpty());
+    }
+
     @Test void recoveryNeverBindsASimilarOrderWhenTheReceiptWasLost() throws Exception {
         var draft = service.draft(order);
         assertTrue(journal.claim(draft, NOW));
