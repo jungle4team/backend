@@ -58,6 +58,7 @@ public final class KisChartSubscription implements AutoCloseable {
             } else {
                 try {
                     candidate = feed.acquire(target);
+                    registry.awaitBook(target, this);
                     state = BookState.WAITING;
                     deadline = registry.deadline();
                     promoteIfReady();
@@ -79,6 +80,13 @@ public final class KisChartSubscription implements AutoCloseable {
         }
     }
 
+    boolean displays(MarketKey market) {
+        synchronized (feed) {
+            return !closed && selected == market.venue() && symbol.equals(market.symbol())
+                    && day.equals(market.tradingDay());
+        }
+    }
+
     public boolean accepts(MarketEvent.Trade event) {
         return accepts(event.key(), event.generation());
     }
@@ -97,6 +105,7 @@ public final class KisChartSubscription implements AutoCloseable {
 
     private void promoteIfReady() {
         if (registry.latestBook(candidate).isEmpty()) return;
+        registry.cancelWait(candidate.key(), this);
         var previous = active;
         active = candidate;
         candidate = null;
@@ -119,7 +128,9 @@ public final class KisChartSubscription implements AutoCloseable {
     }
 
     private void discardCandidate() {
-        if (candidate != null) candidate.close();
+        if (candidate == null) return;
+        registry.cancelWait(candidate.key(), this);
+        candidate.close();
         candidate = null;
     }
 

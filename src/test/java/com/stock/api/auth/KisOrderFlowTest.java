@@ -43,7 +43,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @AutoConfigureMockMvc
-@SpringBootTest(properties={"orders.live.enabled=true", "market.krx.sessions[2026-12-24].open=09:00",
+@SpringBootTest(properties={"orders.live.enabled=true", "market.server.sharing-enabled=true",
+        "market.server.app-key=market-key", "market.server.app-secret=market-secret", "market.krx.sessions[2026-12-24].open=09:00",
         "market.krx.sessions[2026-12-24].close=15:30"})
 @ActiveProfiles("local")
 @Import({MockKisConfig.class,KisOrderFlowTest.Wiring.class})
@@ -58,7 +59,7 @@ class KisOrderFlowTest {
 
         @Bean
         LiveMarketHealth testFeed() {
-            return (user, account, key) -> key.equals(new MarketKey("0001A0",MarketKey.Venue.KRX,DAY));
+            return (user, key) -> key.equals(new MarketKey("0001A0",MarketKey.Venue.KRX,DAY));
         }
 
         @Bean @Primary
@@ -77,6 +78,7 @@ class KisOrderFlowTest {
     @Autowired KisAuthenticatedClient reads;
     @Autowired KisVault vault;
     @Autowired KisTokenProvider tokens;
+    @Autowired KisServerQuotes quotes;
     @Autowired MockKisConfig.Stub kis;
     @Autowired JdbcLiveOrderJournal journal;
     @Autowired JdbcLiveInbox inbox;
@@ -100,7 +102,7 @@ class KisOrderFlowTest {
 
     @BeforeEach void setup() {
         owner = users.findOrCreateGoogleUserId(UUID.randomUUID().toString());
-        kis.reset();
+        MockKisConfig.prepareQuotes(quotes, kis);
         kis.reply(MockKisConfig.TOKEN);
         kis.reply(MockKisConfig.EMPTY);
         account = new BrokerAccount(accounts.connect(owner, new KisCredentials("REAL",
@@ -962,7 +964,7 @@ class KisOrderFlowTest {
                 new KisRestExecutor.Policy(1, Duration.ofSeconds(1), 32, Duration.ofSeconds(3))))) {
             var rest = new KisRestTransport(queue, "test");
             try (var channels = kis.channels(resolver, vault, tokens, json, fixed, rest)) {
-                var client = kis.reads(resolver, vault, tokens, json, rest);
+                var client = kis.reads(resolver, vault, tokens, json, rest, quotes);
                 long start = System.nanoTime();
                 marketClock = () -> NOW.plusNanos(System.nanoTime() - start);
                 var actions = new KisLiveActions(policy, resolver, new JdbcLiveActions(database),
@@ -1344,8 +1346,10 @@ class KisOrderFlowTest {
         try (var queue = new KisRestExecutor(Map.of("shared",
                 new KisRestExecutor.Policy(calls, Duration.ofSeconds(1), 32, Duration.ofSeconds(3))))) {
             var rest = new KisRestTransport(queue, "shared");
-            var client = kis.reads(resolver, vault, tokens, json, rest);
-            var market = new KrxOrderMarket(new KisQuoteSource(client, schedule), schedule, Optional.of(new Wiring().testFeed()));
+            var sharedQuotes = kis.quotes(json, rest);
+            MockKisConfig.prepareQuotes(sharedQuotes, kis);
+            var client = kis.reads(resolver, vault, tokens, json, rest, sharedQuotes);
+            var market = new KrxOrderMarket(new KisQuoteSource(sharedQuotes, schedule), schedule, Optional.of(new Wiring().testFeed()));
             try (var channels = kis.channels(resolver, vault, tokens, json, clock, rest)) {
                 var server = new LiveOrderController.Server(new LiveTradingRules(db, clock),
                         clock, Duration.ofSeconds(3), channels);
@@ -1439,8 +1443,10 @@ class KisOrderFlowTest {
         try (var queue = new KisRestExecutor(Map.of("shared",
                 new KisRestExecutor.Policy(calls, Duration.ofSeconds(1), 32, Duration.ofSeconds(3))))) {
             var rest = new KisRestTransport(queue, "shared");
-            var client = kis.reads(resolver, vault, tokens, json, rest);
-            var market = new KrxOrderMarket(new KisQuoteSource(client, schedule), schedule, Optional.of(new Wiring().testFeed()));
+            var sharedQuotes = kis.quotes(json, rest);
+            MockKisConfig.prepareQuotes(sharedQuotes, kis);
+            var client = kis.reads(resolver, vault, tokens, json, rest, sharedQuotes);
+            var market = new KrxOrderMarket(new KisQuoteSource(sharedQuotes, schedule), schedule, Optional.of(new Wiring().testFeed()));
             try (var channels = kis.channels(resolver, vault, tokens, json, clock, rest)) {
                 var server = new LiveOrderController.Server(wired.rules(),
                         clock, Duration.ofSeconds(3), channels);
@@ -1481,7 +1487,7 @@ class KisOrderFlowTest {
         // Do not share the cached trading day with other tests.
         var schedule = new KrxSessions(Map.of(DAY,
                 new KrxSessions.Hours(LocalTime.of(9, 0), LocalTime.of(15, 30))));
-        var market = new KrxOrderMarket(new KisQuoteSource(reads, schedule), schedule, Optional.of(new Wiring().testFeed()));
+        var market = new KrxOrderMarket(new KisQuoteSource(quotes, schedule), schedule, Optional.of(new Wiring().testFeed()));
         kis.reply("""
                 {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"Y"}]}
                 """);
@@ -1610,6 +1616,7 @@ class KisOrderFlowTest {
                 """);
         assertViConflicts(session, member, endpoint+"/drafts", terms);
         assertEquals(5,kis.requests.size()); // Calendar plus two price/VI pairs.
+        assertTrue(kis.requests.stream().allMatch(r -> r.contains("Bearer market-token")));
         assertTrue(kis.requests.getFirst().contains("BASS_DT=20261224"));
         assertTrue(kis.requests.getFirst().contains("CTCA0903R"));
         kis.reset();
@@ -1630,6 +1637,8 @@ class KisOrderFlowTest {
                     .contentType("application/json").content(invalid)).andExpect(status().isConflict());
         }
         assertEquals(4,kis.requests.size());
+        assertTrue(kis.requests.subList(0, 3).stream().allMatch(r -> r.contains("Bearer market-token")));
+        assertTrue(kis.requests.get(3).contains("Bearer sample-token"));
         assertTrue(kis.requests.get(2).contains("FHKST01010200"));
         assertTrue(kis.requests.get(2).contains("FID_COND_MRKT_DIV_CODE=J"));
         assertViConflicts(session, member, path+"/submit", body);
@@ -1648,6 +1657,7 @@ class KisOrderFlowTest {
         assertEquals(8,kis.requests.size());
         assertEquals(2,kis.requests.stream().filter(x -> x.contains("FHPST01390000")).count());
         assertTrue(kis.requests.getLast().contains("TTTC0011U"));
+        assertTrue(kis.requests.getLast().contains("Bearer sample-token"));
 
         // A second order enters closing auction while the capacity read is in progress.
         var limit = """

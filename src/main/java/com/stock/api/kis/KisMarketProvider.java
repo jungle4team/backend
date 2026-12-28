@@ -23,6 +23,7 @@ import org.springframework.context.ApplicationEventPublisher;
 /** One authenticated domestic market feed. All socket callbacks and subscription mutations share one monitor. */
 public final class KisMarketProvider implements MarketDataProvider {
     private final KisMarketClient client;
+    // Legacy subscription namespace. Shared quotes use a feed ID, private notices use an account ID.
     private final long accountId;
     private final String appKey, secret;
     private final Policy policy;
@@ -85,7 +86,7 @@ public final class KisMarketProvider implements MarketDataProvider {
     @Override public Clock clock() { return clock; }
     long accountId() { return accountId; }
 
-    /** Bind before the first subscription. Callers must use a server-verified account ID. */
+    /** Bind before the first subscription using the server feed ID and its lifetime check. */
     public synchronized KisChartFeed bindCharts(long verifiedAccountId, BooleanSupplier activeAccount,
                                                CandleStore store, CandleTimeline.HistoryRepair repair) {
         if (closed || candles != null || !slots.isEmpty() || verifiedAccountId != accountId)

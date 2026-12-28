@@ -2,6 +2,7 @@ package com.stock.api.kis;
 
 import com.stock.api.market.quote.KisQuotes.Endpoint;
 import java.util.Map;
+import java.util.Set;
 import tools.jackson.databind.JsonNode;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -10,11 +11,22 @@ import java.time.LocalDate;
 public sealed interface KisReadRequest<T> {
     T execute(KisReadSession session);
 
-    record QuotePage(Endpoint endpoint, Map<String, String> query) implements KisReadRequest<JsonNode> {
+    sealed interface MarketRead<T> extends KisReadRequest<T> {
+        T read(KisGateway gateway, KisServerQuotes.Keys keys, KisGateway.Token token);
+        @Override default T execute(KisReadSession session) {
+            throw new UnsupportedOperationException("Quote requests require a server grant");
+        }
+    }
+
+    record QuotePage(Endpoint endpoint, Map<String, String> query) implements MarketRead<JsonNode> {
         public QuotePage { query = Map.copyOf(query); }
 
-        @Override public JsonNode execute(KisReadSession session) {
-            return session.quote(this);
+        @Override public JsonNode read(KisGateway gateway, KisServerQuotes.Keys keys, KisGateway.Token token) {
+            var page = gateway.quote(keys, token, this);
+            // An incomplete VI page cannot establish which event was last.
+            if (endpoint == Endpoint.VI && !Set.of("", "D", "E").contains(page.continuation()))
+                throw KisGateway.invalid();
+            return page.body();
         }
     }
 
@@ -85,14 +97,14 @@ public sealed interface KisReadRequest<T> {
     enum Market { KRX, NXT, INTEGRATED }
     record Price(Market market, String symbol, BigDecimal currentPriceKrw) {}
 
-    record CurrentPrice(Market market, String symbol) implements KisReadRequest<Price> {
+    record CurrentPrice(Market market, String symbol) implements MarketRead<Price> {
         public CurrentPrice {
             requireSymbol(symbol);
             if (market == null) throw new IllegalArgumentException("시장을 확인하세요.");
         }
 
-        @Override public Price execute(KisReadSession session) {
-            return session.currentPrice(market, symbol);
+        @Override public Price read(KisGateway gateway, KisServerQuotes.Keys keys, KisGateway.Token token) {
+            return KisReadSession.currentPrice(gateway.currentPrice(keys, token, market, symbol), market, symbol);
         }
     }
 
@@ -102,14 +114,14 @@ public sealed interface KisReadRequest<T> {
                  Long week52High, LocalDate week52HighDate, BigDecimal changeFrom52WeekHighPct,
                  Long week52Low, LocalDate week52LowDate, BigDecimal changeFrom52WeekLowPct) {}
 
-    record DetailedQuote(Market market, String symbol) implements KisReadRequest<Quote> {
+    record DetailedQuote(Market market, String symbol) implements MarketRead<Quote> {
         public DetailedQuote {
             requireSymbol(symbol);
             if (market == null) throw new IllegalArgumentException("시장을 확인하세요.");
         }
 
-        @Override public Quote execute(KisReadSession session) {
-            return session.detailedQuote(market, symbol);
+        @Override public Quote read(KisGateway gateway, KisServerQuotes.Keys keys, KisGateway.Token token) {
+            return KisReadSession.detailedQuote(gateway.currentPrice(keys, token, market, symbol), market, symbol);
         }
     }
 }

@@ -80,10 +80,15 @@ public class MockKisConfig {
             return channels(resolver, vault, tokens, json, clock, budget);
         }
 
+        public KisServerQuotes quotes(ObjectMapper json, KisRestTransport rest) {
+            return new KisServerQuotes(new KisGateway(json, localPort(), rest), true, "market-key", "market-secret");
+        }
+
         public KisAuthenticatedClient reads(com.stock.api.auth.KisAccountResolver resolver, KisVault vault,
-                                            KisTokenProvider tokens, ObjectMapper json, KisRestTransport rest) {
+                                            KisTokenProvider tokens, ObjectMapper json, KisRestTransport rest,
+                                            KisServerQuotes quotes) {
             return new DefaultKisAuthenticatedClient(resolver, vault, tokens,
-                    new KisGateway(json, localPort(), rest));
+                    new KisGateway(json, localPort(), rest), quotes);
         }
 
         public KisOrderChannels channels(com.stock.api.auth.KisAccountResolver resolver, KisVault vault,
@@ -102,6 +107,18 @@ public class MockKisConfig {
 
         public void reset() { requests.clear(); replies.clear(); }
         @Override public void close() { server.stop(0); queue.close(); }
+    }
+
+    public static void prepareQuotes(KisServerQuotes quotes, Stub kis) {
+        kis.reset();
+        kis.reply(TOKEN.replace("sample-token", "market-token"));
+        var token = quotes.token();
+        if (kis.requests.isEmpty()) {
+            quotes.reject(token);
+            quotes.token();
+        }
+        org.junit.jupiter.api.Assertions.assertTrue(kis.requests.getFirst().contains("market-key"));
+        kis.reset();
     }
 
     @Bean Stub stub() throws IOException { return new Stub(); }

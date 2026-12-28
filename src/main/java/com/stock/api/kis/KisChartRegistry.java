@@ -17,6 +17,7 @@ final class KisChartRegistry {
     private final LongSupplier millis;
     private final Policy policy;
     private final Set<KisChartSubscription> charts = new HashSet<>();
+    private final Map<SubscriptionKey, Set<KisChartSubscription>> waiting = new HashMap<>();
     private record CachedBook(MarketEvent.Book event, long seenAt) {}
     private final Map<SubscriptionKey, CachedBook> latest = new HashMap<>();
 
@@ -36,18 +37,36 @@ final class KisChartRegistry {
     void remove(KisChartSubscription chart) { charts.remove(chart); }
     long deadline() { return millis.getAsLong() + policy.responseMs(); }
 
+    void awaitBook(SubscriptionKey key, KisChartSubscription chart) {
+        waiting.computeIfAbsent(key, unused -> new HashSet<>()).add(chart);
+    }
+
+    void cancelWait(SubscriptionKey key, KisChartSubscription chart) {
+        var group = waiting.get(key);
+        if (group == null) return;
+        group.remove(chart);
+        if (group.isEmpty()) waiting.remove(key);
+    }
+
+    // Promotion, rejection and timeout remove the waiting registration during callbacks.
+    private List<KisChartSubscription> candidates(SubscriptionKey key) {
+        var group = waiting.get(key);
+        return group == null ? List.of() : List.copyOf(group);
+    }
+
     void expire() {
+        if (waiting.isEmpty()) return;
         long now = millis.getAsLong();
         for (var chart : charts) chart.expire(now);
     }
 
     void rejected(SubscriptionKey key) {
-        for (var chart : charts) chart.rejected(key);
+        for (var chart : candidates(key)) chart.rejected(key);
     }
 
     void book(MarketEvent.Book event) {
         latest.put(event.key(), new CachedBook(event, millis.getAsLong()));
-        for (var chart : charts) chart.onBook(event.key());
+        for (var chart : candidates(event.key())) chart.onBook(event.key());
     }
 
     void forget(SubscriptionKey key) { latest.remove(key); }

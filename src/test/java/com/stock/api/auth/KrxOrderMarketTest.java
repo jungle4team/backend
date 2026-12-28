@@ -1,7 +1,5 @@
 package com.stock.api.auth;
 
-import com.stock.api.kis.KisAuthenticatedClient;
-import com.stock.api.kis.KisReadRequest;
 import com.stock.api.kis.LiveMarketHealth;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketPhase;
@@ -35,14 +33,9 @@ class KrxOrderMarketTest {
     private KrxSessions sessions = new KrxSessions(Map.of(DAY,
             new KrxSessions.Hours(LocalTime.of(10,0),LocalTime.of(14,0))));
 
-    private final KisAuthenticatedClient reads = new KisAuthenticatedClient() {
-        @SuppressWarnings("unchecked")
-        public <T> T executeRead(long user, long account, KisReadRequest<T> request) {
-            assertEquals(35,user);
-            assertEquals(11,account);
+    private final KisQuoteSource.Reads reads = page -> {
             calls++;
-            var page = assertInstanceOf(KisReadRequest.QuotePage.class,request);
-            return (T) json.readTree(switch (page.endpoint()) {
+            return json.readTree(switch (page.endpoint()) {
                 case HOLIDAY -> """
                         {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"%s","bzdy_yn":"Y"}]}
                         """.formatted(openDay);
@@ -58,7 +51,6 @@ class KrxOrderMarketTest {
                         """.formatted(code,bookTime,bookDate);
                 default -> throw new AssertionError();
             });
-        }
     };
 
     private Supplier<Market> prepare(MarketKey key, LocalTime time) {
@@ -69,8 +61,8 @@ class KrxOrderMarketTest {
                 return new LiveOrderController.Limits(true,100,50);
             }
         };
-        LiveMarketHealth health = (user, account, market) ->
-                connected && user == 35 && account == ACCOUNT.id() && KEY.equals(market);
+        LiveMarketHealth health = (user, market) ->
+                connected && user == 35 && KEY.equals(market);
         var service = new KrxOrderMarket(new KisQuoteSource(reads,sessions),sessions,Optional.of(health));
         if (marketPrice) return service.prepareMarketPrice(35,ACCOUNT,key,
                 new LiveOrderController.Server(rules,clock,Duration.ofSeconds(3),null));
