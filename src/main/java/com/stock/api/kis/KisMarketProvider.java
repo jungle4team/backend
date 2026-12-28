@@ -228,6 +228,8 @@ public final class KisMarketProvider implements MarketDataProvider {
                 pending = queue.removeFirst();
                 deadline = now + policy.responseMs();
                 sendAt = now + 350;
+                if (pending.register && pending.slot.key.channel() == Channel.BOOK)
+                    charts.bookSent(pending.slot.key, now);
                 active.send(pending);
             }
             for (var slot : List.copyOf(slots.values())) {
@@ -245,6 +247,7 @@ public final class KisMarketProvider implements MarketDataProvider {
         active = null;
         pending = null;
         queue.clear();
+        charts.disconnected();
         if (executions != null) executions.disconnected();
         if (old != null && old.socket != null) old.socket.abort();
     }

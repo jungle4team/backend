@@ -963,6 +963,34 @@ class KisMarketProviderTest {
         verify(sockets.getFirst()).abort();
     }
 
+    @Test void tenSimultaneousChartsDoNotTimeOutWhileBooksAreQueued() {
+        feed.close();
+        feed = provider(41);
+        var charts = new ArrayList<KisChartSubscription>();
+        for (int i = 0; i < 10; i++) {
+            charts.add(feed.openChart(new MarketKey("10000" + i, Venue.KRX, DAY)));
+        }
+        feed.tick();
+        for (int i = 0; i < 40; i++) {
+            var symbol = "10000" + (i / 4);
+            var tr = ack(symbol, true);
+            if (i % 4 == 3) {
+                assertEquals("H0STASP0", tr);
+                send(symbol, false, 0);
+                assertEquals(BookState.READY, charts.get(i / 4).view().state());
+            }
+            if (i == 34) {
+                // 12.25 s since selection, but registrations 36 and 40 are still queued.
+                assertEquals(List.of(BookState.WAITING, BookState.WAITING),
+                        charts.subList(8, 10).stream().map(chart -> chart.view().state()).toList());
+            }
+        }
+        assertEquals(14000, ms.get());
+        assertTrue(sent.isEmpty());
+        charts.forEach(KisChartSubscription::close);
+        verify(sockets.getFirst()).abort();
+    }
+
     @Test void sharedBudgetLetsTenDistinctChartsFitAndReleasesFailedAcquisitions() {
         feed.close();
         feed = provider(41);
@@ -1031,6 +1059,54 @@ class KisMarketProviderTest {
         assertTrue(sent.isEmpty());
     }
 
+    @Test void missingBookAckExpiresTwelveSecondsAfterSendAndReleasesOnlyThatChannel() {
+        var chart = chart(5);
+        chart.select(Venue.NXT);
+        ms.addAndGet(350);
+        feed.tick();
+        assertTrue(sent.remove().contains("H0NXASP0"));
+        ms.addAndGet(11_999);
+        feed.tick();
+        assertEquals(BookState.WAITING, chart.view().state());
+        ms.incrementAndGet();
+        feed.tick();
+        assertEquals(BookState.TIMED_OUT, chart.view().state());
+        assertEquals("H0NXASP0", ack("005930", false));
+        sendBook(Venue.KRX, true);
+        assertEquals(BookState.READY, chart.select(Venue.KRX).state());
+        verify(sockets.getFirst(), never()).abort();
+    }
+
+    @Test void reconnectRestartsFirstBookWaitOnlyWhenResent() {
+        var chart = chart(5);
+        chart.select(Venue.NXT);
+        assertEquals("H0NXASP0", ack("005930", true));
+        ms.addAndGet(11_000);
+        peers.getFirst().onError(sockets.getFirst(), new IllegalStateException());
+        ms.addAndGet(1000);
+        feed.tick();
+        assertEquals(BookState.WAITING, chart.view().state());
+        for (var tr : List.of("H0STCNT0", "H0NXCNT0", "H0UNCNT0", "H0STASP0", "H0NXASP0"))
+            assertEquals(tr, ack("005930", true));
+        sendBook(Venue.NXT, true);
+        assertEquals(BookState.READY, chart.view().state());
+    }
+
+    @Test void lateViewerOfStaleSharedBookGetsItsOwnFirstBookWait() {
+        var first = chart(4);
+        ms.addAndGet(13_000);
+        var second = feed.openChart(SAMSUNG);
+        ms.addAndGet(11_999);
+        feed.tick();
+        assertEquals(BookState.WAITING, second.view().state());
+        ms.incrementAndGet();
+        feed.tick();
+        assertEquals(BookState.TIMED_OUT, second.view().state());
+        sendBook(Venue.KRX, true);
+        assertEquals(BookState.READY, first.view().state());
+        assertTrue(sent.isEmpty());
+    }
+
     @Test void deniedOrSilentNewBookDoesNotInterruptTheOldStream() {
         var chart = chart(5);
         chart.select(Venue.NXT);
@@ -1045,7 +1121,10 @@ class KisMarketProviderTest {
         assertEquals(BookState.READY, chart.select(Venue.KRX).state());
         chart.select(Venue.INTEGRATED);
         assertEquals("H0UNASP0", ack("005930", true));
-        ms.addAndGet(12000);
+        ms.addAndGet(11_999);
+        feed.tick();
+        assertEquals(BookState.WAITING, chart.view().state());
+        ms.incrementAndGet();
         feed.tick();
         assertEquals(BookState.TIMED_OUT, chart.view().state());
         assertFalse(chart.displays(new MarketKey("005930", Venue.INTEGRATED, DAY)));

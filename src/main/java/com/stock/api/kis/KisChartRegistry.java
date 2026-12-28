@@ -18,6 +18,8 @@ final class KisChartRegistry {
     private final Policy policy;
     private final Set<KisChartSubscription> charts = new HashSet<>();
     private final Map<SubscriptionKey, Set<KisChartSubscription>> waiting = new HashMap<>();
+    // One send per shared live book. Queued and disconnected channels have no send time.
+    private final Map<SubscriptionKey, Long> bookSentAt = new HashMap<>();
     private record CachedBook(MarketEvent.Book event, long seenAt) {}
     private final Map<SubscriptionKey, CachedBook> latest = new HashMap<>();
 
@@ -35,7 +37,21 @@ final class KisChartRegistry {
     }
 
     void remove(KisChartSubscription chart) { charts.remove(chart); }
-    long deadline() { return millis.getAsLong() + policy.responseMs(); }
+    long now() { return millis.getAsLong(); }
+
+    void bookSent(SubscriptionKey key, long now) { bookSentAt.put(key, now); }
+
+    void disconnected() { bookSentAt.clear(); }
+
+    boolean timedOut(SubscriptionKey key, long selectedAt, long now) {
+        if (feed.source() == MarketDataProvider.Source.LIVE) {
+            var sent = bookSentAt.get(key);
+            if (sent == null) return false;
+            // A new viewer joining an already registered channel gets its own first-book wait.
+            selectedAt = Math.max(selectedAt, sent);
+        }
+        return now - selectedAt >= policy.responseMs();
+    }
 
     void awaitBook(SubscriptionKey key, KisChartSubscription chart) {
         waiting.computeIfAbsent(key, unused -> new HashSet<>()).add(chart);
@@ -61,6 +77,7 @@ final class KisChartRegistry {
     }
 
     void rejected(SubscriptionKey key) {
+        bookSentAt.remove(key);
         for (var chart : candidates(key)) chart.rejected(key);
     }
 
@@ -69,7 +86,10 @@ final class KisChartRegistry {
         for (var chart : candidates(event.key())) chart.onBook(event.key());
     }
 
-    void forget(SubscriptionKey key) { latest.remove(key); }
+    void forget(SubscriptionKey key) {
+        bookSentAt.remove(key);
+        latest.remove(key);
+    }
 
     Optional<MarketEvent.Book> latestBook(Lease lease) {
         var cached = latest.get(lease.key());
@@ -88,6 +108,7 @@ final class KisChartRegistry {
 
     void close() {
         List.copyOf(charts).forEach(KisChartSubscription::close);
+        bookSentAt.clear();
         latest.clear();
     }
 }

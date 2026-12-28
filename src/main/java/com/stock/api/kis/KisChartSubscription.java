@@ -24,7 +24,7 @@ public final class KisChartSubscription implements AutoCloseable {
     private Lease active, candidate;
     private Venue selected;
     private BookState state;
-    private long deadline;
+    private long selectedAt;
     private boolean closed;
 
     KisChartSubscription(KisChartRegistry registry, MarketKey initial) {
@@ -60,7 +60,7 @@ public final class KisChartSubscription implements AutoCloseable {
                     candidate = feed.acquire(target);
                     registry.awaitBook(target, this);
                     state = BookState.WAITING;
-                    deadline = registry.deadline();
+                    selectedAt = registry.now();
                     promoteIfReady();
                 } catch (KisMarketProvider.CapacityExceeded limit) {
                     state = BookState.NO_CAPACITY;
@@ -123,7 +123,7 @@ public final class KisChartSubscription implements AutoCloseable {
     }
 
     void expire(long now) {
-        if (candidate != null && now >= deadline) {
+        if (candidate != null && registry.timedOut(candidate.key(), selectedAt, now)) {
             discardCandidate();
             state = BookState.TIMED_OUT;
         }
