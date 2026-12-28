@@ -939,6 +939,40 @@ class KisOrderFlowTest {
         assertBlocked(review.id());
     }
 
+    @Test void swaggerDocumentsViConflictsOnBothMarketOrderSteps() throws Exception {
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn();
+        var paths = json.readTree(result.getResponse().getContentAsByteArray()).path("paths");
+        for (String suffix : List.of("/drafts", "/{id}/submit")) {
+            var responses = paths.path("/api/accounts/{accountId}/live-orders" + suffix).at("/post/responses");
+            assertTrue(responses.has("200"));
+            var conflict = responses.path("409");
+            assertEquals("#/components/schemas/ApiError",
+                    conflict.at("/content/application~1json/schema/$ref").asString());
+            String description = conflict.path("description").asString();
+            for (String detail : List.of("VI_ACTIVE", "VI_UNCONFIRMED", "output=[]", "발동 중", "당일 이력"))
+                assertTrue(description.contains(detail), suffix + " missing " + detail);
+        }
+    }
+
+    private void assertViConflicts(MockHttpSession session, AccountSession member, String path, String body)
+            throws Exception {
+        for (boolean active : List.of(false, true)) {
+            price();
+            kis.reply(active ? """
+                    {"rt_cd":"0","output":[{"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
+                     "cntg_vi_hour":"093000","vi_cncl_hour":"000000","vi_cls_code":"Y"}]}
+                    """ : """
+                    {"rt_cd":"0","output":[]}
+                    """);
+            mvc.perform(post(path).session(session).header("X-CSRF-TOKEN",member.csrfToken())
+                    .contentType("application/json").content(body)).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.status").value(409))
+                    .andExpect(jsonPath("$.code").value(active ? "VI_ACTIVE" : "VI_UNCONFIRMED"));
+            assertTrue(kis.requests.getLast().contains("FHPST01390000"));
+            assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST")));
+        }
+    }
+
     @Test void liveApiChecksSessionCsrfExactTermsAndExplicitConfirmationBeforeMarketPost() throws Exception {
         var session = new MockHttpSession();
         var member = new AccountSession(owner, true);
@@ -956,6 +990,11 @@ class KisOrderFlowTest {
         kis.reply("""
                 {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"Y"}]}
                 """);
+        assertViConflicts(session, member, endpoint+"/drafts", terms);
+        assertEquals(5,kis.requests.size()); // Calendar plus two price/VI pairs.
+        assertTrue(kis.requests.getFirst().contains("BASS_DT=20261224"));
+        assertTrue(kis.requests.getFirst().contains("CTCA0903R"));
+        kis.reset();
         quote("20", true);
         kis.reply(PORTFOLIO);
         var result = mvc.perform(post(endpoint+"/drafts").session(session).header("X-CSRF-TOKEN",member.csrfToken())
@@ -972,11 +1011,11 @@ class KisOrderFlowTest {
             mvc.perform(post(path+"/submit").session(session).header("X-CSRF-TOKEN",member.csrfToken())
                     .contentType("application/json").content(invalid)).andExpect(status().isConflict());
         }
-        assertEquals(5,kis.requests.size());
-        assertTrue(kis.requests.getFirst().contains("BASS_DT=20261224"));
-        assertTrue(kis.requests.getFirst().contains("CTCA0903R"));
-        assertTrue(kis.requests.get(3).contains("FHKST01010200"));
-        assertTrue(kis.requests.get(3).contains("FID_COND_MRKT_DIV_CODE=J"));
+        assertEquals(4,kis.requests.size());
+        assertTrue(kis.requests.get(2).contains("FHKST01010200"));
+        assertTrue(kis.requests.get(2).contains("FID_COND_MRKT_DIV_CODE=J"));
+        assertViConflicts(session, member, path+"/submit", body);
+        kis.reset();
         quote("20", true);
         sellingPower();
         quote("20", true);
@@ -988,8 +1027,8 @@ class KisOrderFlowTest {
                 .andExpect(jsonPath("$.data.review.terms.side").value("SELL"));
         mvc.perform(post(path+"/submit").session(session).header("X-CSRF-TOKEN",member.csrfToken())
                 .contentType("application/json").content(body)).andExpect(status().isConflict());
-        assertEquals(13,kis.requests.size());
-        assertEquals(3,kis.requests.stream().filter(x -> x.contains("FHPST01390000")).count());
+        assertEquals(8,kis.requests.size());
+        assertEquals(2,kis.requests.stream().filter(x -> x.contains("FHPST01390000")).count());
         assertTrue(kis.requests.getLast().contains("TTTC0011U"));
 
         // A second order enters closing auction while the capacity read is in progress.
@@ -1008,7 +1047,7 @@ class KisOrderFlowTest {
                 .header("X-CSRF-TOKEN",member.csrfToken()).contentType("application/json")
                 .content("{\"review\":"+limitReview+",\"confirmed\":true}")).andExpect(status().isConflict());
         assertEquals(1,kis.requests.stream().filter(x -> x.startsWith("POST ")).count());
-        assertEquals(1,kis.requests.stream().filter(x -> x.contains("CTCA0903R")).count());
+        assertEquals(0,kis.requests.stream().filter(x -> x.contains("CTCA0903R")).count());
         assertTrue(kis.requests.getLast().contains("FHKST01010200"));
     }
 

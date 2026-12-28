@@ -10,6 +10,8 @@ import com.stock.api.order.guard.LiveOrderGuard.Market;
 import com.stock.api.order.guard.LiveOrderGuard.Mode;
 import com.stock.api.order.kis.KisOrder;
 import com.stock.api.order.port.OrderGateway.*;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.annotation.PostConstruct;
 import jakarta.validation.Valid;
@@ -121,7 +123,14 @@ public final class LiveOrderController {
         }
     }
 
+    private static final String VI_CONFLICT = "시장가 신규·정정 시 VI 발동 중이면 VI_ACTIVE, "
+            + "당일 이력이 없는 빈 배열(output=[])이거나 조회 실패 등으로 해제를 확인할 수 없으면 VI_UNCONFIRMED. "
+            + "두 경우 모두 주문을 전송하지 않습니다.";
+
     @PostMapping("/drafts")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409",
+            description = VI_CONFLICT + " 주문 조건 충돌 시 ORDER_UNAVAILABLE.",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class)))
     ApiResponse<Status> draft(HttpServletRequest http, @PathVariable long accountId, @Valid @RequestBody Terms terms) {
         var request = new Request(http, accountId);
         var key = new Key(request.account, terms.clientOrderId());
@@ -160,6 +169,9 @@ public final class LiveOrderController {
     }
 
     @PostMapping("/{id}/submit")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409",
+            description = VI_CONFLICT + " 확인값이나 주문 상태 불일치 시 ORDER_UNAVAILABLE. 접수 여부가 불명확한 OUTCOME_UNKNOWN은 재전송하지 마세요.",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class)))
     ApiResponse<Status> submit(HttpServletRequest http, @PathVariable long accountId,
                                @PathVariable UUID id, @Valid @RequestBody Confirmation input) {
         var request = new Request(http, accountId);
