@@ -7,7 +7,7 @@
 [기능명세서의 장 마감 처리](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b#bf416ff2a1144e39bd66518ab0dfab3f)에 따라 실전 주문은 서울 시각과 현재 장 상태를 검사한다. 녹화 시연은 기존 재생 시계를 사용한다. [자동 잠금](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b#c66b2fbfc3664c03a174c372a90355ce)은 30분 미사용 시 잠그고 재인증 시 해제하는 별도 요구사항이다. 이 변경은 잠금 처리나 인증 수명을 변경하지 않는다.
 
 1. [KrxOrderMarket](../src/main/java/com/stock/api/auth/KrxOrderMarket.java)은 주문 계좌에서 [국내휴장일조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/chk_holiday/chk_holiday.py)의 당일 opnd_yn을 검사한다. Y일 때만 다음 단계로 진행한다. 한국 거래일과 주문 거래일도 일치해야 한다.
-2. 서버에 확인된 정규장 시간표를 날짜별로 설정한다. 예를 들어 테스트에서는 `market.krx.sessions[2026-12-24].open=09:00`과 `market.krx.sessions[2026-12-24].close=15:30`을 사용한다. 시작 시각은 포함하고 종료 시각은 제외한다. 실제 시간표는 배포 설정에 포함하지 않았다. 누락된 날은 차단하고 다음 개장 시각도 근거가 없으면 null을 반환한다.
+2. `local` 프로필에서 [정규장 시간표](../src/main/resources/krx-regular-sessions.properties)를 읽는다. 기본 설정에는 2026년 12월 28~30일과 2027년 1월 4~6일만 등록돼 있다. 추가 거래일에는 확인된 개장·종료 시각을 `market.krx.sessions[날짜].open`과 `market.krx.sessions[날짜].close`에 지정한다. 개장 시각은 포함하고 종료 시각은 제외한다. 시간표에 없는 날은 주문을 차단하고, 다음 개장 시각도 확인할 수 없으면 `null`을 반환한다.
 3. 한투 현재가로 일시 정지 여부와 상·하한가를 읽고, [호가 응답](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_asking_price_exp_ccn/chk_inquire_asking_price_exp_ccn.py)에서 장 운영 코드와 호가 접수 시각을 확인한다. 종목과 응답에 포함된 영업일을 대조한다. 날짜가 생략된 경우에도 당일의 동일 계좌·종목 KRX 실시간 체결과 호가 구독이 모두 정상이어야 한다.
 4. 지정가·시장가·정정·취소 제출 시 주문 가능량 등 사전 조회와 함께 시세를 다시 읽는다. 전송 슬롯을 확보한 뒤에는 외부 조회 없이 현시각·시세 경과 시간·공급자 상태·계좌·한도를 재검사한다. 신선도는 현재가 요청 시작과 호가 시각 중 이른 쪽을 사용한다. 장 마감, 거래 정지, 단절, 시세 복구 중이거나 응답이 불확실하면 전송하지 않는다.
 
