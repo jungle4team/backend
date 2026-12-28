@@ -30,7 +30,11 @@
 - 전송 예약이 만료되거나 호출 제한이 걸려 HTTP 요청을 시작하지 않은 것이 확인되면 원장에 REJECTED와 사유 BLOCKED를 기록한다. 이미 전송을 시작한 뒤의 실패와 구분한다.
 - 응답 유실 시 OUTCOME_UNKNOWN 오류와 UNKNOWN 상태를 사용한다. 결과 기록까지 실패하면 SUBMITTING이 남을 수 있다. 같은 키를 다시 전송하지 않는다. 지점과 주문번호를 독립적으로 확인할 수 없으면 추정해서 연결하지 않는다. 정정·취소 내역 중 필요한 행이 누락된 경우 대조를 보류한다.
 
-## 정정 주문과 REST 호출 제한 통합 검증
+## 신규 지정가 매수·정정과 REST 호출 제한 통합 검증
+
+실전 주문을 활성화하면 [기동 검사](kis-rate-limit.md#실전-주문-기동-검사)가 공유 큐와 신선도 설정을 먼저 대조한다. `liveStartupChecksActualOrderLaneBeforeAnyRead`에서 초당 1·2건과 3초, 초당 3건과 2초 조합은 조회 전에 거절했고, 초당 3건과 3초 조합은 기동했다.
+
+아래 주문 경로 테스트는 기동 검사와 별개로 전송 직전 차단을 검증하기 위해 컨트롤러를 직접 생성한다. `newLimitBuyWithSharedRestBudget`에서 70,000원 지정가 1주 매수를 확인한 뒤 제출했다. 초당 1건에서는 제출 시 GET 7건 뒤 POST 없이 원장에 `REJECTED/BLOCKED`가 기록됐다. 초당 3건에서는 GET 7건과 POST 1건으로 `OPEN`이 됐다.
 
 [주문 경로 테스트](../src/test/java/com/stock/api/auth/KisOrderFlowTest.java)의 `revisionWithRealMarketReadsSharesOneBudgetAndBlocksStaleDispatch`에서 주문 컨트롤러와 로컬 한투 대역을 연결했다. 시세 조회, 계좌 조회, 주문 전송이 한도 하나를 공유한다. 지정가 매수 3주를 70,000원에서 71,000원으로 정정하고 신선도는 3초로 고정했다.
 

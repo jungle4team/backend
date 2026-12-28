@@ -21,6 +21,7 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -70,6 +71,8 @@ class KisOrderFlowTest {
     }
 
     @Autowired MockMvc mvc;
+    @Autowired LiveOrderController.Server wired;
+    @Autowired KrxOrderMarket marketData;
     @Autowired BrokerAccountService accounts;
     @Autowired SocialUserService users;
     @Autowired KisAccountResolver resolver;
@@ -775,6 +778,82 @@ class KisOrderFlowTest {
                     assertBlocked(review.id());
                 } else {
                     assertEquals(State.OPEN, controller.submit(request, account.id(), review.id(), confirmed).data().state());
+                    assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST")).count());
+                }
+            }
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"1,3,false", "2,3,false", "3,2,false", "3,3,true"})
+    void liveStartupChecksActualOrderLaneBeforeAnyRead(int calls, int seconds, boolean supported) {
+        try (var queue = new KisRestExecutor(Map.of("shared",
+                new KisRestExecutor.Policy(calls, Duration.ofSeconds(1), 32, Duration.ofSeconds(3))));
+             var channels = kis.channels(resolver, vault, tokens, json, fixed, new KisRestTransport(queue, "shared"))) {
+            var server = new LiveOrderController.Server(wired.rules(), fixed, Duration.ofSeconds(seconds), channels);
+            new ApplicationContextRunner()
+                    .withPropertyValues("spring.profiles.active=local", "orders.live.enabled=true")
+                    .withBean(LiveOrderController.class, () ->
+                            new LiveOrderController(server, marketData, resolver, journal, database, reads))
+                    .run(context -> {
+                        if (supported) {
+                            assertNull(context.getStartupFailure());
+                            assertNotNull(context.getBean(LiveOrderController.class));
+                        } else {
+                            Throwable failure = context.getStartupFailure();
+                            assertNotNull(failure);
+                            while (failure.getCause() != null) failure = failure.getCause();
+                            assertInstanceOf(IllegalStateException.class, failure);
+                            assertTrue(failure.getMessage().contains("KIS_REST_CALLS_PER_SECOND"));
+                        }
+                        assertTrue(kis.requests.isEmpty());
+                    });
+        }
+    }
+
+    // Direct construction deliberately skips Spring startup to retain the original 1/s failure
+    // as a regression test for the independent, last-moment freshness checks.
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {1, 3})
+    void newLimitBuyWithSharedRestBudget(int calls) {
+        var request = new MockHttpServletRequest("POST", "/");
+        var login = new AccountSession(owner, true);
+        request.getSession().setAttribute(AccountSession.ATTRIBUTE, login);
+        request.setAttribute(AccountSession.ATTRIBUTE, login);
+        var schedule = new KrxSessions(Map.of(DAY,
+                new KrxSessions.Hours(LocalTime.of(9, 0), LocalTime.of(15, 30))));
+        var clock = Clock.offset(Clock.systemUTC(), Duration.between(Instant.now(), NOW));
+        try (var queue = new KisRestExecutor(Map.of("shared",
+                new KisRestExecutor.Policy(calls, Duration.ofSeconds(1), 32, Duration.ofSeconds(3))))) {
+            var rest = new KisRestTransport(queue, "shared");
+            var client = kis.reads(resolver, vault, tokens, json, rest);
+            var market = new KrxOrderMarket(new KisQuoteSource(client, schedule), schedule, Optional.of(new Wiring().testFeed()));
+            try (var channels = kis.channels(resolver, vault, tokens, json, clock, rest)) {
+                var server = new LiveOrderController.Server(wired.rules(),
+                        clock, Duration.ofSeconds(3), channels);
+                var controller = new LiveOrderController(server, market, resolver, journal, database, client);
+                var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.LIMIT,
+                        order.symbol(), Side.BUY, 1, 70000L, null);
+                kis.reply(PORTFOLIO);
+                var review = controller.draft(request, account.id(), terms).data().review();
+                var confirmed = new LiveOrderController.Confirmation(review, true);
+                kis.reset();
+                kis.reply("""
+                        {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"Y"}]}
+                        """);
+                quote("20", false, clock);
+                capacity(10, 10);
+                quote("20", false, clock);
+                accepted(7);
+                if (calls == 1) {
+                    var stale = assertThrows(IllegalStateException.class,
+                            () -> controller.submit(request, account.id(), review.id(), confirmed));
+                    assertEquals("Stale or interrupted market", stale.getMessage());
+                    assertEquals(7, kis.requests.size());
+                    assertBlocked(review.id());
+                } else {
+                    assertEquals(State.OPEN, controller.submit(request, account.id(), review.id(), confirmed).data().state());
+                    assertEquals(7, kis.requests.stream().filter(r -> r.startsWith("GET")).count());
                     assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST")).count());
                 }
             }

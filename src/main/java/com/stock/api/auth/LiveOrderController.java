@@ -11,6 +11,7 @@ import com.stock.api.order.guard.LiveOrderGuard.Mode;
 import com.stock.api.order.kis.KisOrder;
 import com.stock.api.order.port.OrderGateway.*;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.annotation.PostConstruct;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
@@ -66,6 +67,11 @@ public final class LiveOrderController {
         this.limits = limits;
         this.actions = new JdbcLiveActions(database);
         this.reads = reads;
+    }
+
+    @PostConstruct
+    void validateLiveBudget() {
+        server.channels().requireLiveBudget(server.maxAge());
     }
 
     private final class Request implements KisLiveOrders.Policy {
