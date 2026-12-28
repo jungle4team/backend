@@ -94,5 +94,9 @@ class KisStockMasterTests {
         verify(store).replace(kospi, kosdaq);
         verify(source, times(2)).download(Market.KOSPI);
         verify(source, times(2)).download(Market.KOSDAQ);
+        verify(store, never()).refreshEtfs();
+        job.run(null);
+        verify(store).refreshEtfs();
+        verify(source, times(2)).download(Market.KOSPI);
     }
 }

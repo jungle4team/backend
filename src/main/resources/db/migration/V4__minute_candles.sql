@@ -1,5 +1,5 @@
 CREATE TABLE minute_candles (
-    symbol varchar(6) NOT NULL,
+    symbol varchar(6) NOT NULL CHECK (symbol ~ '^[0-9A-Z]{6}$'),
     venue varchar(16) NOT NULL CHECK (venue IN ('KRX', 'NXT', 'INTEGRATED')),
     trading_day date NOT NULL,
     minute_start time NOT NULL CHECK (EXTRACT(SECOND FROM minute_start) = 0),

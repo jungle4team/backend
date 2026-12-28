@@ -89,7 +89,7 @@ PostgreSQL을 켜고 backend 폴더에서 [TagMvcTests](src/test/java/com/stock/
 ### 국내 종목 검색
 
 - `GET /api/stocks?query=삼성전자`, `GET /api/stocks?stockType=ETF&limit=20&offset=0`으로 활성 종목을 검색한다. `market`, `stockType`, `sectorCode` 필터를 조합할 수 있다. [요청·응답 및 갱신 규칙](docs/stocks.md)을 참고한다.
-- 최초 실행 시 한투의 공개 코스피·코스닥 마스터를 내려받아 팀 섹터 자료와 함께 PostgreSQL에 저장한다. 매일 한국 시간 07시에 갱신한다. 검색 요청은 DB만 조회하며 로그인·개인 키가 필요 없다.
+- 최초 실행 시 한투의 공개 코스피·코스닥 마스터를 내려받아 일반 종목 섹터 자료와 [ETF 분류표](docs/stocks.md#etf-분류표)를 PostgreSQL에 저장한다. 매일 한국 시간 07시에 갱신한다. 검색 요청은 DB만 조회하며 로그인·개인 키가 필요 없다.
 
 ### Swagger 실행
 
@@ -188,7 +188,9 @@ java scripts/SetupKisKeys.java
 | `V1` | 동연 · `auth` | `V1__create_users.sql` 회원 테이블 생성 |
 | `V2` | 동연 · `auth` | `V2__create_broker_accounts.sql` 계좌와 암호화된 인증 정보. V1 선행 |
 | `V3` | 동연 · `market` | `V3__create_stock_catalog.sql` 종목·섹터·시장별 동기화 기록. V2 다음 적용 |
-| `V4~V12` | 선행 작업 | #19 V4~V8, #24 V9, #27 V10~V12. 병합 전에 develop 반영 순서를 확인한다 |
+| `V4`~`V8` | 민희 | [분봉·주문·체결·알림·실계좌 소유권](docs/minhee-storage.md) |
+| `V9` | 동연 · `market` | `V9__create_etf_profiles.sql` ETF 지수·배수·분류 결과 |
+| `V10`~`V12` | 민희 | #27 실전 주문 정정·취소, 예상값, 거래 권한. V13 적용 전 develop 반영을 확인한다 |
 | `V13` | 동연 · `auth` | `V13__split_social_accounts.sql` 회원과 로그인 수단 분리. 공유 DB 적용 전 선행 버전과 병합 순서를 다시 확인한다 |
 | `V14` | 동연 · `auth` | `V14__signup_profile_and_consent.sql` 회원별 프로필과 약관 항목별 결정 저장 |
 

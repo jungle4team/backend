@@ -4,7 +4,7 @@
 
 ## 로컬에서 시작하기
 
-1. 이 브랜치의 기준 develop은 #17의 Flyway V3까지 포함한다. #19의 V4~V8, #24의 V9, #27의 V10~V12 다음에 로그인과 가입의 V13과 V14를 적용한다. 개발 중에는 **별도 PostgreSQL DB 또는 빈 전용 스키마**를 사용한다. 이전에 V13·V14를 먼저 적용한 로그인 테스트 DB는 보존하고 새 스키마에서 검증한다. 공유 DB는 병합 시점에 버전 순서와 기존 앱 종료를 먼저 확인한다.
+1. 이 브랜치의 기준 develop은 #37의 V4~V8과 #38의 V9까지 포함한다. 공유 DB에는 #27의 V10~V12 다음에 로그인과 가입의 V13과 V14를 적용한다. 개발 중에는 **별도 PostgreSQL DB 또는 빈 전용 스키마**를 사용한다. 이전에 V13·V14를 먼저 적용한 로그인 테스트 DB는 보존하고 새 스키마에서 검증한다.
 2. Google Cloud에서 웹 애플리케이션용 OAuth 클라이언트를 만들고 승인된 리디렉션 URI에 `http://localhost:5173/login/oauth2/code/google`을 등록한다. [Google OIDC 설정](https://developers.google.com/identity/openid-connect/openid-connect)과 [Spring Security 로그인 설정](https://docs.spring.io/spring-security/reference/servlet/oauth2/login/core.html)을 참고한다.
 3. 백엔드 루트의 무시된 `.env`에 아래 항목을 설정한다. DB 이름은 미리 만든 로그인 개발용 DB에 맞춘다. 자격 증명은 프론트 환경변수, 저장소, 로그, 캡처에 넣지 않는다.
 

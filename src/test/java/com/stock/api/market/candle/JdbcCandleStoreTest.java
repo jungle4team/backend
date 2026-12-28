@@ -27,7 +27,7 @@ class JdbcCandleStoreTest {
             String schema = "candle_test_" + UUID.randomUUID().toString().replace("-", "");
             db.execute("CREATE SCHEMA " + schema);
             db.execute("SET LOCAL search_path TO " + schema);
-            new ResourceDatabasePopulator(new ClassPathResource("db/candle/minute_candles.sql")).execute(source);
+            new ResourceDatabasePopulator(new ClassPathResource("db/migration/V4__minute_candles.sql")).execute(source);
             var store = new JdbcCandleStore(source);
             var time = LocalTime.of(9, 0);
             var nxt = new MarketKey("005930", MarketKey.Venue.NXT, DAY);

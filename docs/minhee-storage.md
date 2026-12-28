@@ -1,0 +1,113 @@
+# 시세·주문·체결·알림 저장 구조
+
+[팀 논리 설계](database.md)의 민희 담당 영역을 PostgreSQL에 구현한 물리 ERD다. 스키마 변경 기준은 [Flyway SQL](../src/main/resources/db/migration)이다. 주문 금액과 수량은 원·주 단위 정수로 저장한다. 종목 단축코드는 앞자리 0을 유지하는 영문 대문자·숫자 6자리 문자열이다. 코드 형식만으로 거래 가능 여부를 판정하지 않는다.
+
+## 실전 주문과 시세
+
+```mermaid
+erDiagram
+    users ||--o{ live_orders : owns
+    broker_accounts ||--o{ live_orders : receives
+    users ||--o{ live_buy_limits : sets
+    live_buy_limits ||--o{ live_buy_blocks : blocks
+    live_orders ||--o{ live_order_events : records
+    live_orders ||--o{ live_execution_notices : observes
+    live_orders ||--o{ live_executions : reconciles
+    live_orders ||--o{ live_order_alerts : notifies
+    live_orders {
+        uuid id PK
+        bigint user_id FK
+        bigint account_id FK
+        uuid client_order_id
+        date trading_day
+        string symbol
+        string side
+        bigint quantity
+        bigint limit_price
+        string state
+        string broker_branch
+        string broker_order_no
+    }
+    live_executions {
+        uuid order_id PK,FK
+        bigint sequence_no PK
+        bigint filled
+        bigint remaining
+        bigint canceled
+        bigint rejected
+        string state
+        string alert_kind
+        timestamptz delivered_at
+    }
+    live_order_alerts {
+        bigint id PK
+        uuid order_id FK
+        string kind
+        bigint cumulative
+        timestamptz read_at
+    }
+    minute_candles {
+        string symbol PK
+        string venue PK
+        date trading_day PK
+        time minute_start PK
+        string state
+    }
+```
+
+| 대상 | 저장·복구 규칙 |
+| --- | --- |
+| 분봉 V4 | 종목·시장·거래일·분 단위 OHLCV. KRX, NXT, 통합을 구분한다. 진행 중 봉과 확정 봉을 구분한다. |
+| 주문 V5 | 초안부터 한 행을 사용한다. 계좌별 client_order_id와 계좌·거래일·지점·한투 주문번호 조합이 각각 유일하다. 제출 선점과 결과는 live_order_events에 남긴다. |
+| 매수 한도 V5 | 사용자·거래일 단위로 잠가 여러 계좌의 동시 매수를 검사한다. 초안과 거절을 제외한 건은 취소 후에도 당일 지정가 총액과 횟수에 보수적으로 포함한다. |
+| 체결 V6 | WebSocket 관측은 live_execution_notices에 기록한다. 계좌·거래일별 조회 누계는 live_executions에 순서대로 저장한다. 예를 들어 3주, 3주, 10주가 오면 누계 3주와 10주만 기록한다. 합산하면 안 된다. 개별 체결 단가·시각을 추정하지 않는다. |
+| 실전 알림 V5·V6 | 거절·체결 알림과 원장 변경을 함께 커밋한다. 주문·유형·누계로 중복을 막는다. 읽음 시각과 내부 이벤트 전달 시각은 독립적이다. 외부 발송 성공을 의미하지 않는다. |
+| 계좌 참조 V8 | users, broker_accounts는 계좌 모듈 소유다. 신규 주문의 소유자·실전 여부·연결 상태를 검사한다. 연결 해제 뒤에도 기존 주문의 결과는 기록할 수 있다. |
+
+접수 성공은 OPEN이다. 이후 확정 누계가 증가하면 PARTIALLY_FILLED 또는 FILLED가 된다. 전송 결과를 모르면 SUBMITTING 또는 UNKNOWN을 유지한다. 응답이 없다는 이유로 다시 주문하지 않는다. 한투 번호가 없는 미확정 주문은 별도 대조가 필요하다.
+
+JdbcLiveOrderJournal과 JdbcLiveInbox는 demo 외 프로필에서 사용한다. ExecutionRecovery.jdbc는 서버가 권한을 확인한 계좌·거래일과 조회 함수를 전달받아 실행한다. 이 변경은 한투 전송이나 주기 조회를 시작하지 않는다. 실전 주문 API와 실전 알림함 API, 정정·취소 복구 연동은 별도 작업이다.
+
+## 녹화 시연과 조건부 예약
+
+```mermaid
+erDiagram
+    virtual_orders ||--o{ virtual_executions : fills
+    virtual_orders ||--o{ virtual_order_events : records
+    alert_watches o|--o| alert_notices : triggers
+    alert_watches {
+        uuid id PK
+        bigint user_id
+        bigint scope_id
+        uuid room_id
+        string audience
+        date trading_day
+        string symbol
+        string venue
+        string condition
+        uuid order_id UK
+        string side
+        bigint limit_price
+        bigint quantity
+        string status
+    }
+    alert_notices {
+        uuid id PK
+        uuid alert_id FK
+        uuid order_id
+        string execution_id
+        string kind
+        timestamptz event_at
+        timestamptz read_at
+    }
+```
+
+- [가상 주문](../src/main/resources/db/order/virtual_orders.sql)은 독립된 녹화 스키마 V1에 저장한다. 재시작하면 새 가상 계좌가 생긴다. 이전 잔액과 미체결을 새 계좌로 이월하지 않는다.
+- 감시·알림 SQL은 V7이며 녹화 스키마에서는 같은 SQL을 V2로 패키징한다. 사용자·시세 구독 범위·녹화 식별자·대상·거래일로 분리한다. WTS는 녹화 파일 내용이 같으면 감시 상태와 읽음 시각을 복원한다.
+- 가격 알림은 조건당 한 번만 기록한다. 가상 체결·거절은 주문 키와 체결 식별자로 중복을 막는다. 예약 시점에는 가상 주문 행이 없을 수 있어 order_id는 연관 키다.
+- 예약 가능한 모의 방은 조건이 맞으면 ACTIVE에서 TRIGGERED로 변경하고 가격 알림까지 한 번에 커밋한 뒤 가상 주문을 시도한다. 복원 시 기존 키로 결과만 조회한다. 접수 여부가 불명확하면 재전송하지 않는다. 기존 가상 계좌 식별자를 유지해야 같은 예약을 찾을 수 있다.
+- [공유 WTS](replay-wts.md)는 관찰 전용이다. 가격 감시와 수동 가상 주문을 지원하며 조건부 자동 주문 요청은 거절한다. 한투 실전 자동 주문 경로는 없다.
+
+## 적용 순서
+
+공유 DB에서는 로그인 V1 → 계좌 V2 → 종목 V3 → 민희 V4~V8 순으로 적용한다. 병합 전 버전 충돌을 다시 확인한다. V2 파일이 없는 독립 워크트리의 Gradle 빌드는 V8을 제외하므로 빈 테스트 스키마에서만 검증한다. 공유 DB에 먼저 적용하면 뒤늦게 병합한 하위 버전이 누락될 수 있다. demo 프로필은 별도 wts_replay 스키마와 db/replay 이력을 사용한다.

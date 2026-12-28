@@ -27,16 +27,23 @@ class StockMasterJob implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
-        refresh();
+        refresh(true);
     }
 
     @Scheduled(cron = "${stock.master.cron}", zone = "Asia/Seoul")
-    synchronized void refresh() {
+    void refresh() {
+        refresh(false);
+    }
+
+    private synchronized void refresh(boolean startup) {
         var now = ZonedDateTime.now(ZoneId.of("Asia/Seoul"));
         var cutoff = now.toLocalDate().atTime(7, 0).atZone(now.getZone());
         if (now.isBefore(cutoff)) cutoff = cutoff.minusDays(1);
         try {
-            if (store.currentSince(cutoff.toInstant())) return;
+            if (store.currentSince(cutoff.toInstant())) {
+                if (startup) store.refreshEtfs();
+                return;
+            }
             var kospi = source.download(Market.KOSPI);
             var kosdaq = source.download(Market.KOSDAQ);
             store.replace(kospi, kosdaq);
