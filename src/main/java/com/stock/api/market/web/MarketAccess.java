@@ -19,11 +19,12 @@ public interface MarketAccess {
 
     default void release(Scope scope) {}
 
-    record Scope(long accountId, Source source, LocalDate tradingDay, Clock marketClock,
+    /** Server-issued quote feed identity. It grants no access to private orders or balances. */
+    record Scope(long feedId, Source source, LocalDate tradingDay, Clock marketClock,
                  long channelMs, Function<MarketKey, KisChartSubscription> openChart,
                  CandleHistory history, BooleanSupplier authorized) {
         public Scope {
-            if (accountId <= 0 || channelMs <= 0) throw new IllegalArgumentException();
+            if (feedId <= 0 || channelMs <= 0) throw new IllegalArgumentException();
             Objects.requireNonNull(source);
             Objects.requireNonNull(tradingDay);
             Objects.requireNonNull(marketClock);
