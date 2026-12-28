@@ -10,11 +10,11 @@ class User {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false, length = 30)
-    private String provider;
+    enum Status { PENDING, ACTIVE, WITHDRAWN }
 
-    @Column(name = "provider_user_id", nullable = false)
-    private String providerUserId;
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 16)
+    private Status status = Status.PENDING;
 
     @Column(name = "kis_connected_at")
     private Instant kisConnectedAt;
@@ -23,6 +23,9 @@ class User {
     private Instant createdAt;
 
     protected User() {}
+
+    Status status() { return status; }
+    boolean kisConnected() { return kisConnectedAt != null; }
 
     Long getId() {
         return id;
