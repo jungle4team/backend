@@ -109,6 +109,47 @@ class BrokerAccountTests {
         return json.readTree(response.getContentAsByteArray()).path("data").path("accountId").asLong();
     }
 
+    @Test void sameSessionLinksListsAndReadsBalanceAndOrdersAcrossTokenRenewal() throws Exception {
+        var browser = session(member);
+        kis.reply(TOKEN);
+        kis.reply(EMPTY);
+        var response = mvc.perform(post(API).session(browser).header("X-CSRF-TOKEN", member.csrfToken())
+                        .contentType("application/json").content(INPUT))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        long id = json.readTree(response.getContentAsByteArray()).path("data").path("accountId").asLong();
+        mvc.perform(get(API).session(browser)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].accountId").value(id));
+
+        String path = API + "/" + id;
+        var other = session(member(true));
+        var pending = session(member(false));
+        for (String suffix : List.of("/balance", "/orders/today")) {
+            mvc.perform(get(path + suffix)).andExpect(status().isUnauthorized());
+            mvc.perform(get(path + suffix).session(pending)).andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("CONSENT_REQUIRED"));
+            mvc.perform(get(path + suffix).session(other).param("userId", Long.toString(member.userId())))
+                    .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("NOT_FOUND"));
+        }
+        assertEquals(2, kis.requests.size());
+
+        kis.reply(403, "{\"msg_cd\":\"EGW00123\"}", "");
+        kis.reply(TOKEN.replace("sample-token", "renewed"));
+        kis.reply(FIRST);
+        mvc.perform(get(path + "/balance").session(browser)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalAssetsKrw").value(826000))
+                .andExpect(jsonPath("$.data.holdings[0].symbol").value("005930"));
+        kis.reply(orderPage("00007"));
+        mvc.perform(get(path + "/orders/today").session(browser)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.history.orders[0].orderNo").value("00007"));
+        assertEquals(6, kis.requests.size());
+        assertTrue(kis.requests.get(2).contains("Bearer sample-token"));
+        for (String request : kis.requests.subList(4, 6)) {
+            assertTrue(request.contains("Bearer renewed"));
+            assertTrue(request.contains("CANO=00123456"));
+        }
+    }
+
     @Test void sessionConsentCsrfAndInputAreRequiredBeforeKis() throws Exception {
         mvc.perform(get(API).param("userId", "1")).andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("UNAUTHORIZED"));
