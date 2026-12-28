@@ -27,8 +27,10 @@ import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(properties = {"spring.flyway.enabled=false", "spring.jpa.hibernate.ddl-auto=none", "spring.datasource.hikari.maximum-pool-size=3",
-        "spring.datasource.hikari.minimum-idle=1"})
+// Each test loads V5 into a private schema without the application's JPA tables.
+@SpringBootTest(properties = {"spring.flyway.enabled=false", "spring.jpa.hibernate.ddl-auto=none",
+        "spring.datasource.hikari.maximum-pool-size=3", "spring.datasource.hikari.minimum-idle=1",
+        "spring.datasource.hikari.schema=public"})
 class JdbcLiveOrderJournalTest {
     private static final Instant NOW = Instant.parse("2026-12-24T01:00:00.999999987Z");
     private static final LocalDate DAY = LocalDate.of(2026, 12, 24);
@@ -164,6 +166,7 @@ class JdbcLiveOrderJournalTest {
         var first = actions.draft(1, new KisOrder.Cancel(new Key(ACCOUNT, UUID.randomUUID()), DAY, key, 1), 0, NOW);
         assertTrue(actions.claim(first, NOW));
         actions.requireDispatch(first, NOW, 2);
+        assertThrows(IllegalStateException.class, () -> actions.requireDispatch(first, NOW, 2));
         assertEquals(1L, db.queryForObject("SELECT parent_canceled_before FROM live_orders WHERE id=?",
                 Long.class, first.id()));
         actions.record(first, new KisOrderAdapter.Accepted(new Reference(ACCOUNT, DAY, "00012", "0000000002")));
@@ -172,9 +175,33 @@ class JdbcLiveOrderJournalTest {
         var second = actions.draft(1, new KisOrder.Cancel(new Key(ACCOUNT, UUID.randomUUID()), DAY, key, 1), 0, NOW);
         assertTrue(actions.claim(second, NOW));
         actions.requireDispatch(second, NOW, 1);
+        // The daily row now includes the first cancellation. It cannot retroactively prove the second.
+        db.update("""
+                INSERT INTO live_executions(order_id,filled,remaining,canceled,rejected,state)
+                VALUES (?,0,1,2,0,'OPEN')
+                """, original.id());
+        var restarted = new JdbcLiveActions(isolated);
+        assertFalse(restarted.claim(second, NOW));
+        assertThrows(IllegalStateException.class, () -> restarted.requireDispatch(second, NOW, 1));
         assertNull(db.queryForObject("SELECT parent_canceled_before FROM live_orders WHERE id=?", Long.class, second.id()));
         actions.unknown(second);
         assertEquals(0, actions.remaining(parent));
+    }
+
+    @Test void lowerCapacityCannotBeReplacedByAConfirmedZeroAfterRestart() {
+        var original = save(ACCOUNT, Side.SELL);
+        assertTrue(journal.claim(original, NOW));
+        journal.record(new Accepted(original.order(), "00012", "0000000001"));
+        var actions = new JdbcLiveActions(isolated);
+        var cancel = new KisOrder.Cancel(new Key(ACCOUNT, UUID.randomUUID()), DAY, original.order().key(), 1);
+        var change = actions.draft(1, cancel, 0, NOW);
+        assertTrue(actions.claim(change, NOW));
+        assertThrows(IllegalStateException.class, () -> actions.requireDispatch(change, NOW, 0));
+        actions.requireDispatch(change, NOW, 2);
+        var restarted = new JdbcLiveActions(isolated);
+        assertThrows(IllegalStateException.class, () -> restarted.requireDispatch(change, NOW, 2));
+        assertThrows(IllegalStateException.class, () -> restarted.requireDispatch(change, NOW, 3));
+        assertNull(db.queryForObject("SELECT parent_canceled_before FROM live_orders WHERE id=?", Long.class, change.id()));
     }
 
     @Test void postgresAcceptsSixCharacterAlphanumericSymbolsForOrdersAndBlocks() {
