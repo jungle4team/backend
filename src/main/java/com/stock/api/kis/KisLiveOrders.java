@@ -22,6 +22,7 @@ public final class KisLiveOrders {
         default Mode mode() { return Mode.DISABLED; }
         long currentUserId();
         boolean tradingLocked(long userId, BrokerAccount account);
+        InstrumentLimits draftLimits(long userId, BrokerAccount account, MarketKey key, long price);
         Market market(long userId, BrokerAccount account, MarketKey key, long price);
         /** Market-price orders (including revisions) require an independent VI check. */
         default Supplier<Market> prepareMarketPrice(long user, BrokerAccount account, MarketKey key) {
@@ -76,12 +77,16 @@ public final class KisLiveOrders {
             throw new SecurityException("Broker account required");
         accounts.requireOwnedAccount(user, account.id());
         if (policy.tradingLocked(user, account)) throw new SecurityException("Trading locked");
+        var key = new MarketKey(order.symbol(), MarketKey.Venue.KRX, order.tradingDay());
+        policy.draftLimits(user, account, key, order.limitPrice()).requireLimit(order);
         var preview = LiveOrderPreview.NONE;
         if (includePreview) {
             Math.multiplyExact(order.limitPrice(), order.quantity());
             var balance = reads.executeRead(user, account.id(), new KisReadRequest.Balance());
             if (principal() != user || policy.tradingLocked(user, account)) throw new SecurityException();
             accounts.requireOwnedAccount(user, account.id());
+            // A limit may have changed while the balance request was in flight.
+            policy.draftLimits(user, account, key, order.limitPrice()).requireLimit(order);
             preview = LiveOrderPreview.estimate(balance, order.symbol(), order.side(), order.quantity(), order.limitPrice());
         }
         return journal.saveDraft(user, account, new Draft(UUID.randomUUID(), user, order, clock.instant()), preview);

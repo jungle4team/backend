@@ -18,6 +18,7 @@
 [LiveTradingConfiguration](../src/main/java/com/stock/api/auth/LiveTradingConfiguration.java)은 local에서 orders.live.enabled가 true일 때만 등록하며 prod·demo·mock-orders와 함께 실행하지 않는다. 기본은 비활성이다. 계좌마다 전송 채널을 재사용한다. orders.live.max-age 기본값은 3초이며 양수로 최대 5초까지 허용한다. orders.live.refusal-codes에 등록한 명확한 거부 코드만 확정 거부로 해석한다. 기본 목록은 비어 있다.
 
 - [V12](../src/main/resources/db/migration/V12__live_trading_permissions.sql)은 권한 데이터를 자동 생성하지 않는다. 내부 운영 정책에서 회원·거래일별 live_buy_limits, 실계좌별 live_trading_permissions와 종목별 live_symbol_limits를 관리한다. 권한이 없거나 locked가 true면 차단한다. 외부 주문 요청으로 잠금과 한도를 변경할 수 없다.
+- 신규 지정가 초안은 한투 잔고 조회 전과 조회 후 저장 직전에 종목 허용 여부·수량 상한·호가 단위를 검사한다. 조건을 벗어나면 초안을 저장하지 않고 HTTP 409 `ORDER_UNAVAILABLE`을 반환한다. 제출 시와 실제 전송 직전에도 최신 정책을 확인한다.
 - 허용 종목이어도 활성 종목 마스터에서 KOSPI·KOSDAQ 보통주 또는 우선주 한 건으로 확인해야 한다. 주문 수량은 종목별 상한 이내여야 한다. 지정가는 [유가증권시장](https://regulation.krx.co.kr/contents/RGL/03/03010100/RGL03010100T3.jsp)과 [코스닥시장](https://regulation.krx.co.kr/contents/RGL/03/03020100/RGL03020100.jsp)의 가격대별 호가 단위를 사용한다.
 - 당일 권한과 세션 상태를 전송 직전 다시 검사한다. 잠금 상태에서도 주문 결과 조회와 [접수 대조](live-receipt-recovery.md)가 가능하다. 새 취소 요청은 기존 정책대로 잠금을 검사한다.
 

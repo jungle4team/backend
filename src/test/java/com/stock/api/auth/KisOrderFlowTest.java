@@ -113,6 +113,9 @@ class KisOrderFlowTest {
                 return () -> market(user, broker, key, 0);
             }
             public boolean tradingLocked(long user, BrokerAccount broker) { return locked; }
+            public InstrumentLimits draftLimits(long user, BrokerAccount broker, MarketKey key, long price) {
+                return new LiveOrderController.Limits(true,100,100);
+            }
             public Market market(long user, BrokerAccount broker, MarketKey key, long price) {
                 onMarket.run();
                 return new Market(key,true,MarketPhase.REGULAR,NOW.plusSeconds(300),true,marketClock.instant(),
@@ -964,6 +967,61 @@ class KisOrderFlowTest {
              "output2":[{"dnca_tot_amt":"550000","prvs_rcdl_excc_amt":"550000","tot_evlu_amt":"1000000",
                "evlu_amt_smtl_amt":"450000","evlu_pfls_smtl_amt":"0"}]}
             """;
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "0001A0,BUY,2,70000",
+            "0001A0,SELL,1,70001",
+            "005930,BUY,1,70000"
+    })
+    void limitDraftRequiresAllowedSymbolQuantityAndTickBeforeBalance(String symbol, Side side,
+                                                                   long quantity, long price) throws Exception {
+        allowInstrument();
+        db.update("UPDATE live_symbol_limits SET max_quantity=1 WHERE user_id=?",owner);
+        var session = new MockHttpSession();
+        var member = new AccountSession(owner, true);
+        session.setAttribute(AccountSession.ATTRIBUTE, member);
+        var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.LIMIT,
+                symbol, side, quantity, price, null);
+        kis.reply(PORTFOLIO);
+        mvc.perform(post("/api/accounts/"+account.id()+"/live-orders/drafts")
+                .session(session).header("X-CSRF-TOKEN",member.csrfToken())
+                .contentType("application/json").content(json.writeValueAsBytes(terms)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ORDER_UNAVAILABLE"));
+        assertTrue(kis.requests.isEmpty());
+        assertTrue(journal.find(owner,new Key(account,terms.clientOrderId())).isEmpty());
+    }
+
+    @Test void limitDraftRechecksSymbolRulesAfterBalanceAndOnSubmit() {
+        var request = new MockHttpServletRequest();
+        var controller = viController(request);
+        // The isolated calendar is only needed at submission, after the draft's portfolio read.
+        kis.reset();
+        var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.LIMIT,
+                order.symbol(), Side.BUY, 2, 70000L, null);
+        String update = "UPDATE live_symbol_limits SET max_quantity=? WHERE user_id=?";
+        kis.reply(() -> {
+            db.update(update,1,owner);
+            return PORTFOLIO;
+        });
+        assertThrows(IllegalStateException.class, () -> controller.draft(request, account.id(), terms));
+        assertTrue(journal.find(owner,new Key(account,terms.clientOrderId())).isEmpty());
+
+        db.update(update,2,owner);
+        kis.reply(PORTFOLIO);
+        var review = controller.draft(request, account.id(), terms).data().review();
+        db.update(update,1,owner);
+        kis.reply("""
+                {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"Y"}]}
+                """);
+        quote("20");
+        var confirmed = new LiveOrderController.Confirmation(review,true);
+        var blocked = assertThrows(IllegalStateException.class,
+                () -> controller.submit(request,account.id(),review.id(),confirmed));
+        assertEquals("Invalid symbol, price or quantity",blocked.getMessage());
+        assertEquals(State.DRAFT,journal.find(owner,review.id()).orElseThrow().state());
+        assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST ")));
+    }
 
     @Test void limitReviewRepricesExistingSharesAndFreezesFirstBalanceForRetryAndSubmit() throws Exception {
         allowInstrument();

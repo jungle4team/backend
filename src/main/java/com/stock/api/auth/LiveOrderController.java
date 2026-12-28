@@ -6,6 +6,7 @@ import com.stock.api.kis.*;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.order.guard.JdbcLiveActions;
 import com.stock.api.order.guard.JdbcLiveOrderJournal;
+import com.stock.api.order.guard.LiveOrderGuard.InstrumentLimits;
 import com.stock.api.order.guard.LiveOrderGuard.Market;
 import com.stock.api.order.guard.LiveOrderGuard.Mode;
 import com.stock.api.order.kis.KisOrder;
@@ -38,7 +39,7 @@ public final class LiveOrderController {
         Limits limits(long userId, BrokerAccount account, MarketKey key, long limitOrZero);
     }
 
-    public record Limits(boolean allowed, long tickSize, long maxQuantity) {}
+    public record Limits(boolean allowed, long tickSize, long maxQuantity) implements InstrumentLimits {}
     public record Server(Rules rules, Clock clock, Duration maxAge, KisOrderChannels channels) {}
     public enum Kind { LIMIT, MARKET, REVISE_LIMIT, REVISE_MARKET, CANCEL }
     public record Terms(@NotNull UUID clientOrderId, @NotNull LocalDate tradingDay, @NotNull Kind kind,
@@ -103,6 +104,10 @@ public final class LiveOrderController {
         public Mode mode() { return server.rules().mode(); }
         public boolean tradingLocked(long userId, BrokerAccount target) {
             return login.ordersLocked() || !account.equals(target) || server.rules().locked(userId, target);
+        }
+        public Limits draftLimits(long userId, BrokerAccount target, MarketKey key, long price) {
+            if (!account.equals(target) || userId != currentUserId()) throw new SecurityException();
+            return server.rules().limits(userId, target, key, price);
         }
         public Market market(long userId, BrokerAccount target, MarketKey key, long price) {
             return prepareMarket(userId, target, key, price).get();
