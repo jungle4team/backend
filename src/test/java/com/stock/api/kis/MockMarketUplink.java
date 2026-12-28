@@ -40,22 +40,37 @@ public final class MockMarketUplink {
     }
 
     public void acknowledgeHynix() throws InterruptedException {
+        acknowledgeHynix(false);
+    }
+
+    void acknowledgeHynix(boolean rejectBook) throws InterruptedException {
         var registrations = new HashSet<String>();
         for (int i = 0; i < 4; i++) {
-            var payload = requests.poll(8, TimeUnit.SECONDS);
-            assertNotNull(payload, "Missing subscription after " + registrations);
-            var request = json.readTree(payload);
-            assertEquals("1", request.at("/header/tr_type").asString());
-            assertEquals("000660", request.at("/body/input/tr_key").asString());
-            var tr = request.at("/body/input/tr_id").asString();
+            var tr = acknowledgeRegistration(rejectBook);
             assertTrue(registrations.add(tr), "Duplicate " + tr);
-            listener.onText(socket, """
-                    {"header":{"tr_id":"%s","tr_key":"000660"},"body":{"rt_cd":"0","msg_cd":"OPSP0000"}}
-                    """.formatted(tr), true);
         }
         assertEquals(Set.of("H0STCNT0", "H0NXCNT0", "H0UNCNT0", "H0STASP0"), registrations);
         verify(client, timeout(5000).times(3)).snapshot(any(), eq("server"), eq("secret"), any());
+        if (!rejectBook) verify(client, timeout(5000)).bookSnapshot(any(), eq("server"), eq("secret"), any());
+    }
+
+    void acknowledgeHynixBook() throws InterruptedException {
+        assertEquals("H0STASP0", acknowledgeRegistration(false));
         verify(client, timeout(5000)).bookSnapshot(any(), eq("server"), eq("secret"), any());
+    }
+
+    private String acknowledgeRegistration(boolean rejectBook) throws InterruptedException {
+        var payload = requests.poll(8, TimeUnit.SECONDS);
+        assertNotNull(payload, "Missing subscription");
+        var request = json.readTree(payload);
+        assertEquals("1", request.at("/header/tr_type").asString());
+        assertEquals("000660", request.at("/body/input/tr_key").asString());
+        var tr = request.at("/body/input/tr_id").asString();
+        boolean deny = rejectBook && tr.equals("H0STASP0");
+        listener.onText(socket, """
+                {"header":{"tr_id":"%s","tr_key":"000660"},"body":{"rt_cd":"%s","msg_cd":"%s"}}
+                """.formatted(tr, deny ? "1" : "0", deny ? "DENIED" : "OPSP0000"), true);
+        return tr;
     }
 
     public void trade(long cumulative) {
@@ -72,6 +87,16 @@ public final class MockMarketUplink {
         row[35] = "N";
         row[46] = "2";
         listener.onText(socket, "0|H0STCNT0|001|" + String.join("^", row), true);
+    }
+
+    public void book() {
+        var row = new String[63];
+        Arrays.fill(row, "0");
+        row[0] = "000660";
+        row[1] = ZonedDateTime.now(KST).format(DateTimeFormatter.ofPattern("HHmmss"));
+        row[3] = "101"; row[13] = "99"; row[23] = "10"; row[33] = "10";
+        row[62] = "2";
+        listener.onText(socket, "0|H0STASP0|001|" + String.join("^", row), true);
     }
 
     public void verifyShared() {

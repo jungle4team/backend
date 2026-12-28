@@ -128,6 +128,21 @@ docker run --rm --network infra_default -p 127.0.0.1:8080:8080 \
 - [구글 로그인 설정과 API](docs/google-login.md)를 참고해 `local,google`로 실행한다. 프론트의 Google 버튼은 `/oauth2/authorization/google`로 이동한다.
 - 이 브랜치에서는 V13과 V14를 적용하기 전에 [마이그레이션 순서](#flyway-마이그레이션-순서)를 확인하고 전용 DB나 스키마를 쓴다. `local,google`에서 `POST /api/auth/signup`으로 약관 동의와 프로필을 저장하면 가입이 완료된다.
 
+## 한투 서버 시세
+
+`local` 프로필에서 [환경설정 예시](.env.example)의 다음 항목을 로컬 `.env`에 설정한다. 시세 공유 권한이 있는 서버 전용 키를 사용하고 실제 키는 커밋하지 않는다.
+
+| 설정 | 기본값 | 용도 |
+|---|---|---|
+| `market.server.sharing-enabled` | `false` | 공통 REST 시세와 실시간 시세에 서버 인증을 사용하려면 `true`로 바꾼다. |
+| `market.server.app-key`, `market.server.app-secret` | 빈 값 | 시세 전용 앱키와 비밀키를 함께 입력한다. |
+| `market.websocket.enabled` | `false` | 실시간 차트가 필요하면 `true`로 설정한다. |
+| `market.executions.enabled` | `false` | 개인 체결통보를 별도 소켓으로 받는 선택 기능이다. |
+
+공유 설정이 꺼져 있거나 시세 인증 정보가 누락되면 서버 시세 조회가 HTTP 503으로 실패하고 LIVE 구독도 열리지 않는다. 휴장일·현재가를 확인할 수 없어 [실전 주문 전 검사](docs/live-order-guard.md)도 통과할 수 없다. 개인 키로 자동 전환하지 않는다.
+
+**활성 시세 앱키와 개인 앱키가 같으면** 해당 계좌 연결과 개인 토큰이 필요한 조회를 HTTP 403으로 거절하며 개인 체결통보 소켓도 열지 않는다. 개인 계좌를 연결하지 않은 회원도 로그인과 필수 동의를 마치면 시세를 볼 수 있다. [LIVE 구독 한도와 실패 처리](docs/market-websocket.md#live-구독-한도와-실패-처리)를 참고한다.
+
 ## 한투 실전계좌 조회
 
 개인 로컬 DB를 사용하는 팀원은 `backend` 폴더에서 한 번 실행한다. JDK 21로 키 파일을 생성하고 `.env`에 경로를 설정한다. 기존 키는 재사용한다.
@@ -137,7 +152,7 @@ java scripts/SetupKisKeys.java
 ```
 
 - [계좌 설정과 API](docs/accounts.md)에서 로컬 저장 키 설정과 로그인 연동 조건을 확인한다. 기존 모의계좌는 전환하지 않는다. 본인의 실전 인증 정보로 새로 연결한다.
-- 잔고·현재가·매수 가능 금액과 수량·매도 가능 수량 조회는 [공통 REST 인증 클라이언트](docs/accounts.md#공통-rest-인증-클라이언트)를 사용한다. 주문 테스트는 가상 데이터로 팀 Mock Server에서만 진행한다. 실전 주문 경로는 제공하지 않는다.
+- 잔고와 매매 가능량은 개인 인증을 사용하고, 현재가는 서버 시세 인증으로 조회한다. [공통 REST 인증 클라이언트](docs/accounts.md#공통-rest-인증-클라이언트)가 요청별 인증을 구분한다. 시세를 설정해도 실전 주문 전송은 기본 비활성 상태다.
 - `local`에서 본인 계좌의 잔고·총자산·종목별 비중, 당일 주문 내역과 종목별 매매 가능량을 조회한다. 구글 세션과 필수 동의가 연결되기 전에는 보호된 요청이 거부된다.
 - [매매 가능량](docs/accounts.md#실전계좌-주문-가능량)의 매수 한도는 시장가 기준이며 지정가 참고값은 `limitReference`로 구분한다. 당일 주문의 `orderRole`로 원주문과 정정·취소 요청을 구분한다. 계좌 403 응답은 [오류 코드](docs/runtime.md#mvc-오류-응답)에 따라 처리한다.
 - 주문 테스트용 [가상 계좌 초기값](docs/accounts.md#주문-테스트용-가상-계좌)은 `local,order-mock`에서만 제공한다. 주문 테스트는 실전 조회와 별도 경로를 사용한다.

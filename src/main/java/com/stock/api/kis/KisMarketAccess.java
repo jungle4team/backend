@@ -42,15 +42,22 @@ final class KisMarketAccess implements MarketAccess, LiveMarketHealth, AutoClose
         this.executions = executions;
     }
 
-    /** Account ownership is checked by the order service. Another viewer's selection is not sufficient. */
-    @Override public synchronized boolean eligible(long userId, MarketKey key) {
-        if (closed || feed == null || !feed.active() || !feed.provider.eligible(key)) return false;
+    /** Account ownership is checked by the order service. Another viewer's selection is not sufficient.
+     * Keep the selected lease and the health check under the same provider lock. */
+    private KisChartSubscription displayed(long userId, MarketKey key) {
         for (var viewer : viewers.values()) {
             var chart = viewer.chart;
             if (viewer.feed == feed && viewer.member.userId() == userId && viewer.valid()
-                    && chart != null && chart.displays(key)) return true;
+                    && chart != null && chart.displays(key)) return chart;
         }
-        return false;
+        return null;
+    }
+
+    @Override public synchronized boolean eligible(long userId, MarketKey key) {
+        if (closed || feed == null || !feed.active()) return false;
+        synchronized (feed.provider) {
+            return displayed(userId, key) != null && feed.provider.eligible(key);
+        }
     }
 
     @Override public Optional<Scope> authorize(Principal principal) {

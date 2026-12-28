@@ -963,6 +963,31 @@ class KisMarketProviderTest {
         verify(sockets.getFirst()).abort();
     }
 
+    @Test void sharedBudgetLetsTenDistinctChartsFitAndReleasesFailedAcquisitions() {
+        feed.close();
+        feed = provider(41);
+        var charts = new ArrayList<KisChartSubscription>();
+        for (int i = 0; i < 10; i++) {
+            var chart = feed.openChart(new MarketKey("10000" + i, Venue.KRX, DAY));
+            assertEquals(BookState.WAITING, chart.view().state());
+            charts.add(chart);
+        }
+        try (var shared = feed.openChart(new MarketKey("100000", Venue.KRX, DAY))) {
+            assertEquals(BookState.WAITING, shared.view().state());
+            assertThrows(KisMarketProvider.CapacityExceeded.class, () -> feed.openChart(SAMSUNG));
+            charts.getFirst().close();
+            // The duplicate viewer still needs all four channels.
+            assertThrows(KisMarketProvider.CapacityExceeded.class, () -> feed.openChart(SAMSUNG));
+        }
+        try (var next = feed.openChart(second.market());
+             var extraBook = feed.openChart(new MarketKey("100001", Venue.NXT, DAY))) {
+            assertEquals(BookState.WAITING, next.view().state());
+            assertFalse(next.displays(second.market()));
+            // A leaked partial acquisition would have consumed the last free slot.
+            assertEquals(BookState.WAITING, extraBook.view().state());
+        }
+    }
+
     @Test void insufficientCapacityDoesNotReleaseExistingSubscriptions() {
         var chart = chart(4);
         assertEquals(BookState.NO_CAPACITY, chart.select(Venue.NXT).state());
@@ -974,6 +999,7 @@ class KisMarketProviderTest {
         chart.close();
         var onlyTrades = chart(3);
         assertEquals(BookState.NO_CAPACITY, onlyTrades.view().state());
+        assertFalse(onlyTrades.displays(SAMSUNG));
         for (var venue : Venue.values()) {
             sendTrade(venue, 101);
             assertTrue(onlyTrades.accepts((MarketEvent.Trade) received.getLast()));
@@ -1015,12 +1041,14 @@ class KisMarketProviderTest {
                 {"header":{"tr_id":"H0NXASP0","tr_key":"005930"},"body":{"rt_cd":"1"}}
                 """, true);
         assertEquals(BookState.REJECTED, chart.view().state());
+        assertFalse(chart.displays(new MarketKey("005930", Venue.NXT, DAY)));
         assertEquals(BookState.READY, chart.select(Venue.KRX).state());
         chart.select(Venue.INTEGRATED);
         assertEquals("H0UNASP0", ack("005930", true));
         ms.addAndGet(12000);
         feed.tick();
         assertEquals(BookState.TIMED_OUT, chart.view().state());
+        assertFalse(chart.displays(new MarketKey("005930", Venue.INTEGRATED, DAY)));
         sendBook(Venue.KRX, true);
         assertEquals(BookState.READY, chart.select(Venue.KRX).state());
         assertEquals("H0UNASP0", ack("005930", false));
@@ -1057,6 +1085,7 @@ class KisMarketProviderTest {
             feed.tick();
         }
         assertEquals(BookState.STALE, chart.view().state());
+        assertFalse(chart.displays(SAMSUNG));
         assertTrue(lease.isCurrent(original.generation()));
         assertFalse(lease.canEvaluate(original.generation()));
         assertFalse(received.stream().anyMatch(MarketGap.class::isInstance));

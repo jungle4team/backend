@@ -82,8 +82,10 @@ public final class KisChartSubscription implements AutoCloseable {
 
     boolean displays(MarketKey market) {
         synchronized (feed) {
-            return !closed && selected == market.venue() && symbol.equals(market.symbol())
-                    && day.equals(market.tradingDay());
+            // Selection survives a failed switch. Only this chart's live book lease counts.
+            return !closed && state == BookState.READY && selected == market.venue()
+                    && active != null && active.key().market().equals(market)
+                    && registry.latestBook(active).isPresent();
         }
     }
 
