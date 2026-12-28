@@ -1,0 +1,186 @@
+package com.stock.api.order.guard;
+
+import com.stock.api.market.model.MarketKey;
+import com.stock.api.market.model.MarketPhase;
+import com.stock.api.order.guard.LiveOrderSender.Channel;
+import com.stock.api.order.guard.LiveOrderSender.Decision;
+import com.stock.api.order.port.AccountReader.Capacity;
+import com.stock.api.order.port.AccountReader;
+import com.stock.api.order.port.OrderGateway.*;
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
+import java.time.ZoneId;
+import java.util.Objects;
+import java.util.UUID;
+
+/** Server-only entry point. No automatic registration or fallback from simulated orders. */
+public final class LiveOrderGuard {
+    public enum Mode { DISABLED, REPLAY, VIRTUAL, LIVE }
+
+    /** Loaded from trusted storage. Editing the terms requires a new draft. */
+    public record Draft(UUID id, long userId, LimitOrder order, Instant createdAt) {
+        public Draft {
+            Objects.requireNonNull(id);
+            Objects.requireNonNull(order);
+            Objects.requireNonNull(createdAt);
+            if (userId <= 0) throw new IllegalArgumentException("Invalid owner");
+        }
+    }
+
+    public record Access(long ownerId, boolean active, boolean locked) {}
+
+    /** Effective limits for new purchases, including outstanding reservations. */
+    public record BuyLimits(long perOrder, long dailyRemaining, long ordersRemaining, boolean lossLimitReached) {
+        boolean allows(long amount) {
+            return !lossLimitReached && ordersRemaining > 0 && amount <= perOrder && amount <= dailyRemaining;
+        }
+    }
+
+    /** Server calendar and live feed for this account. Price rules are for the requested limit. */
+    public record Market(MarketKey key, boolean tradingDay, MarketPhase phase, Instant sessionEnd,
+                         boolean liveAndFresh, Instant quotedAt, long lastPrice, boolean allowed,
+                         long minPrice, long maxPrice, long tickSize, long maxQuantity) {}
+
+    public interface Checks {
+        default Mode mode() { return Mode.DISABLED; }
+        /** Resolve the authenticated principal again, failing on expiry or revocation. */
+        long currentUserId();
+        Access access(long userId, BrokerAccount account);
+        Market market(long userId, BrokerAccount account, MarketKey key, long limitPrice);
+        BuyLimits buyLimits(long userId, MarketKey key);
+    }
+
+    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+    private static final Duration LIFETIME = Duration.ofMinutes(5);
+    private final InstantSource clock;
+    private final Duration maxAge;
+    private final Checks checks;
+    private final AccountReader accounts;
+    private final LiveOrderJournal journal;
+    private final LiveOrderSender sender;
+
+    public LiveOrderGuard(InstantSource clock, Duration maxAge, Checks checks, AccountReader accounts,
+                          LiveOrderJournal journal, LiveOrderSender sender) {
+        this.clock = Objects.requireNonNull(clock);
+        if (!maxAge.isPositive()) throw new IllegalArgumentException("Invalid snapshot lifetime");
+        this.maxAge = maxAge;
+        this.checks = Objects.requireNonNull(checks);
+        this.accounts = Objects.requireNonNull(accounts);
+        this.journal = Objects.requireNonNull(journal);
+        this.sender = Objects.requireNonNull(sender);
+    }
+
+    /** Only a reviewed KRX limit order can enter. Market orders, including during VI, have no route. */
+    public Decision submit(long userId, Draft draft, LimitOrder reviewed, boolean confirmed) {
+        requireLive(userId);
+        LimitOrder order = draft.order();
+        if (userId != draft.userId() || !(order.key().account() instanceof BrokerAccount account))
+            throw new SecurityException("Invalid live order owner or account");
+        if (!confirmed || !order.equals(reviewed)) throw new IllegalStateException("Review the order");
+        checkTime(draft, clock.instant());
+        long amount = Math.multiplyExact(order.limitPrice(), order.quantity());
+        var key = new MarketKey(order.symbol(), MarketKey.Venue.KRX, order.tradingDay());
+        checkAccess(userId, account);
+        checkMarket(checks.market(userId, account, key, order.limitPrice()), key, order, clock.instant());
+        if (order.side() == Side.BUY && !checks.buyLimits(userId, key).allows(amount))
+            throw new IllegalStateException("Buy limit exceeded");
+
+        requireLive(userId);
+        Instant now = clock.instant();
+        checkTime(draft, now);
+        if (!journal.claim(draft, now)) throw new IllegalStateException("Order unavailable");
+        boolean dispatching = false;
+        try {
+            requireLive(userId);
+            Channel channel = sender.channel(account);
+            if (!account.equals(channel.account())) throw new SecurityException("Wrong broker channel");
+            // A callback on the submitting thread would otherwise reenter the account monitor.
+            if (Thread.holdsLock(channel.monitor())) throw new IllegalStateException("Reentrant live order");
+            // Wait behind earlier submissions BEFORE sampling capacity, permissions and wall time.
+            Decision decision;
+            synchronized (channel.monitor()) {
+                requireLive(userId);
+                checkTime(draft, clock.instant());
+                checkAccess(userId, account);
+                Capacity capacity = accounts.requireOwnedCapacity(userId, account.id(), key, order.limitPrice());
+                requireLive(userId);
+                Market market = checks.market(userId, account, key, order.limitPrice());
+                checkAccess(userId, account);
+                journal.requireClaim(draft);
+                if (order.side() == Side.BUY && !journal.limitsForClaim(draft).allows(amount))
+                    throw new IllegalStateException("Buy limit changed");
+                requireLive(userId);
+                Instant dispatch = clock.instant();
+                checkTime(draft, dispatch);
+                checkMarket(market, key, order, dispatch);
+                checkCapacity(capacity, order, amount, dispatch);
+                dispatching = true;
+                decision = channel.send().apply(order);
+                if (!order.equals(decision.order())) throw new IllegalStateException("Unexpected decision");
+            }
+            journal.record(decision);
+            return decision;
+        } catch (RuntimeException failure) {
+            if (!dispatching) {
+                journal.blocked(order.key());
+                throw failure;
+            }
+            // Even a failed local commit can follow a successful remote submission.
+            try {
+                journal.unknown(order.key());
+            } catch (RuntimeException unavailable) {
+                // The durable SUBMITTING claim remains the recovery anchor.
+                throw new OutcomeUnknown(null);
+            }
+            throw new OutcomeUnknown(null);
+        }
+    }
+
+    private void requireLive(long userId) {
+        if (checks.mode() != Mode.LIVE) throw new IllegalStateException("Live orders disabled");
+        if (checks.currentUserId() != userId) throw new SecurityException("Session changed");
+    }
+
+    private void checkAccess(long userId, BrokerAccount account) {
+        Access access = checks.access(userId, account);
+        if (access.ownerId() != userId || !access.active() || access.locked())
+            throw new SecurityException("Trading unavailable");
+    }
+
+    static boolean validAt(Draft draft, Instant now) {
+        return !now.isBefore(draft.createdAt()) && now.isBefore(draft.createdAt().plus(LIFETIME))
+                && draft.order().tradingDay().equals(now.atZone(SEOUL).toLocalDate());
+    }
+
+    private void checkTime(Draft draft, Instant now) {
+        if (!validAt(draft, now))
+            throw new IllegalStateException("Invalid draft time or trading date");
+    }
+
+    private boolean fresh(Instant timestamp, Instant now) {
+        return !timestamp.isAfter(now) && Duration.between(timestamp, now).compareTo(maxAge) < 0;
+    }
+
+    private void checkMarket(Market market, MarketKey key, LimitOrder order, Instant now) {
+        if (!key.equals(market.key()) || !market.tradingDay() || market.phase() != MarketPhase.REGULAR
+                || !now.isBefore(market.sessionEnd()) || !market.liveAndFresh()
+                || !fresh(market.quotedAt(), now) || market.lastPrice() <= 0)
+            throw new IllegalStateException("Live market unavailable");
+        if (!market.allowed() || market.minPrice() <= 0 || order.limitPrice() < market.minPrice()
+                || order.limitPrice() > market.maxPrice() || market.tickSize() <= 0
+                || order.limitPrice() % market.tickSize() != 0 || order.quantity() > market.maxQuantity())
+            throw new IllegalStateException("Invalid symbol, price or quantity");
+    }
+
+    private void checkCapacity(Capacity capacity, LimitOrder order, long amount, Instant now) {
+        if (!fresh(capacity.asOf(), now)) throw new IllegalStateException("Invalid capacity timestamp");
+        boolean sufficient = switch (order.side()) {
+            case BUY -> capacity.maxBuyQuantity() >= order.quantity()
+                    && capacity.buyingPower().compareTo(BigDecimal.valueOf(amount)) >= 0;
+            case SELL -> capacity.sellableQuantity() >= order.quantity();
+        };
+        if (!sufficient) throw new IllegalStateException("Insufficient capacity");
+    }
+}

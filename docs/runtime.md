@@ -19,7 +19,9 @@ cp -n .env.example .env
 | SERVER_PORT | 8080 | 변경하면 프론트 개발 프록시도 맞춘다 |
 | KIS_KEYS_FILE | 미설정 | 로컬 한투 실전계좌 인증 정보 암호화용 [키 파일 경로](accounts.md). 키가 없으면 인증 정보를 저장·복원할 수 없다 |
 
-배포 시 `SPRING_PROFILES_ACTIVE=prod`를 지정하고 DB 변수 세 개를 모두 배포 환경에서 주입한다. 로컬 프로필을 함께 켜지 않는다. HTTPS에서 Secure 세션 쿠키를 사용한다. 구글 로그인 병합 후에는 필요에 따라 `local,google` 또는 `prod,google`을 사용하고 OAuth 자격 증명은 백엔드에만 주입한다.
+배포 시 `SPRING_PROFILES_ACTIVE=prod`를 지정하고 DB 변수 세 개를 모두 배포 환경에서 주입한다. 로컬 프로필을 함께 켜지 않는다. HTTPS에서 Secure 세션 쿠키를 사용한다.
+
+[구글 로그인](google-login.md)은 `local,google` 또는 `prod,google`에서 사용한다. `demo`와 함께 켜면 비활성화된다. 백엔드에만 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`을 주입한다. `GOOGLE_REDIRECT_URI` 기본값은 `http://localhost:5173/login/oauth2/code/google`이며 prod에서는 HTTPS 주소를 명시한다.
 
 ## REST 응답
 
@@ -57,16 +59,16 @@ public ApiResponse<HealthResponse> health() {
 
 | 상태 | code | 발생 예 |
 | --- | --- | --- |
-| 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류, 잘못된 종목 검색어·필터·limit·offset, 주문 가능량 조회의 잘못된 종목 코드·지정가 |
+| 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류, 가입 약관 버전·동의·프로필 오류, 잘못된 종목 검색어·필터·limit·offset, 주문 가능량 조회의 잘못된 종목 코드·지정가 |
 | 400 | VALIDATION_FAILED | 요청 DTO 검증 실패 시 MethodArgumentNotValidException. 계좌 연결 시 environment가 REAL이 아닌 경우 포함 |
-| 401 | UNAUTHORIZED | MVC에서 로그인 세션이 없는 계좌 요청 등을 거부한 경우 |
+| 401 | UNAUTHORIZED | 내 상태·가입·로그아웃·계좌 요청에서 세션이 없거나 회원이 삭제·탈퇴한 경우. 구글 세션의 동의 상태가 DB의 가입 상태와 다를 때도 해당 세션을 무효화하고 재로그인을 요구한다 |
 | 403 | CONSENT_REQUIRED | 계좌 요청에 필요한 필수 약관 동의 누락 |
-| 403 | CSRF_INVALID | 계좌 경로의 GET·HEAD·OPTIONS 외 요청에서 `X-CSRF-TOKEN`이 없거나 세션과 불일치 |
+| 403 | CSRF_INVALID | 가입·로그아웃 및 계좌 경로의 GET·HEAD·OPTIONS 외 요청에서 `X-CSRF-TOKEN`이 없거나 세션과 불일치 |
 | 403 | KIS_AUTH_FAILED | 한투가 앱 인증 정보 또는 접근 권한을 거부함 |
 | 403 | FORBIDDEN | 별도 코드가 없는 일반 접근 거부 |
 | 404 | NOT_FOUND | 리소스 없음. 타인·미존재·해제·기존 모의계좌도 동일하게 처리 |
 | 405 | METHOD_NOT_ALLOWED | 허용되지 않은 HTTP 메서드 |
-| 409 | CONFLICT | 같은 주문 요청 ID로 다른 주문 제출 |
+| 409 | CONFLICT | 이미 가입한 회원의 가입 재시도, 같은 주문 요청 ID로 다른 주문 제출 |
 | 415 | UNSUPPORTED_MEDIA_TYPE | 요청 Content-Type 오류 |
 | 500 | INTERNAL_SERVER_ERROR | 처리하지 못한 서버 오류, 저장 키 누락·복호화 검증 실패 |
 | 502 | BAD_GATEWAY | 한투 통신·업무 실패, 필수 응답 누락 또는 형식 오류(예수금·D+2 추정 예수금·총평가금액 포함), 현재가 응답의 종목코드 누락·공백·불일치, 당일 주문 날짜 불일치·중복 주문번호, 매매 가능량 응답의 종목 불일치·잘못된 수량, 반복 커서, 무효·만료 토큰으로 재시도 후 재거부 |

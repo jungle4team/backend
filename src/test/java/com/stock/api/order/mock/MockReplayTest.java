@@ -67,6 +67,71 @@ class MockReplayTest {
         }
     }
 
+    @Test void partialReceiptCrossesHttpAndWatchesSurviveUntilCancelOrCompletion() throws Exception {
+        var provider = mock(MarketDataProvider.class);
+        var clock = mock(Clock.class);
+        when(provider.clock()).thenReturn(clock);
+        when(provider.source()).thenReturn(MarketDataProvider.Source.LIVE);
+        var books = new SubscriptionKey(42L, SAMSUNG, Channel.BOOK);
+        var trades = new TestLease(TRADES);
+        var lease = new TestLease(books);
+        var trades2 = new TestLease(TRADES);
+        var lease2 = new TestLease(books);
+        when(provider.acquire(TRADES)).thenReturn(trades, trades2);
+        when(provider.acquire(books)).thenReturn(lease, lease2);
+        try (var server = new MockOrderServer(0, token, provider, 42L, initial);
+             var client = new MockOrderClient(server.port(), token)) {
+            when(clock.instant()).thenReturn(OPEN);
+            var order = new LimitOrder(key, "005930", DAY, Side.BUY, 101, 4);
+            client.submit(order);
+            when(clock.instant()).thenReturn(OPEN.plusSeconds(1));
+            server.onBook(snapshot(books, 1, 1));
+            var partial = client.find(key).orElseThrow();
+            assertEquals(State.PARTIALLY_FILLED, partial.state());
+            assertEquals(1, partial.filledQuantity());
+            assertEquals(3, partial.remainingQuantity());
+            assertEquals(303, client.balance(account).reservedCash());
+            assertEquals(partial, client.submit(order));
+            assertTrue(lease.isCurrent(1) && trades.isCurrent(1));
+
+            when(clock.instant()).thenReturn(OPEN.plusSeconds(2));
+            server.onBook(snapshot(books, 2, 4));
+            var full = client.find(key).orElseThrow();
+            assertTrue(full.advances(partial));
+            assertEquals(State.FILLED, full.state());
+            assertEquals(2, full.executions().size());
+            assertEquals(999600, client.balance(account).availableCash());
+            assertFalse(lease.isCurrent(1));
+            assertFalse(trades.isCurrent(1));
+
+            var next = new Key(account, UUID.randomUUID());
+            client.submit(new LimitOrder(next, "005930", DAY, Side.BUY, 101, 10));
+            when(clock.instant()).thenReturn(OPEN.plusSeconds(3));
+            assertTrue(server.onBook(snapshot(books, 3, 4)).isEmpty());
+            when(clock.instant()).thenReturn(OPEN.plusSeconds(4));
+            server.onBook(snapshot(books, 4, 5));
+            var canceled = client.cancel(next);
+            assertEquals(1, canceled.filledQuantity());
+            assertEquals(State.CANCELED, canceled.state());
+            assertEquals(canceled, client.find(next).orElseThrow());
+            assertEquals(999500, client.balance(account).availableCash());
+            assertFalse(lease2.isCurrent(1));
+            assertFalse(trades2.isCurrent(1));
+        }
+    }
+
+    private MarketEvent.Book snapshot(SubscriptionKey books, int second, long askSize) {
+        var asks = new ArrayList<OrderBook.Level>();
+        var bids = new ArrayList<OrderBook.Level>();
+        for (int i = 0; i < 10; i++) {
+            asks.add(new OrderBook.Level(100 + 2L * i, i == 0 ? askSize : 1));
+            bids.add(new OrderBook.Level(99 - i, 1));
+        }
+        var book = new OrderBook("005930", LocalTime.of(9, 0, second), asks, bids,
+                askSize + 9, 10, 0, 0, 0, "0", "2", LIVE.phase());
+        return new MarketEvent.Book(books, 1, OPEN.plusSeconds(second), LIVE, book);
+    }
+
     @Test @EnabledIfEnvironmentVariable(named="KIS_DEMO_TAPE", matches=".+")
     void tabCanCloseWhileOrderCompletesOnRecordedFeed() throws Exception {
         var target = new AtomicReference<MockOrderServer>();

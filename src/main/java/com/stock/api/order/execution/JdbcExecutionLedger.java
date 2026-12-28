@@ -1,0 +1,193 @@
+package com.stock.api.order.execution;
+
+import com.stock.api.order.persistence.JdbcLiveInbox;
+import com.stock.api.order.execution.ExecutionRecovery.Alert;
+import com.stock.api.order.execution.ExecutionRecovery.EventKey;
+import com.stock.api.order.execution.ExecutionRecovery.Kind;
+import com.stock.api.order.execution.ExecutionRecovery.Report;
+import com.stock.api.order.execution.KisExecutions.*;
+import com.stock.api.order.port.OrderGateway.Side;
+import com.stock.api.order.port.OrderGateway.State;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import javax.sql.DataSource;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.LocalTime;
+import java.util.*;
+
+/** The live journal owns order identity. Neither WebSocket notices nor lookups can create orders. */
+final class JdbcExecutionLedger {
+    private record Mapping(UUID key, Order order, long limit, State state) {}
+    private record Pending(UUID order, long sequence) {}
+
+    private final JdbcTemplate db;
+    private final TransactionTemplate tx;
+    private final Scope scope;
+    private static final String MAPPINGS = """
+            SELECT id, symbol, side, quantity, limit_price, broker_branch, broker_order_no, state
+              FROM live_orders WHERE account_id = ? AND trading_day = ?
+               AND broker_branch IS NOT NULL AND broker_order_no IS NOT NULL
+               AND state IN ('OPEN', 'PARTIALLY_FILLED', 'FILLED', 'CANCELED', 'REJECTED')
+            """;
+
+    JdbcExecutionLedger(DataSource database, Scope scope) {
+        this.scope = scope;
+        db = new JdbcTemplate(database);
+        tx = new TransactionTemplate(new DataSourceTransactionManager(database));
+        // Commit progress before publishing, even if called from another application transaction.
+        tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    private Mapping mapping(ResultSet rs, int index) throws SQLException {
+        var id = new Id(scope, rs.getString("broker_branch"), rs.getString("broker_order_no"));
+        var order = new Order(id, Optional.empty(), rs.getString("symbol"),
+                Side.valueOf(rs.getString("side")), rs.getLong("quantity"));
+        return new Mapping(rs.getObject("id", UUID.class), order, rs.getLong("limit_price"),
+                State.valueOf(rs.getString("state")));
+    }
+
+    private Mapping require(Order order) {
+        var id = order.id();
+        if (!scope.equals(id.scope())) throw new IllegalArgumentException("Invalid tracking scope");
+        var found = db.query(MAPPINGS + " AND broker_branch = ? AND broker_order_no = ? FOR UPDATE",
+                this::mapping, scope.account().id(), scope.day(), id.branch(), id.number());
+        if (found.size() != 1 || !found.getFirst().order().equals(order))
+            throw new IllegalArgumentException("Unmapped or conflicting live order");
+        return found.getFirst();
+    }
+
+    void verify(Order order) {
+        tx.executeWithoutResult(status -> require(order));
+    }
+
+    void record(Notice notice) {
+        tx.executeWithoutResult(status -> {
+            var mapped = require(notice.order());
+            boolean fill = notice.event() == Event.FILL;
+            if (notice.time().getNano() != 0 || fill && (mapped.order().side() == Side.BUY
+                    ? notice.price() > mapped.limit() : notice.price() < mapped.limit()))
+                throw new IllegalArgumentException("Invalid execution notice");
+            db.update("""
+                    INSERT INTO live_execution_notices(order_id, receipt_code, event_type, notice_time, quantity, price)
+                    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+                    """, mapped.key(), notice.receiptCode(), notice.event().name(), notice.time(),
+                    notice.quantity(), fill ? notice.price() : null);
+        });
+    }
+
+    Report reconcile(Map<Id, Snapshot> rows) {
+        return tx.execute(status -> {
+            // Lock before reading the latest snapshot. A second worker must see the first worker's commit.
+            var mapped = db.query(MAPPINGS + " ORDER BY id FOR UPDATE", this::mapping, scope.account().id(), scope.day());
+            var missing = new HashSet<Id>();
+            var index = new HashMap<Id, Mapping>();
+            for (var item : mapped) {
+                var id = item.order().id();
+                index.put(id, item);
+                var row = rows.get(id);
+                if (row == null) missing.add(id);
+                else if (!item.order().equals(row.order()))
+                    throw new IllegalStateException("Conflicting daily lookup");
+            }
+            if (!missing.isEmpty()) return new Report(Map.of(), Set.copyOf(missing));
+
+            var results = new LinkedHashMap<Id, ExecutionReconciler.Result>();
+            for (var row : rows.values()) {
+                Id id = row.order().id();
+                var item = index.get(id);
+                if (item == null) continue; // Other trades made directly at the broker.
+                var history = read(item);
+                var result = ExecutionReconciler.restore(history).accept(row);
+                results.put(id, result);
+                switch (result.change()) {
+                    case FIRST, ADVANCED -> {
+                        long previous = history.confirmed() == null ? 0 : history.confirmed().filled();
+                        append(item, row, ExecutionRecovery.alertFor(row, previous));
+                    }
+                    default -> { }
+                }
+            }
+            return new Report(Map.copyOf(results), Set.of());
+        });
+    }
+
+    private ExecutionReconciler.History read(Mapping item) {
+        var latest = db.query("""
+                SELECT filled, remaining, canceled, rejected FROM live_executions
+                WHERE order_id = ? ORDER BY sequence_no DESC LIMIT 1
+                """, (rs, i) -> new Snapshot(item.order(), rs.getLong("filled"), rs.getLong("remaining"),
+                rs.getLong("canceled"), rs.getLong("rejected")), item.key());
+        var confirmed = latest.isEmpty() ? null : latest.getFirst();
+        if (item.state() != (confirmed == null ? State.OPEN : confirmed.state()))
+            throw new IllegalStateException("Live order and execution ledger disagree");
+        var notices = db.query("""
+                SELECT receipt_code, event_type, notice_time, quantity, price FROM live_execution_notices
+                WHERE order_id = ? ORDER BY sequence_no
+                """, (rs, i) -> new Notice(item.order(), rs.getString("receipt_code"),
+                Event.valueOf(rs.getString("event_type")), rs.getObject("notice_time", LocalTime.class),
+                rs.getLong("quantity"), rs.getLong("price")), item.key());
+        return new ExecutionReconciler.History(item.order(), confirmed, notices);
+    }
+
+    private void append(Mapping item, Snapshot row, Alert alert) {
+        db.update("""
+                INSERT INTO live_executions(order_id, filled, remaining, canceled, rejected, state, alert_kind)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, item.key(), row.filled(), row.remaining(), row.canceled(), row.rejected(),
+                row.state().name(), alert == null ? null : alert.key().kind().name());
+        if (db.update("UPDATE live_orders SET state = ? WHERE id = ? AND state = ?",
+                row.state().name(), item.key(), item.state().name()) != 1)
+            throw new IllegalStateException("Live order changed during reconciliation");
+        if (alert != null) JdbcLiveInbox.append(db, item.key(), alert.key().kind(), alert.key().cumulative());
+    }
+
+    /** One synchronous delivery transaction per key. Failed keys block later alerts only for that order. */
+    void publishPending(ApplicationEventPublisher events) {
+        var pending = db.query("""
+                SELECT e.order_id, e.sequence_no FROM live_executions e JOIN live_orders o ON o.id = e.order_id
+                WHERE o.account_id = ? AND o.trading_day = ? AND e.alert_kind IS NOT NULL AND e.delivered_at IS NULL
+                ORDER BY e.sequence_no
+                """, (rs, i) -> new Pending(rs.getObject(1, UUID.class), rs.getLong(2)),
+                scope.account().id(), scope.day());
+        var failed = new HashSet<UUID>();
+        for (var key : pending) {
+            if (failed.contains(key.order())) continue;
+            boolean delivered = tx.execute(status -> {
+                var locked = db.query("""
+                        SELECT o.broker_branch, o.broker_order_no, o.symbol, e.alert_kind, e.filled, e.rejected,
+                               e.state, e.remaining
+                        FROM live_executions e JOIN live_orders o ON o.id = e.order_id
+                        WHERE e.order_id = ? AND e.sequence_no = ? AND o.account_id = ? AND o.trading_day = ?
+                          AND e.delivered_at IS NULL AND e.alert_kind IS NOT NULL
+                          AND NOT EXISTS (SELECT 1 FROM live_executions prior
+                              WHERE prior.order_id = e.order_id AND prior.sequence_no < e.sequence_no
+                                AND prior.delivered_at IS NULL AND prior.alert_kind IS NOT NULL)
+                        FOR UPDATE OF e SKIP LOCKED
+                        """, (rs, i) -> {
+                    var id = new Id(scope, rs.getString("broker_branch"), rs.getString("broker_order_no"));
+                    var kind = Kind.valueOf(rs.getString("alert_kind"));
+                    var event = new EventKey(id, kind, rs.getLong(kind == Kind.FILL ? "filled" : "rejected"));
+                    return new Alert(event, rs.getString("symbol"), State.valueOf(rs.getString("state")),
+                            rs.getLong("remaining"));
+                }, key.order(), key.sequence(), scope.account().id(), scope.day());
+                if (locked.isEmpty()) return true;
+                try {
+                    events.publishEvent(locked.getFirst());
+                } catch (RuntimeException failure) {
+                    status.setRollbackOnly();
+                    return false;
+                }
+                db.update("UPDATE live_executions SET delivered_at = clock_timestamp() WHERE order_id = ? AND sequence_no = ?",
+                        key.order(), key.sequence());
+                return true;
+            });
+            if (!delivered) failed.add(key.order());
+        }
+        if (!failed.isEmpty()) throw new IllegalStateException("Execution delivery pending");
+    }
+}

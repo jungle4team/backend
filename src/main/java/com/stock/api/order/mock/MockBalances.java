@@ -5,6 +5,7 @@ import com.stock.api.order.port.VirtualBalanceReader.*;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
@@ -57,20 +58,26 @@ final class MockBalances {
         }
     }
 
-    void settle(LimitOrder order, Fill fill) {
+    // Settle all newly matched levels atomically, rounding the average only once per snapshot.
+    void settle(LimitOrder order, List<Execution> added) {
         var b = get(order);
         var p = b.position(order.symbol());
-        long amount = Math.multiplyExact(fill.price(), fill.quantity());
+        long amount = 0, filled = 0;
+        for (var execution : added) {
+            var fill = execution.fill();
+            amount = Math.addExact(amount, Math.multiplyExact(fill.price(), fill.quantity()));
+            filled = Math.addExact(filled, fill.quantity());
+        }
         if (order.side() == Side.BUY) {
-            long quantity = Math.addExact(p.quantity(), fill.quantity());
+            long quantity = Math.addExact(p.quantity(), filled);
             var cost = p.averagePrice().multiply(BigDecimal.valueOf(p.quantity())).add(BigDecimal.valueOf(amount));
             var average = cost.divide(BigDecimal.valueOf(quantity), 8, RoundingMode.HALF_UP).stripTrailingZeros();
-            long reserved = b.reservedCash() - Math.multiplyExact(order.limitPrice(), fill.quantity());
+            long reserved = b.reservedCash() - Math.multiplyExact(order.limitPrice(), filled);
             update(b, b.cash() - amount, reserved, order.symbol(), new Position(quantity, p.reservedQuantity(), average));
         } else {
-            long quantity = p.quantity() - fill.quantity();
+            long quantity = p.quantity() - filled;
             update(b, Math.addExact(b.cash(), amount), b.reservedCash(), order.symbol(),
-                    new Position(quantity, p.reservedQuantity() - fill.quantity(),
+                    new Position(quantity, p.reservedQuantity() - filled,
                             quantity == 0 ? BigDecimal.ZERO : p.averagePrice()));
         }
     }
