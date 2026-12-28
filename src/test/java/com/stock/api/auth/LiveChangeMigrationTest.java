@@ -20,6 +20,7 @@ class LiveChangeMigrationTest {
         var schema = "change_upgrade_" + UUID.randomUUID().toString().replace("-", "");
         var parent = UUID.randomUUID();
         var child = UUID.randomUUID();
+        var draft = UUID.randomUUID();
         db.execute("CREATE SCHEMA " + schema);
         try {
             migration(source, schema, "14").migrate();
@@ -34,8 +35,10 @@ class LiveChangeMigrationTest {
                         INSERT INTO live_orders(id,user_id,account_id,client_order_id,trading_day,symbol,side,
                             quantity,limit_price,state,broker_branch,broker_order_no,action_kind,original_id)
                         VALUES (?, ?, ?, ?, '2026-12-28','005930','BUY',10,50000,'OPEN','00012','0000000007','LIMIT',NULL),
-                               (?, ?, ?, ?, '2026-12-28','005930','BUY',2,51000,'UNKNOWN','00012','0000000008','REVISE',?)
-                        """, parent, user, account, UUID.randomUUID(), child, user, account, UUID.randomUUID(), parent);
+                               (?, ?, ?, ?, '2026-12-28','005930','BUY',2,51000,'UNKNOWN','00012','0000000008','REVISE',?),
+                               (?, ?, ?, ?, '2026-12-28','005930','BUY',2,51000,'DRAFT',NULL,NULL,'REVISE',?)
+                        """, parent, user, account, UUID.randomUUID(), child, user, account, UUID.randomUUID(), parent,
+                        draft, user, account, UUID.randomUUID(), parent);
                 db.update("""
                         INSERT INTO live_executions(order_id,filled,remaining,canceled,rejected,state)
                         VALUES (?,0,8,2,0,'OPEN')
@@ -56,6 +59,10 @@ class LiveChangeMigrationTest {
             assertThrows(DataIntegrityViolationException.class, () -> db.update(setBaseline, 0L, parent));
             assertThrows(DataIntegrityViolationException.class, () -> db.update(setBaseline, -1L, child));
             assertThrows(DataIntegrityViolationException.class, () -> db.update(setBaseline, Long.MAX_VALUE, child));
+            assertThrows(DataIntegrityViolationException.class, () -> db.update(setBaseline, 0L, draft));
+            assertEquals(1, db.update(setBaseline, 0L, child));
+            assertEquals(0L, db.queryForObject("SELECT parent_canceled_before FROM " + schema
+                    + ".live_orders WHERE id=?", Long.class, child));
         } finally {
             db.execute("DROP SCHEMA " + schema + " CASCADE");
         }

@@ -28,6 +28,7 @@ public final class JdbcLiveActions {
     }
 
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+    private static final String BASELINE_CHECKED = "CHANGE_BASELINE_CHECKED";
     private static final String SELECT = """
             SELECT o.*, p.client_order_id AS parent_key, p.broker_branch AS parent_branch,
                    p.broker_order_no AS parent_no
@@ -237,11 +238,16 @@ public final class JdbcLiveActions {
                 throw new IllegalStateException("Invalid change capacity");
             // A lower psbl_qty cannot distinguish fills from outside cancellations.
             Long before = possible == balance.cap() ? balance.canceled() : null;
+            // The child row is locked. A checked but unknown baseline must also be write-once.
             int updated = db.update("""
-                    UPDATE live_orders SET parent_canceled_before=?
-                    WHERE id=? AND parent_canceled_before IS NULL AND broker_order_no IS NULL
-                    """, before, draft.id());
+                    UPDATE live_orders AS child SET parent_canceled_before=?
+                    WHERE child.id=? AND child.state='SUBMITTING'
+                      AND child.parent_canceled_before IS NULL AND child.broker_order_no IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM live_order_events
+                                      WHERE order_id=child.id AND event_type=?)
+                    """, before, draft.id(), BASELINE_CHECKED);
             if (updated != 1) throw new IllegalStateException("Change already dispatched");
+            limits.event(draft.id(), BASELINE_CHECKED);
         });
     }
 
