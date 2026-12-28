@@ -4,13 +4,15 @@
 
 | 구분 | SQL에 정의된 범위 | 확인 기준 |
 | --- | --- | --- |
-| `develop` 기준점 [4281130](https://github.com/jungle4team/backend/commit/428113013210813448838af44acd3c925e19c35e) | Flyway V1~V2에 회원·계좌·인증 정보 3개 테이블 | [마이그레이션 디렉터리](../src/main/resources/db/migration) |
-| 같은 기준점의 별도 SQL | 분봉 1개, 가상 주문·체결·이벤트 3개 테이블 | [분봉 SQL](https://github.com/jungle4team/backend/blob/428113013210813448838af44acd3c925e19c35e/src/main/resources/db/candle/minute_candles.sql)과 [가상 주문 SQL](https://github.com/jungle4team/backend/blob/428113013210813448838af44acd3c925e19c35e/src/main/resources/db/order/virtual_orders.sql)은 V1~V2 실행 범위 밖에 있다. |
-| 별도 PostgreSQL 통합 검증본 | 기본 스키마 V1~V12에 19개 테이블, 외래키 18개 | 아래 통합 ERD에는 미병합 변경이 포함된다. 가상 주문 세 테이블은 녹화용 스키마로 분리한다. |
+| `develop` 기준점 [c6cb796](https://github.com/jungle4team/backend/commit/c6cb79632c54963071ccff2b27a587452eb12f6d) | Flyway V1~V9에 테이블 17개, 외래키 14개 | [마이그레이션 디렉터리](../src/main/resources/db/migration)에 분봉(V4)과 ETF 프로필(V9)이 포함된다. |
+| 같은 기준점의 별도 SQL | 가상 주문·체결·이벤트 테이블 3개, 외래키 2개 | [가상 주문 SQL](../src/main/resources/db/order/virtual_orders.sql)은 녹화용 스키마에 별도로 적용한다. |
+| 별도 PostgreSQL 통합 검증본 | 기본 스키마 V1~V12에 테이블 19개, 외래키 18개 | 기준점에 [#27](https://github.com/jungle4team/backend/pull/27)의 V10~V12를 추가한 범위다. |
 
 특정 DB에 적용된 버전은 해당 DB의 `flyway_schema_history`에서 확인한다. 앞의 두 물리 ERD에서 연결선은 SQL 외래키를 나타낸다. [팀 논리 설계](#팀-논리-설계와-구현-후보)에는 구현 후보와 업무상 연결도 포함된다.
 
-## 회원·계좌와 별도 SQL의 물리 ERD
+## 회원·계좌·분봉과 가상 주문의 물리 ERD
+
+아래 그림은 기본 스키마에서 회원·계좌(V1~V2)와 분봉(V4)을 발췌하고, 녹화용 스키마의 가상 주문 테이블 3개를 함께 표시한다.
 
 ```mermaid
 erDiagram
@@ -61,20 +63,20 @@ erDiagram
     }
 ```
 
-- 분봉은 종목·거래 시장(`KRX`, `NXT`, `INTEGRATED`)·거래일·분 시작 시각으로 구분한다. 같은 분의 진행 중 봉과 확정 봉은 동일한 키를 사용한다.
+- [V4의 `minute_candles`](../src/main/resources/db/migration/V4__minute_candles.sql)는 종목·거래 시장(`KRX`, `NXT`, `INTEGRATED`)·거래일·분 시작 시각으로 분봉을 구분한다. 같은 분의 진행 중 봉과 확정 봉은 동일한 키를 사용한다.
 - 가상 계좌 ID는 UUID다. 실계좌의 `broker_accounts.id`와 연결하지 않는다. 가상 주문은 계좌와 `client_order_id` 조합으로 중복을 막고, 한 주문에 여러 체결을 기록할 수 있다.
 
 ## V1~V12 통합 검증본의 물리 ERD
 
-분봉은 V4에서 기본 스키마에 포함된다. 가상 주문은 별도 녹화 스키마에서 관리하므로 이 그림에서 제외했다.
+`develop` 기준점까지 병합된 범위는 V1~V9다. 아래 그림에는 미병합 상태인 V10~V12도 포함했다. 별도 녹화 스키마의 가상 주문 테이블은 제외했다.
 
 | 버전 | 변경 범위 |
 | --- | --- |
 | V1~V2 | 회원, 연결 계좌, 계좌 인증 정보 |
 | V3 · [#17](https://github.com/jungle4team/backend/pull/17) | 종목·섹터·시장별 동기화 기록 |
-| V4~V8 · [#19](https://github.com/jungle4team/backend/pull/19) | 분봉, 실전 주문·매수 한도, 체결 누계·통보, 감시·알림, 계좌 소유권 검사 |
-| V9 · [#24](https://github.com/jungle4team/backend/pull/24) | ETF 프로필과 섹터 분류 |
-| V10~V12 · 로컬 검증 | 정정·취소 원주문 참조, 주문 초안 예상 단가·비중, 계좌별 거래 잠금·종목별 수량 한도 |
+| V4~V8 · [#37](https://github.com/jungle4team/backend/pull/37) | 분봉, 실전 주문·매수 한도, 체결 누계·통보, 감시·알림, 계좌 소유권 검사 |
+| V9 · [#38](https://github.com/jungle4team/backend/pull/38) | ETF 프로필과 섹터 분류 |
+| V10~V12 · [#27](https://github.com/jungle4team/backend/pull/27) | 정정·취소 원주문 참조, 주문 초안 예상 단가·비중, 계좌별 거래 잠금·종목별 수량 한도 |
 
 ```mermaid
 erDiagram
