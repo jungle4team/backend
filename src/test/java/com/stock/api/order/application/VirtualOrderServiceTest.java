@@ -1,6 +1,7 @@
 package com.stock.api.order.application;
 
 import com.stock.api.order.application.OrderJournal.Entry;
+import com.stock.api.order.application.OrderJournal.CheckFailure;
 import com.stock.api.order.application.VirtualOrderService.*;
 import com.stock.api.order.mock.InMemoryMockOrders;
 import com.stock.api.order.port.OrderGateway;
@@ -33,14 +34,15 @@ class VirtualOrderServiceTest {
         id = service.draft(terms).draft().id();
         when(journal.get(id)).thenAnswer(i -> current);
         when(journal.claim(eq(id), any())).thenReturn(true);
-        when(journal.record(eq(id), any())).thenAnswer(i -> {
+        doCallRealMethod().when(journal).record(eq(id), any());
+        when(journal.record(eq(id), any(), any())).thenAnswer(i -> {
             Receipt r = i.getArgument(1);
             return current = new Entry(current.draft(), r.state(), r, false);
         });
         doAnswer(i -> current = new Entry(current.draft(), State.UNKNOWN, null, false)).when(journal).unknown(id);
         when(journal.beginCancel(id)).thenAnswer(i -> {
             current = new Entry(current.draft(), current.state(), current.receipt(), true);
-            return true;
+            return Optional.of(1L);
         });
     }
 
@@ -70,9 +72,74 @@ class VirtualOrderServiceTest {
         var accepted = service.submit(id, terms, true);
         doThrow(new OutcomeUnknown(new IOException())).when(gateway).cancel(any());
         assertTrue(service.cancel(id).cancelPending());
+        verify(journal).cancelUnknown(id, 1L);
+        when(journal.recoverableCancel(id)).thenReturn(Optional.of(2L));
+        doReturn(Optional.empty(), Optional.of(accepted.receipt())).when(gateway).find(any());
+        assertTrue(service.find(id).cancelPending());
         assertEquals(accepted.receipt(), service.cancel(id).receipt());
+        verify(journal).record(id, accepted.receipt(), Optional.of(2L));
+        assertFalse(current.cancelPending());
         verify(gateway).cancel(any());
         assertEquals(0, mock.balance(owner.account()).availableCash());
+    }
+
+    @Test void timeoutAfterCancellationReconcilesWithoutResending() {
+        var accepted = service.submit(id, terms, true);
+        var key = accepted.draft().order().key();
+        doAnswer(call -> {
+            call.callRealMethod();
+            throw new OutcomeUnknown(new IOException());
+        }).when(gateway).cancel(key);
+        assertTrue(service.cancel(id).cancelPending());
+        when(journal.recoverableCancel(id)).thenReturn(Optional.of(2L));
+        assertEquals(State.CANCELED, service.cancel(id).state());
+        assertFalse(current.cancelPending());
+        verify(gateway).cancel(key);
+        assertEquals(300, mock.balance(owner.account()).availableCash());
+    }
+
+    @Test void failedMarketCheckAfterAnotherClaimReturnsTheWinningState() {
+        doAnswer(i -> {
+            current = new Entry(current.draft(), State.SUBMITTING, null, false);
+            throw new IllegalStateException("market moved");
+        }).when(access).requireTradable(any(), any());
+        assertEquals(State.SUBMITTING, service.submit(id, terms, true).state());
+        verify(journal).checkFailed(id, CheckFailure.DUPLICATE_CLAIM);
+        verify(journal, never()).checkFailed(id, CheckFailure.TRADABILITY);
+        verify(journal, never()).claim(any(), any());
+        verify(gateway, never()).submit(any());
+    }
+
+    @Test void expiredSessionAfterCompetingClaimDoesNotLeakTheWinnerOrLoseTheAudit() {
+        when(access.requireOwner()).thenReturn(owner).thenThrow(new SecurityException("expired"));
+        doAnswer(i -> {
+            current = new Entry(current.draft(), State.SUBMITTING, null, false);
+            throw new IllegalStateException("market moved");
+        }).when(access).requireTradable(any(), any());
+        assertThrows(SecurityException.class, () -> service.submit(id, terms, true));
+        verify(journal).checkFailed(id, CheckFailure.SESSION);
+        verify(journal, times(1)).checkFailed(eq(id), any());
+        verify(gateway, never()).submit(any());
+    }
+
+    @Test void securityFailureCannotBeMaskedAsDuplicate() {
+        doAnswer(i -> {
+            current = new Entry(current.draft(), State.SUBMITTING, null, false);
+            throw new SecurityException("revoked");
+        }).when(access).requireTradable(any(), any());
+        assertThrows(SecurityException.class, () -> service.submit(id, terms, true));
+        verify(journal).checkFailed(id, CheckFailure.TRADABILITY);
+        verify(journal, never()).checkFailed(id, CheckFailure.DUPLICATE_CLAIM);
+        verify(gateway, never()).submit(any());
+    }
+
+    @Test void duplicateAuditFailureDoesNotProduceASecondMisleadingEvent() {
+        service.submit(id, terms, true);
+        doThrow(new IllegalStateException("journal unavailable")).when(journal)
+                .checkFailed(id, CheckFailure.DUPLICATE_CLAIM);
+        assertThrows(IllegalStateException.class, () -> service.submit(id, terms, true));
+        verify(journal, times(1)).checkFailed(eq(id), any());
+        verify(gateway).submit(any());
     }
 
     @Test void marketGateOrMissingConfirmationPreventsSubmission() {

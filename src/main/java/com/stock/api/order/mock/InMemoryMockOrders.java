@@ -15,6 +15,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -29,10 +30,10 @@ public final class InMemoryMockOrders implements OrderGateway, VirtualBalanceRea
     private final Clock clock;
     private final Duration maxAge;
     private final MockBalances balances = new MockBalances();
-    private final Map<Key, Receipt> orders = new HashMap<>();
+    private final Map<Key, Receipt> orders = new LinkedHashMap<>();
     private record Stream(VirtualAccount account, MarketKey market) {}
-    private record BookTime(Instant quotedAt, Instant receivedAt) {}
-    private final Map<Stream, BookTime> latest = new HashMap<>();
+    private record Depth(Instant quotedAt, Instant receivedAt, MockDepth asks, MockDepth bids) {}
+    private final Map<Stream, Depth> latest = new HashMap<>();
 
     public InMemoryMockOrders(Clock clock, Duration maxAge) {
         this.clock = Objects.requireNonNull(clock);
@@ -82,7 +83,7 @@ public final class InMemoryMockOrders implements OrderGateway, VirtualBalanceRea
         return canceled;
     }
 
-    /** Feed KRX books in arrival order. Simulate full fills at the best opposing price, without depth. */
+    /** Feed KRX books in arrival order. Return one cumulative receipt per changed order. */
     public List<Receipt> onBook(VirtualAccount virtualAccount, Lease lease, MarketEvent.Book event) {
         // A provider may publish synchronously. Never wait for its lease while holding the order lock.
         if (!lease.key().equals(event.key()) || !lease.isCurrent(event.generation())
@@ -105,31 +106,38 @@ public final class InMemoryMockOrders implements OrderGateway, VirtualBalanceRea
                 || quotedAt.isAfter(event.receivedAt()) || event.receivedAt().isAfter(now)
                 || Duration.between(quotedAt, now).compareTo(maxAge) >= 0) return List.of();
 
-        // Multiple updates may share both timestamps and cumulative volume. Only OPEN orders can fill.
+        // Multiple updates may share both timestamps and cumulative volume.
         var stream = new Stream(Objects.requireNonNull(virtualAccount), market);
         var previous = latest.get(stream);
         if (previous != null && (quotedAt.isBefore(previous.quotedAt())
                 || event.receivedAt().isBefore(previous.receivedAt()))) return List.of();
-        latest.put(stream, new BookTime(quotedAt, event.receivedAt()));
-        if (!book.hasExecutableTop()) return List.of();
-        var ask = book.asks().getFirst();
-        var bid = book.bids().getFirst();
+        var asks = previous == null ? new MockDepth() : previous.asks();
+        var bids = previous == null ? new MockDepth() : previous.bids();
+        latest.put(stream, new Depth(quotedAt, event.receivedAt(), asks, bids));
 
+        if (!book.hasExecutableTop()) return List.of();
+        asks.refresh(book.asks(), true);
+        bids.refresh(book.bids(), false);
+
+        // The insertion order breaks ties even when two requests share the same replay instant.
         var fills = new ArrayList<Receipt>();
         for (var entry : orders.entrySet()) {
             var current = entry.getValue();
             var order = current.order();
-            if (current.state() != State.OPEN || !entry.getKey().account().equals(virtualAccount)
+            if (!entry.getKey().account().equals(virtualAccount)
+                    || (current.state() != State.OPEN && current.state() != State.PARTIALLY_FILLED)
                     || !order.symbol().equals(book.symbol()) || !order.tradingDay().equals(market.tradingDay())
                     || !quotedAt.isAfter(current.receivedAt())) continue;
-            boolean buy = order.side() == Side.BUY;
-            long price = buy ? ask.price() : bid.price();
-            if (buy ? price > order.limitPrice() : price < order.limitPrice()) continue;
-            var fill = new Fill(price, order.quantity(), quotedAt);
-            // One execution per order in the full-fill simulator. IDs are scoped by order key.
-            var result = new Receipt(order, current.receivedAt(), State.FILLED,
-                    List.of(new Execution("1", fill)), Optional.empty());
-            balances.settle(order, fill);
+            var depth = order.side() == Side.BUY ? asks : bids;
+            var added = depth.plan(current, quotedAt);
+            if (added.isEmpty()) continue;
+            var executions = new ArrayList<>(current.executions());
+            executions.addAll(added);
+            long quantity = added.stream().mapToLong(e -> e.fill().quantity()).sum();
+            var state = quantity == current.remainingQuantity() ? State.FILLED : State.PARTIALLY_FILLED;
+            var result = new Receipt(order, current.receivedAt(), state, executions, Optional.empty());
+            balances.settle(order, added);
+            depth.consume(added);
             entry.setValue(result);
             fills.add(result);
         }

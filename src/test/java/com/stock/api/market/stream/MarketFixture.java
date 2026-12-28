@@ -23,7 +23,7 @@ public final class MarketFixture {
         var market = key.market();
         var time = OPEN.plusSeconds(second).atZone(KST).toLocalTime();
         var tick = new TradeTick(market.symbol(), market.tradingDay(), time, price, 1, volume,
-                0, "20", "N", "0", "2", status.phase());
+                0, "20", "N", "0", "2", status.phase(), null, null);
         return new MarketEvent.Trade(key, generation, market.tradingDay().atTime(time).atZone(KST).toInstant(),
                 status, tick);
     }

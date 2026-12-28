@@ -9,7 +9,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 @Component
-@Profile("local & !prod")
+@Profile("local & !prod & !demo")
 @EnableScheduling
 class KisRefreshJob {
     private static final Logger log = LoggerFactory.getLogger(KisRefreshJob.class);

@@ -10,7 +10,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
-@Profile("local & !prod")
+@Profile("local & !prod & !demo")
 public class BrokerAccountService {
     public record Summary(long accountId, String broker, String environment, String status) {
         static Summary connected(long id) { return new Summary(id, "KIS", KisCredentials.REAL, "CONNECTED"); }

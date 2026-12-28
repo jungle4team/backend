@@ -7,7 +7,6 @@ import com.stock.api.market.recovery.MarketRecovery.*;
 import com.stock.api.market.stream.*;
 import com.stock.api.market.subscription.MarketGap;
 import java.net.http.WebSocket;
-import java.time.Clock;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
@@ -26,17 +25,20 @@ class KisMarketProviderTest {
     private final List<WebSocket> sockets = new ArrayList<>();
     private final SubscriptionKey second = new SubscriptionKey(42L,
             new MarketKey("000660", MarketKey.Venue.KRX, DAY), Channel.TRADE);
+    private final ReplayClock clock = new ReplayClock(OPEN.plusSeconds(2));
+    private CompletableFuture<String> access = CompletableFuture.completedFuture("token");
     private KisMarketProvider feed = provider(4);
 
     private KisMarketProvider provider(int capacity) {
         return new KisMarketProvider(client, 42, "key", "secret",
-            new Policy(5000, 10000, 90000, 12000), () -> CompletableFuture.completedFuture("token"),
-            received::add, capacity, Clock.fixed(OPEN.plusSeconds(2), KST), ms::get, false);
+            new Policy(5000, 10000, 90000, 12000), () -> access,
+            received::add, capacity, clock, ms::get, false);
     }
 
     @BeforeEach void setup() {
         when(client.approval(any(), any())).thenReturn(CompletableFuture.completedFuture("test"));
         when(client.snapshot(any(), any(), any(), any())).thenAnswer(i -> CompletableFuture.completedFuture(100L));
+        when(client.bookSnapshot(any(), any(), any(), any())).thenAnswer(i -> CompletableFuture.completedFuture(null));
         when(client.connect(any())).thenAnswer(i -> {
             var peer = i.getArgument(0, WebSocket.Listener.class);
             var socket = mock(WebSocket.class);
@@ -89,6 +91,61 @@ class KisMarketProviderTest {
 
     private void send(String symbol, boolean trade, long volume) {
         peers.getLast().onText(sockets.getLast(), frame(symbol, trade, volume), true);
+    }
+
+    @Test void sharedSocketAgesByExchangeTimeAndKeepsOtherSymbolsIndependent() {
+        var lease = feed.acquire(TRADES);
+        feed.acquire(key(Venue.KRX, Channel.BOOK));
+        feed.acquire(second);
+        feed.tick();
+        pair("005930", true);
+        ack("000660", true);
+
+        clock.advanceTo(OPEN.plusSeconds(6));
+        send("005930", true, 101);
+        send("005930", false, 0);
+        var first = (MarketEvent.Trade) received.getFirst();
+        assertFalse(lease.canEvaluate(first.generation()), "both quotes are already five seconds old");
+        assertFalse(((MarketEvent.Book) received.getLast()).status().canEvaluate());
+
+        var peer = peers.getLast();
+        var socket = sockets.getLast();
+        peer.onText(socket, frame("000660", true, 101).replace("090001", "090006"), true);
+        assertFalse(lease.canEvaluate(first.generation()));
+        peer.onText(socket, frame("005930", false, 0).replace("090001", "090006"), true);
+        assertTrue(lease.canEvaluate(first.generation()), "one recent quote and both within channel limit");
+        ms.addAndGet(5000);
+        clock.advanceTo(OPEN.plusSeconds(11));
+        int count = received.size();
+        send("005930", true, 102);
+        send("005930", false, 0);
+        assertEquals(count, received.size(), "ten-second-old quotes must not be republished");
+        peer.onText(socket, frame("005930", false, 0).replace("090001", "090011"), true);
+        assertFalse(lease.canEvaluate(first.generation()));
+        assertTrue(lease.isCurrent(first.generation()));
+        verify(socket, never()).abort();
+    }
+
+    @Test void invalidBookAndZeroVolumeHaltSuspendSharedSocketEvaluation() {
+        var lease = feed.acquire(TRADES);
+        feed.acquire(key(Venue.KRX, Channel.BOOK));
+        feed.tick();
+        pair("005930", true);
+        send("005930", true, 101);
+        var first = (MarketEvent.Trade) received.getFirst();
+        send("005930", false, 0);
+        assertTrue(lease.canEvaluate(first.generation()));
+        peers.getLast().onText(sockets.getLast(), frame("005930", false, 0).replace("^101^", "^99^"), true);
+        assertFalse(lease.canEvaluate(first.generation()));
+        send("005930", false, 0);
+        assertTrue(lease.canEvaluate(first.generation()));
+
+        var halt = frame("005930", true, 101).replace("^1^101^", "^0^101^").replace("^N^", "^Y^");
+        int count = received.size();
+        peers.getLast().onText(sockets.getLast(), halt, true);
+        assertEquals(count, received.size(), "a halt notice cannot become a zero-volume candle");
+        send("005930", false, 0);
+        assertFalse(lease.canEvaluate(first.generation()));
     }
 
     @Test void sharesOneSocketAndReleasesOnlyAfterLastTabAndChannel() {
@@ -194,6 +251,179 @@ class KisMarketProviderTest {
             case INTEGRATED -> "H0UNCNT0";
         };
         peers.getLast().onText(sockets.getLast(), frame("005930", true, volume).replace("H0STCNT0", tr), true);
+    }
+
+    @Test void pairsOnlyMatchingSymbolAndVenueEvenBeforeBookAck() {
+        var nxt = key(Venue.NXT, Channel.TRADE);
+        feed.acquire(TRADES);
+        feed.acquire(second);
+        feed.acquire(nxt);
+        feed.acquire(key(Venue.NXT, Channel.BOOK));
+        feed.tick();
+        ack("005930", true);
+        ack("000660", true);
+        ack("005930", true);
+        verify(client).bookSnapshot(eq(nxt.market()), any(), any(), any());
+        verify(client).bookSnapshot(any(), any(), any(), any());
+        assertEquals("H0NXASP0", ack("005930", true));
+        verify(client, times(3)).snapshot(any(), any(), any(), any());
+    }
+
+    @Test void delayedTokenAfterDisconnectCannotLaunchRetiredRequests() {
+        var old = new CompletableFuture<String>();
+        access = old;
+        feed.acquire(TRADES);
+        feed.acquire(key(Venue.KRX, Channel.BOOK));
+        feed.tick();
+        pair("005930", true);
+        peers.getFirst().onError(sockets.getFirst(), new IllegalStateException());
+        access = new CompletableFuture<>();
+        ms.addAndGet(1000);
+        feed.tick();
+        pair("005930", true);
+        old.complete("expired");
+        feed.tick();
+        verify(client, never()).snapshot(any(), any(), any(), any());
+        verify(client, never()).bookSnapshot(any(), any(), any(), any());
+        access.complete("current");
+        feed.tick();
+        feed.tick();
+        verify(client).snapshot(eq(SAMSUNG), any(), any(), any());
+        verify(client).bookSnapshot(eq(SAMSUNG), any(), any(), any());
+    }
+
+    @Test void transientBookDemandDuringPriceLookupDoesNotCauseExtraRequests() {
+        var price = new CompletableFuture<Long>();
+        when(client.snapshot(any(), any(), any(), any())).thenReturn(price);
+        feed.acquire(TRADES);
+        feed.tick();
+        ack("005930", true);
+        var book = feed.acquire(key(Venue.KRX, Channel.BOOK));
+        ack("005930", true);
+        book.close();
+        ack("005930", false);
+        price.complete(100L);
+        sendTrade(Venue.KRX, 101);
+        assertInstanceOf(MarketEvent.Trade.class, received.getLast());
+        verify(client).snapshot(any(), any(), any(), any());
+        verify(client, never()).bookSnapshot(any(), any(), any(), any());
+    }
+
+    @Test void reconnectRevalidatesBothAndIgnoresOldConnectionResponse() {
+        var old = new CompletableFuture<Long>();
+        var latest = new CompletableFuture<Long>();
+        when(client.snapshot(eq(SAMSUNG), any(), any(), any())).thenReturn(old).thenReturn(latest);
+        var oldBook = new CompletableFuture<Void>();
+        when(client.bookSnapshot(eq(SAMSUNG), any(), any(), any())).thenReturn(oldBook)
+                .thenReturn(CompletableFuture.completedFuture(null));
+        feed.acquire(TRADES);
+        feed.acquire(key(Venue.KRX, Channel.BOOK));
+        feed.tick();
+        pair("005930", true);
+        peers.getFirst().onError(sockets.getFirst(), new IllegalStateException());
+        ms.addAndGet(1000);
+        feed.tick();
+        pair("005930", true);
+        verify(client, times(2)).snapshot(eq(SAMSUNG), any(), any(), any());
+        verify(client, times(2)).bookSnapshot(eq(SAMSUNG), any(), any(), any());
+        oldBook.completeExceptionally(new IllegalStateException());
+        old.complete(100L);
+        sendTrade(Venue.KRX, 101);
+        assertFalse(received.stream().anyMatch(MarketEvent.Trade.class::isInstance));
+        latest.complete(101L);
+        sendTrade(Venue.KRX, 102);
+        var event = assertInstanceOf(MarketEvent.Trade.class, received.getLast());
+        assertEquals(102, event.tick().cumulativeVolume());
+        assertFalse(event.status().canEvaluate());
+    }
+
+    @Test void replacementBookDiscardsLateValidationWithoutRetryingPrice() {
+        var old = new CompletableFuture<Void>();
+        var latest = new CompletableFuture<Void>();
+        when(client.bookSnapshot(eq(SAMSUNG), any(), any(), any())).thenReturn(old).thenReturn(latest);
+        feed.acquire(TRADES);
+        var book = feed.acquire(key(Venue.KRX, Channel.BOOK));
+        feed.tick();
+        pair("005930", true);
+        book.close();
+        feed.acquire(key(Venue.KRX, Channel.BOOK));
+        ack("005930", false);
+        ack("005930", true);
+        old.complete(null);
+        sendTrade(Venue.KRX, 101);
+        assertTrue(received.isEmpty());
+        latest.complete(null);
+        sendTrade(Venue.KRX, 102);
+        assertInstanceOf(MarketEvent.Trade.class, received.getLast());
+        verify(client).snapshot(any(), any(), any(), any());
+        verify(client, times(2)).bookSnapshot(eq(SAMSUNG), any(), any(), any());
+    }
+
+    @Test void addedBookGatesPendingPriceEvenWithTwoOwners() {
+        var price = new CompletableFuture<Long>();
+        var book = new CompletableFuture<Void>();
+        when(client.snapshot(any(), any(), any(), any())).thenReturn(price);
+        when(client.bookSnapshot(any(), any(), any(), any())).thenReturn(book);
+        feed.acquire(TRADES);
+        feed.tick();
+        ack("005930", true);
+        var first = feed.acquire(key(Venue.KRX, Channel.BOOK));
+        feed.acquire(key(Venue.KRX, Channel.BOOK));
+        price.complete(100L);
+        first.close();
+        ack("005930", true);
+        sendTrade(Venue.KRX, 101);
+        assertTrue(received.isEmpty());
+        book.complete(null);
+        sendTrade(Venue.KRX, 102);
+        assertInstanceOf(MarketEvent.Trade.class, received.getLast());
+        verify(client).snapshot(any(), any(), any(), any());
+        verify(client).bookSnapshot(any(), any(), any(), any());
+    }
+
+    @Test void marketSwitchReusesPriceAndDoesNotWaitForReleasedBook() {
+        var book = new CompletableFuture<Void>();
+        when(client.bookSnapshot(eq(SAMSUNG), any(), any(), any())).thenReturn(book);
+        var chart = chart(5);
+        chart.select(Venue.NXT);
+        ack("005930", true);
+        sendBook(Venue.NXT, true);
+        ack("005930", false);
+        sendTrade(Venue.KRX, 101);
+        var event = assertInstanceOf(MarketEvent.Trade.class, received.getLast());
+        assertEquals(TRADES, event.key());
+        book.completeExceptionally(new IllegalArgumentException());
+        ms.addAndGet(2000);
+        feed.tick();
+        sendTrade(Venue.KRX, 102);
+        assertEquals(event.generation(), assertInstanceOf(MarketEvent.Trade.class, received.getLast()).generation());
+        assertFalse(received.stream().anyMatch(MarketGap.class::isInstance));
+        verify(client, times(3)).snapshot(any(), any(), any(), any());
+        verify(client).bookSnapshot(any(), any(), any(), any());
+    }
+
+    @Test void failedBookValidationCannotRestoreTradesAndReleaseAllowsPriceOnlyRetry() {
+        when(client.bookSnapshot(eq(SAMSUNG), any(), any(), any()))
+                .thenReturn(CompletableFuture.failedFuture(new IllegalArgumentException("Wrong book")));
+        feed.acquire(TRADES);
+        var book = feed.acquire(key(Venue.KRX, Channel.BOOK));
+        feed.acquire(second);
+        feed.tick();
+        pair("005930", true);
+        ack("000660", true);
+        sendTrade(Venue.KRX, 101);
+        send("000660", true, 101);
+        assertEquals(List.of(second), received.stream().filter(MarketEvent.Trade.class::isInstance)
+                .map(MarketEvent.Trade.class::cast).map(MarketEvent.Trade::key).toList());
+        book.close();
+        ack("005930", false);
+        ms.addAndGet(1000);
+        feed.tick();
+        verify(client, times(2)).snapshot(eq(SAMSUNG), any(), any(), any());
+        verify(client).bookSnapshot(any(), any(), any(), any());
+        sendTrade(Venue.KRX, 101);
+        assertEquals(TRADES, assertInstanceOf(MarketEvent.Trade.class, received.getLast()).key());
+        verify(sockets.getFirst(), never()).abort();
     }
 
     @Test void delayedNxtCheckpointDoesNotBlockOtherMarketsOrBook() {

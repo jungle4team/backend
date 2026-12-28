@@ -52,6 +52,16 @@ class OpenApiTests {
     }
 
     @Test
+    void priceAlertSchemaMustNotResolveToVirtualOrder(@Autowired MockMvc mvc) throws Exception {
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.components.schemas.ApiResponseListAlertView.properties.data.items['$ref']")
+                        .value("#/components/schemas/AlertView"))
+                .andExpect(jsonPath("$.components.schemas.AlertView.properties.rule['$ref']")
+                        .value("#/components/schemas/Rule"))
+                .andExpect(jsonPath("$.components.schemas.AlertView.properties.terms").doesNotExist());
+    }
+
+    @Test
     void readOnlyAccountPaths(@Autowired MockMvc mvc) throws Exception {
         for (String suffix : new String[]{"orders/today", "order-capacity"}) {
             String path = "$.paths['/api/accounts/{accountId}/" + suffix + "']";

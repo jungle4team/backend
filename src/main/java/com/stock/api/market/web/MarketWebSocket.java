@@ -1,0 +1,72 @@
+package com.stock.api.market.web;
+
+import com.stock.api.market.stream.MarketEvent;
+import com.stock.api.market.subscription.MarketGap;
+import java.io.IOException;
+import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.context.event.EventListener;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
+
+final class MarketWebSocket extends TextWebSocketHandler implements AutoCloseable {
+    private final MarketAccess access;
+    private boolean closed;
+    private final ConcurrentHashMap<String, ChartTab> tabs = new ConcurrentHashMap<>();
+
+    MarketWebSocket(MarketAccess access) { this.access = access; }
+
+    @Override public void afterConnectionEstablished(WebSocketSession session) throws IOException {
+        var principal = session.getPrincipal();
+        var uri = session.getUri();
+        if (principal == null || uri == null || uri.getRawQuery() != null) {
+            session.close(CloseStatus.POLICY_VIOLATION);
+            return;
+        }
+        var scope = access.authorize(principal);
+        if (scope.isEmpty() || !scope.get().authorized().getAsBoolean()) {
+            session.close(CloseStatus.POLICY_VIOLATION);
+            return;
+        }
+        session.setTextMessageSizeLimit(1024);
+        var id = session.getId();
+        synchronized (this) {
+            if (!closed && session.isOpen() && !tabs.containsKey(id)) {
+                var tab = new ChartTab(session, scope.get(), owner -> tabs.remove(id, owner));
+                tabs.put(id, tab);
+                tab.start();
+                return;
+            }
+        }
+        if (session.isOpen()) session.close(CloseStatus.GOING_AWAY);
+    }
+
+    @Override protected void handleTextMessage(WebSocketSession session, TextMessage message) {
+        var tab = tabs.get(session.getId());
+        if (tab != null) tab.command(message.getPayload());
+    }
+
+    // Publishers hold the provider lock. Never call into the chart or write to a socket here.
+    @EventListener public void quote(MarketEvent event) {
+        tabs.values().forEach(tab -> tab.offer(event.key(), event));
+    }
+
+    @EventListener public void gap(MarketGap gap) {
+        tabs.values().forEach(tab -> tab.offer(gap.trades(), gap));
+    }
+
+    @Override public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        var tab = tabs.remove(session.getId());
+        if (tab != null) tab.stop(status);
+    }
+
+    @Override public void handleTransportError(WebSocketSession session, Throwable error) {
+        afterConnectionClosed(session, CloseStatus.SERVER_ERROR);
+    }
+
+    @Override public synchronized void close() {
+        closed = true;
+        tabs.values().forEach(tab -> tab.stop(CloseStatus.GOING_AWAY));
+    }
+}

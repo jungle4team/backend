@@ -17,7 +17,8 @@ class AccountAccessConfigTests {
                 return (MappedInterceptor) getInterceptors().getFirst();
             }
         };
-        new AccountAccessConfig().addInterceptors(registry);
+        new AccountAccessConfig(org.mockito.Mockito.mock(UserRepository.class),
+                new org.springframework.mock.env.MockEnvironment()).addInterceptors(registry);
         var guard = registry.guard();
         var session = new AccountSession(1, true);
         var response = new MockHttpServletResponse();
