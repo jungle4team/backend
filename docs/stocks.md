@@ -102,7 +102,7 @@
 {"indexName":"FnGuide 2차전지 산업 지수","multiplier":1.00,"assetType":"EQUITY","region":"KR","strategy":"STANDARD","basis":"KIS_INDEX_NAME","needsReview":false,"asOf":"2026-12-27"}
 ```
 
-신규 상장·이름 변경·코드 재사용 시 일치하는 행이 없으면 `basis=UNMAPPED`, `needsReview=true`로 표시한다. 분류값은 UNKNOWN, 지수명·배수·기준일·섹터는 null이다. 동일 이름과 코드로 기초지수가 변경된 경우에는 별도로 표를 갱신해야 한다. 새 자료를 검토한 뒤 해당 TSV 행을 수정해 재빌드한다.
+신규 상장·이름 변경·코드 재사용으로 활성 ETF에 일치하는 행이 없으면 `basis=UNMAPPED`, `needsReview=true`로 표시한다. 분류값은 UNKNOWN, 지수명·배수·기준일·섹터는 null이다. 같은 코드가 보통주 등 다른 유형으로 재사용되면 동기화할 때 이전 ETF 프로필을 삭제한다. 동일 이름과 코드로 기초지수가 변경된 경우에는 별도로 표를 갱신해야 한다. 새 자료를 검토한 뒤 해당 TSV 행을 수정해 재빌드한다.
 
 일반 종목의 `etf`는 `null`이다. ETF도 최초 프로필 동기화 전에는 `etf`가 `null`일 수 있다. 주기적으로 내려받는 종목 마스터에는 TSV의 추정 분류가 포함되지 않는다. 기준일을 갱신할 때는 지수명·배수를 다시 확인하고, 분류와 검토 표시를 수정한 뒤 테스트와 재배포를 진행한다.
 

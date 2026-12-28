@@ -34,7 +34,7 @@ class AuthController {
             description = "세션 쿠키로 조회합니다. csrfToken은 변경 요청의 X-CSRF-TOKEN 헤더에 사용합니다.")
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "현재 회원 상태",
             useReturnTypeSchema = true)
-    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "로그인 세션 없음",
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "세션이 없거나 가입 상태가 달라져 재로그인 필요",
             content = @Content(schema = @Schema(implementation = ApiError.class)))
     ApiResponse<MyStatus> me(@Parameter(hidden = true) @RequestAttribute(AccountAccessConfig.USER) User user,
             @Parameter(hidden = true) @RequestAttribute(AccountSession.ATTRIBUTE) AccountSession session) {
@@ -50,7 +50,7 @@ class AuthController {
             parameters = @Parameter(name = "X-CSRF-TOKEN", in = ParameterIn.HEADER, required = true))
     @ApiResponses({
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "204", description = "세션 무효화"),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "로그인 세션 없음",
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "세션이 없거나 가입 상태가 달라져 재로그인 필요",
                 content = @Content(schema = @Schema(implementation = ApiError.class))),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "CSRF_INVALID",
                 content = @Content(schema = @Schema(implementation = ApiError.class)))
