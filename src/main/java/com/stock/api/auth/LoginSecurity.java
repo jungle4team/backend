@@ -89,7 +89,7 @@ class LoginSecurity {
             boolean registered = user.status() == User.Status.ACTIVE;
             request.getSession(true).setAttribute(AccountSession.ATTRIBUTE,
                     new AccountSession(user.getId(), registered));
-            redirect(response, registered ? "/#stock" : "/#signup");
+            redirect(response, registered ? "/#home" : "/#signup");
         } catch (RuntimeException failure) {
             log.error("Google login could not establish a member session ({})", failure.getClass().getSimpleName());
             failed(request, response);

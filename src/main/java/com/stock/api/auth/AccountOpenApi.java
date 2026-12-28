@@ -43,7 +43,7 @@ class AccountOpenApi {
     }
 
     private void protectedOperation(Operation operation) {
-        error(operation, "401", "로그인 필요");
+        error(operation, "401", "세션이 없거나 가입 상태가 달라져 재로그인 필요");
         error(operation, "403", "필수 동의 누락(CONSENT_REQUIRED)");
     }
 

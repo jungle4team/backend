@@ -100,6 +100,8 @@ java scripts/SetupKisKeys.java
 
 타인·미존재·해제·기존 모의계좌는 같은 응답을 사용한다. 한투 원문은 반환하지 않는다.
 
+401이면 기존 CSRF 토큰을 버리고 다시 로그인한다. 다른 세션에서 가입을 완료한 뒤 가입 전 세션으로 계좌를 요청할 때도 401이다.
+
 403이면 `code`에 따라 처리한다. `CONSENT_REQUIRED`는 필수 약관 동의, `CSRF_INVALID`는 세션과 CSRF 토큰 확인, `KIS_AUTH_FAILED`는 한투 인증 정보와 접근 권한 확인이 필요하다.
 
 ```json

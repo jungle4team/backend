@@ -50,16 +50,15 @@ class AccountAccessConfig implements WebMvcConfigurer {
             }
             if (google) {
                 User user = users.findById(member.userId()).orElse(null);
-                if (user == null || user.status() == User.Status.WITHDRAWN) {
+                // 다른 세션의 가입 완료로 이 세션의 기존 CSRF 토큰에 새 권한을 부여하지 않는다.
+                if (user == null || user.status() == User.Status.WITHDRAWN
+                        || member.consented() != (user.status() == User.Status.ACTIVE)) {
                     session.invalidate();
                     throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
                 }
-                if (requireConsent && user.status() != User.Status.ACTIVE) {
-                    throw new AccessDenied(AccessDenied.Reason.CONSENT_REQUIRED);
-                }
                 request.setAttribute(USER, user);
             }
-            if (requireConsent && !google && !member.consented()) {
+            if (requireConsent && !member.consented()) {
                 throw new AccessDenied(AccessDenied.Reason.CONSENT_REQUIRED);
             }
             if (!SAFE_METHODS.contains(request.getMethod())) {
