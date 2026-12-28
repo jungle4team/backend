@@ -489,6 +489,57 @@ class KisOrderFlowTest {
         return db.queryForObject("SELECT count(*) FROM live_execution_notices WHERE order_id=?", Integer.class, id);
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void receiptRecoveryCannotReleaseReservedCashAgainstAFill(boolean beforeReceipt) throws Exception {
+        var draft = service.draft(order);
+        var key = new MarketKey(order.symbol(), MarketKey.Venue.KRX, DAY);
+        assertTrue(journal.claim(draft, NOW));
+        if (!beforeReceipt) failOpenAfterReceipt(draft.id());
+        try (var stream = session(owner)) {
+            stream.onNotice(notice());
+            stream.onNotice(notice());
+        }
+        if (beforeReceipt) failOpenAfterReceipt(draft.id());
+        assertEquals(1, noticeCount(draft.id()));
+        assertEquals(1300000, journal.buyLimits(owner, key).dailyRemaining());
+
+        String refusal = page("00012", 0).replace("\"rmn_qty\":\"10\"", "\"rmn_qty\":\"0\"")
+                .replace("\"rjct_qty\":\"0\"", "\"rjct_qty\":\"10\"");
+        kis.reply(200, refusal, "D");
+        recover(draft.id()).andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("UNKNOWN"))
+                .andExpect(jsonPath("$.data.manualReviewRequired").value(true));
+        assertEquals(State.UNKNOWN, journal.find(owner, draft.id()).orElseThrow().state());
+        assertEquals(1300000, journal.buyLimits(owner, key).dailyRemaining());
+        assertTrue(inbox.list(owner, account).isEmpty());
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM live_executions WHERE order_id=?", Integer.class, draft.id()));
+
+        kis.reply(200, page("00012", 3), "D");
+        recover(draft.id()).andExpect(jsonPath("$.data.state").value("PARTIALLY_FILLED"));
+        recover(draft.id()).andExpect(jsonPath("$.data.manualReviewRequired").value(false));
+        assertEquals(1, inbox.list(owner, account).size());
+        assertEquals(3L, inbox.list(owner, account).getFirst().cumulative());
+        assertEquals(2, kis.requests.size());
+        assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ")));
+    }
+
+    @Test void identicalOrdersDoNotInheritEachOthersEarlyNotices() throws Exception {
+        var other = new LimitOrder(nextKey(), order.symbol(), DAY, Side.BUY, 70000, 10);
+        var first = service.draft(order);
+        var second = service.draft(other);
+        assertTrue(journal.claim(first, NOW));
+        assertTrue(journal.claim(second, NOW));
+        try (var stream = session(owner)) {
+            stream.onNotice(notice());
+        }
+        journal.record(new LiveOrderSender.Accepted(other, "00012", "0000000008"));
+        assertEquals(0, noticeCount(second.id()));
+        journal.record(new LiveOrderSender.Accepted(order, "00012", "0000000007"));
+        assertEquals(1, noticeCount(first.id()));
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM live_pending_notices WHERE candidate_id IN (?, ?)",
+                Integer.class, first.id(), second.id()));
+    }
+
     @Test void matchingNoticeBetweenReceiptAndOpenSurvivesReconnect() throws Exception {
         var draft = service.draft(order);
         assertTrue(journal.claim(draft, NOW));
