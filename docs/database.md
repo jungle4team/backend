@@ -4,24 +4,46 @@
 
 | 구분 | SQL에 정의된 범위 | 확인 기준 |
 | --- | --- | --- |
-| `develop` 기준점 [c6cb796](https://github.com/jungle4team/backend/commit/c6cb79632c54963071ccff2b27a587452eb12f6d) | Flyway V1~V9에 테이블 17개, 외래키 14개 | [마이그레이션 디렉터리](../src/main/resources/db/migration)에 분봉(V4)과 ETF 프로필(V9)이 포함된다. |
-| 같은 기준점의 별도 SQL | 가상 주문·체결·이벤트 테이블 3개, 외래키 2개 | [가상 주문 SQL](../src/main/resources/db/order/virtual_orders.sql)은 녹화용 스키마에 별도로 적용한다. |
-| 별도 PostgreSQL 통합 검증본 | 기본 스키마 V1~V12에 테이블 19개, 외래키 18개 | 기준점에 [#27](https://github.com/jungle4team/backend/pull/27)의 V10~V12를 추가한 범위다. |
+| [Flyway V1~V15](../src/main/resources/db/migration) | 기본 스키마에 테이블 22개, 외래키 21개 | 애플리케이션 테이블만 집계한다. V15는 기존 실전 주문 테이블에 열과 제약을 추가한다. |
+| [가상 주문 SQL](../src/main/resources/db/order/virtual_orders.sql) | 가상 주문·체결·이벤트 테이블 3개, 외래키 2개 | 녹화용 스키마에 별도로 적용하며 기본 스키마 집계에서 제외한다. |
 
 특정 DB에 적용된 버전은 해당 DB의 `flyway_schema_history`에서 확인한다. 앞의 두 물리 ERD에서 연결선은 SQL 외래키를 나타낸다. [팀 논리 설계](#팀-논리-설계와-구현-후보)에는 구현 후보와 업무상 연결도 포함된다.
 
 ## 회원·계좌·분봉과 가상 주문의 물리 ERD
 
-아래 그림은 기본 스키마에서 회원·계좌(V1~V2)와 분봉(V4)을 발췌하고, 녹화용 스키마의 가상 주문 테이블 3개를 함께 표시한다.
+아래 그림은 기본 스키마에서 회원·소셜 로그인·가입 정보·계좌(V1~V2, V13~V14)와 분봉(V4)의 주요 열을 발췌하고, 녹화용 스키마의 가상 주문 테이블 3개를 함께 표시한다.
 
 ```mermaid
 erDiagram
+    users ||--o{ social_accounts : authenticates
+    users ||--o| user_profiles : has
+    users ||--o{ user_consents : records
     users ||--o{ broker_accounts : owns
     broker_accounts ||--o| broker_account_credentials : authenticates
     users {
         bigint id PK
-        varchar provider
-        varchar provider_user_id
+        varchar status
+        timestamptz kis_connected_at
+        timestamptz created_at
+    }
+    social_accounts {
+        varchar provider PK
+        varchar provider_user_id PK
+        bigint user_id FK
+    }
+    user_profiles {
+        bigint user_id PK,FK
+        varchar nickname
+        varchar investment_style
+        text[] interests
+        timestamptz registered_at
+    }
+    user_consents {
+        bigint user_id PK,FK
+        varchar version PK
+        varchar kind PK
+        boolean accepted
+        timestamptz decided_at
     }
     broker_accounts {
         bigint id PK
@@ -66,9 +88,9 @@ erDiagram
 - [V4의 `minute_candles`](../src/main/resources/db/migration/V4__minute_candles.sql)는 종목·거래 시장(`KRX`, `NXT`, `INTEGRATED`)·거래일·분 시작 시각으로 분봉을 구분한다. 같은 분의 진행 중 봉과 확정 봉은 동일한 키를 사용한다.
 - 가상 계좌 ID는 UUID다. 실계좌의 `broker_accounts.id`와 연결하지 않는다. 가상 주문은 계좌와 `client_order_id` 조합으로 중복을 막고, 한 주문에 여러 체결을 기록할 수 있다.
 
-## V1~V12 통합 검증본의 물리 ERD
+## V1~V15 기본 스키마의 물리 ERD
 
-`develop` 기준점까지 병합된 범위는 V1~V9다. 아래 그림에는 미병합 상태인 V10~V12도 포함했다. 별도 녹화 스키마의 가상 주문 테이블은 제외했다.
+아래 그림은 기본 스키마의 전체 테이블과 외래키를 표시한다. 열은 일부만 표시하며 복합 외래키는 연결선 하나로 그린다.
 
 | 버전 | 변경 범위 |
 | --- | --- |
@@ -77,9 +99,15 @@ erDiagram
 | V4~V8 · [#37](https://github.com/jungle4team/backend/pull/37) | 분봉, 실전 주문·매수 한도, 체결 누계·통보, 감시·알림, 계좌 소유권 검사 |
 | V9 · [#38](https://github.com/jungle4team/backend/pull/38) | ETF 프로필과 섹터 분류 |
 | V10~V12 · [#27](https://github.com/jungle4team/backend/pull/27) | 정정·취소 원주문 참조, 주문 초안 예상 단가·비중, 계좌별 거래 잠금·종목별 수량 한도 |
+| [V13](../src/main/resources/db/migration/V13__split_social_accounts.sql) | 소셜 로그인 식별자 분리, 회원 상태 추가 |
+| [V14](../src/main/resources/db/migration/V14__signup_profile_and_consent.sql) | 회원 프로필과 약관 버전·항목별 동의 기록 |
+| [V15](../src/main/resources/db/migration/V15__live_change_baseline.sql) | 정정·취소 전 원주문 취소 누계 기준값 |
 
 ```mermaid
 erDiagram
+    users ||--o{ social_accounts : authenticates
+    users ||--o| user_profiles : has
+    users ||--o{ user_consents : records
     users ||--o{ broker_accounts : owns
     broker_accounts ||--o| broker_account_credentials : authenticates
     sectors |o--o{ stocks : classifies
@@ -96,6 +124,19 @@ erDiagram
     }
     users ||--o{ live_orders : owns
     broker_accounts ||--o{ live_orders : receives
+    live_orders {
+        uuid id PK
+        bigint user_id FK
+        bigint account_id FK
+        date trading_day FK
+        varchar symbol FK
+        varchar side FK
+        uuid original_id FK
+        varchar action_kind
+        varchar state
+        bigint quantity
+        bigint parent_canceled_before
+    }
     live_orders |o--o{ live_orders : changes
     live_orders ||--o{ live_order_events : records
     live_orders ||--o{ live_order_alerts : notifies
@@ -111,6 +152,9 @@ erDiagram
 
 - **종목과 시장** · `stocks.market`은 상장시장(KOSPI/KOSDAQ)이다. ETF의 섹터는 `etf_profiles.sector_id`에 둔다. 분봉과 주문은 6자리 종목코드 `symbol`을 직접 저장한다.
 - **실전 주문** · 초안부터 `live_orders` 한 행으로 관리한다. 정정·취소는 같은 회원·계좌·거래일·종목·방향의 원주문을 참조한다. 예상 단가와 비중은 초안 생성 시점의 값이다.
+  - 정정·취소의 복합 외래키는 `(original_id, user_id, account_id, trading_day, symbol, side)`로 원주문의 `(id, user_id, account_id, trading_day, symbol, side)`를 참조한다.
+  - V15의 `parent_canceled_before`는 변경 요청 전 원주문의 취소 누계다. `NULL`은 기준을 모르는 경우 또는 해당 없음이며, `0`은 확인된 누계가 0주인 경우다. 기존 주문은 `NULL`로 남기고 사후 조회값으로 추정하지 않는다.
+  - DB는 `original_id`가 있고 상태가 `DRAFT`가 아닌 행에서만 값을 허용한다. 허용 범위는 0부터 `9223372036854775807 - quantity`까지다. 이 제약은 저장 시점이나 이후 덮어쓰기를 제한하지 않는다.
 - **체결 대조** · `live_execution_notices`는 실시간 통보이고 `live_executions`는 조회로 확인한 누계다. 누계가 3주에서 10주로 바뀌면 총 체결량은 10주다.
 - **거래 권한** · 회원·거래일별 매수 한도 아래 계좌별 권한과 종목별 수량 상한을 둔다. 기존 주문으로 권한을 자동 생성하지 않는다. 권한 행의 기본값은 잠금이다.
 
@@ -136,6 +180,8 @@ erDiagram
 
 ```mermaid
 erDiagram
+    users ||--o{ social_accounts : authenticates
+    users ||--o| user_profiles : has
     users ||--o{ broker_accounts : owns
     broker_accounts ||--o| broker_account_credentials : authenticates
     users ||--o{ watchlists : saves
@@ -184,7 +230,10 @@ erDiagram
 
 | 테이블 | 담당 | 주요 컬럼 | 제약과 조회 기준 |
 | --- | --- | --- | --- |
-| users | 동연 | provider, provider_user_id, kis_connected_at? | UNIQUE(provider, provider_user_id). 이메일로 계정을 합치지 않는다 |
+| users | 동연 | status, kis_connected_at?, created_at | 내부 회원 ID를 유지한다. 신규 회원은 PENDING이며 가입 완료는 ACTIVE, 탈퇴는 WITHDRAWN이다 |
+| user_profiles | 동연 | user_id, nickname, investment_style, interests, registered_at | [V14](../src/main/resources/db/migration/V14__signup_profile_and_consent.sql). 회원 ID가 PK이자 FK이다. 관심 분야는 선택 순서의 text[]다 |
+| user_consents | 동연 | user_id, version, kind, accepted, decided_at | 회원·약관 버전·항목 복합 PK. 가입할 때 필수 2건과 선택 3건을 저장한다. 선택 항목은 생략하면 false다 |
+| social_accounts | 동연 | provider, provider_user_id, user_id | PK(provider, provider_user_id). user_id는 users.id를 참조한다. 구글은 검증된 sub로 구분하며 이메일로 계정을 합치지 않는다 |
 | broker_accounts | 동연 | user_id, broker, is_mock, account_ref, disconnected_at? | UNIQUE(user_id, broker, is_mock, account_ref). account_ref는 원문과 무관한 임의 UUID |
 | broker_account_credentials | 동연 | broker_account_id, account_fingerprint, key_version, nonce, ciphertext | 별도 id 없이 계좌 FK를 PK로 사용한다. UNIQUE(account_fingerprint), UNIQUE(key_version, nonce). 연결 해제 시 삭제한다 |
 | sectors | 동연 | code, name | UNIQUE(code). 팀 섹터 분류 |
@@ -211,7 +260,7 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 
 마스터 갱신 시 활성 ETF의 프로필을 같은 트랜잭션에서 갱신한다. 분류표와 불일치하면 `UNMAPPED`로 덮어써서 이전 매핑을 제거한다. 같은 시장·코드가 다른 유형의 활성 종목에 재사용되면 마스터 갱신과 ETF 단독 동기화 모두 기존 프로필을 삭제한다. 비활성 ETF의 프로필은 유지하고 검색에서 제외한다.
 
-배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 V1~V9를 순서대로 적용한다.
+배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 V1~V15를 순서대로 적용한다.
 
 ## 추가 설계 대상
 
@@ -220,7 +269,6 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 | 테이블 | 담당 | 주요 컬럼 | 제약과 동작 |
 | --- | --- | --- | --- |
 | user_settings | 동연 | user_id, onboarding_step, automation_paused, trading_locked_at? | UNIQUE(user_id). 마지막 완료 단계와 잠금 상태를 복원한다 |
-| user_consents | 동연 | user_id, kind, version, accepted, decided_at | 약관·위험·행동 기록별 변경 이력. 선택 동의는 기본 거부 |
 | order_limits | 동연·민희 | broker_account_id, kind, limit_value, effective_at | 계좌·항목·적용 시각으로 현재 한도와 변경 예정값을 구분한다 |
 | order_drafts | 민희 | broker_account_id, stock_id, side, quantity, order_type, limit_price?, expires_at, version | 수정 시 버전을 증가시키고 제출 시 현재 버전과 만료 확인 |
 | conditional_orders | 민희 | broker_account_id, stock_id, side, direction, trigger_price, limit_price, quantity, expires_at, status, confirmed_at | 사용자 확인 후 지정가만 저장. 조건과 주문값은 변경 불가. 만료 후 재개 금지 |
@@ -237,6 +285,9 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 - 계좌를 해제하면 그 계좌의 예약과 감시를 중단한다. 감시용 잔고는 더 이상 사용하지 않는다. 회원 전체와 개별 계좌의 범위가 섞이지 않도록 한다.
 
 ## 기능 구현 시 지킬 사항
+
+- [V13](../src/main/resources/db/migration/V13__split_social_accounts.sql)은 기존 회원의 제공자와 식별자를 내부 회원 ID와 함께 옮긴 뒤 users의 두 컬럼을 제거한다. V1과 V2 및 기존 계좌 FK를 유지한다. V1에는 가입 완료 근거가 없으므로 기존 회원도 PENDING으로 시작한다.
+- 이전 애플리케이션이 users의 제공자 컬럼에 의존하므로 구버전 쓰기를 중지하고 백업한 뒤 적용한다. 적용 전후 회원 수와 이전한 연결 수, 계좌 소유자를 확인한다. [로그인 브랜치 실행 조건](google-login.md)을 먼저 확인한다.
 
 - 테이블명은 복수형, 컬럼명은 snake_case로 쓴다. 시각은 TIMESTAMPTZ, 금액은 NUMERIC과 Java BigDecimal을 쓴다. 수량과 가격은 양수로 제한한다. 상태는 VARCHAR와 CHECK로 허용값을 명시한다.
   - 주문 가격을 정수 원 단위로 저장하는 경우에는 BIGINT를 쓴다. 주문 수량도 BIGINT로 저장한다.
