@@ -4,6 +4,7 @@
 
 ## 전송 범위
 
+- HTTP 전송 전에 서버가 토큰 만료 또는 전송 예약 무효를 확인하면 `NotDispatched`로 처리하고 원장에 `REJECTED/BLOCKED`를 기록한다. 같은 요청을 재전송하지 않으며, 원주문의 남은 수량에 대해 새 정정·취소 초안을 만들 수 있다. 전송 후 응답이 유실되거나 해석되지 않으면 `UNKNOWN`을 유지하고 대조가 끝날 때까지 원주문 변경을 차단한다.
 - KRX 지정가는 KisLiveOrders → LiveOrderGuard → KisOrderChannels → KisOrderAdapter → KisOrderHttp 순서로 검증한다. 검증된 로그인·잠금·장 상태 정책과 공유 채널의 forUser 함수를 서버에서 주입해야 한다.
 - KRX 시장가와 정정·취소의 HTTP 요청 형식, 주문 키와 잔량 확인은 [모의 HTTP 테스트](../src/test/java/com/stock/api/kis/KisOrderHttpTest.java)에서 확인했다. KisLiveActions와 JdbcLiveActions가 V9 원장에 초안과 원주문 관계를 저장한다. 전송 전 사용자 확인과 한도 재검증을 거치며 같은 계좌의 지정가 주문과 전송 순서를 공유한다.
 

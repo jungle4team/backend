@@ -484,6 +484,50 @@ class KisOrderFlowTest {
         }
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {-1, 0, 1})
+    void cancelChecksTokenAgainAfterFinalMarketRead(int millisFromExpiry) {
+        openParent(Side.SELL);
+        var expiry = NOW.plusSeconds(1);
+        var time = new java.util.concurrent.atomic.AtomicReference<>(NOW);
+        InstantSource source = time::get;
+        var clock = source.withZone(ZoneOffset.UTC);
+        try (var channels = kis.channels(resolver, vault, MockKisConfig.tokenExpiringAt(expiry), json, clock)) {
+            var actions = new KisLiveActions(policy, resolver, new JdbcLiveActions(database), clock,
+                    Duration.ofSeconds(3), reads, channels);
+            var cancel = actions.draft(new KisOrder.Cancel(nextKey(), DAY, order.key(), 10)).review();
+            possible(10);
+            accepted(8);
+            // The second market check runs after the channel has reserved a POST permit.
+            onMarket = () -> onMarket = () -> time.set(expiry.plusMillis(millisFromExpiry));
+            if (millisFromExpiry < 0) {
+                assertEquals(State.OPEN, actions.submit(cancel, true).state());
+                assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST")).count());
+            } else {
+                assertThrows(NotDispatched.class, () -> actions.submit(cancel, true));
+                assertThrows(IllegalStateException.class, () -> actions.submit(cancel, true));
+                assertBlocked(cancel.id());
+                assertDoesNotThrow(() -> revise(actions, 69000, 10));
+            }
+            assertTrue(kis.requests.getFirst().contains("TTTC0084R"));
+        }
+    }
+
+    @Test void unreadableCancelResponseStillBlocksParentAndResubmission() {
+        openParent(Side.SELL);
+        try (var channels = kis.channels(resolver, vault, tokens, json, fixed)) {
+            var actions = actions(channels);
+            var cancel = actions.draft(new KisOrder.Cancel(nextKey(), DAY, order.key(), 10)).review();
+            possible(10);
+            kis.reply(200, "{", "");
+            assertThrows(OutcomeUnknown.class, () -> actions.submit(cancel, true));
+            assertEquals(State.UNKNOWN, actions.find(cancel.id()).state());
+            assertThrows(IllegalStateException.class, () -> actions.submit(cancel, true));
+            assertThrows(IllegalStateException.class, () -> revise(actions, 69000, 10));
+            assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST")).count());
+        }
+    }
+
     private void assertBlocked(UUID id) {
         assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST")));
         assertEquals("BLOCKED", db.queryForObject(

@@ -17,6 +17,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import tools.jackson.databind.ObjectMapper;
 
+import static org.mockito.Mockito.*;
+
 @TestConfiguration(proxyBeanMethods = false)
 public class MockKisConfig {
     public static final String TOKEN = """
@@ -26,6 +28,13 @@ public class MockKisConfig {
             {"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"123456","prvs_rcdl_excc_amt":"0",
             "tot_evlu_amt":"0","evlu_amt_smtl_amt":"0","evlu_pfls_smtl_amt":"0"}]}
             """;
+
+    public static KisTokenProvider tokenExpiringAt(java.time.Instant expiry) {
+        var tokens = mock(KisTokenProvider.class);
+        when(tokens.get(anyLong(), anyLong(), any(KisCredentials.class)))
+                .thenReturn(new KisGateway.Token("test-token", expiry));
+        return tokens;
+    }
 
     public static class Stub implements AutoCloseable {
         private record Reply(int status, String body, String continuation) {}

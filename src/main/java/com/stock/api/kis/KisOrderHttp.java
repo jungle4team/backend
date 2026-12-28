@@ -58,8 +58,10 @@ final class KisOrderHttp implements KisOrderTransport {
 
     private Grant requireGrant(BrokerAccount target) {
         Grant g = grant.get();
-        if (!account.equals(target) || g == null || !KisCredentials.REAL.equals(g.credentials.environment())
-                || !clock.instant().isBefore(g.token.expiresAt())) throw unavailable();
+        if (!account.equals(target) || g == null || !KisCredentials.REAL.equals(g.credentials.environment()))
+            throw unavailable();
+        // Only local expiry checked before handoff proves that no order POST was attempted.
+        if (!clock.instant().isBefore(g.token.expiresAt())) throw new NotDispatched();
         return g;
     }
 
@@ -103,6 +105,8 @@ final class KisOrderHttp implements KisOrderTransport {
             if (root.has("OUTPUT") || (!output.isMissingNode() && !output.isNull() && !output.isObject())) throw unavailable();
             return new Response(text(root, "rt_cd"), text(root, "msg_cd"),
                     text(output, "krx_fwdg_ord_orgno"), text(output, "odno"));
+        } catch (NotDispatched blocked) {
+            throw blocked;
         } catch (PermitUnavailable refused) {
             throw new NotDispatched();
         } catch (RuntimeException failure) {
