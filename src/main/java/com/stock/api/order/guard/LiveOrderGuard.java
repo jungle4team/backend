@@ -39,10 +39,23 @@ public final class LiveOrderGuard {
         }
     }
 
+    /** Local KRX instrument policy shared by draft creation and dispatch. */
+    public interface InstrumentLimits {
+        boolean allowed();
+        long tickSize();
+        long maxQuantity();
+
+        default void requireLimit(LimitOrder order) {
+            if (!allowed() || tickSize() <= 0 || order.limitPrice() % tickSize() != 0
+                    || order.quantity() > maxQuantity())
+                throw new IllegalStateException("Invalid symbol, price or quantity");
+        }
+    }
+
     /** Server calendar and live feed for this account. Price rules are for the requested limit. */
     public record Market(MarketKey key, boolean tradingDay, MarketPhase phase, Instant sessionEnd,
                          boolean liveAndFresh, Instant quotedAt, long lastPrice, boolean allowed,
-                         long minPrice, long maxPrice, long tickSize, long maxQuantity) {}
+                         long minPrice, long maxPrice, long tickSize, long maxQuantity) implements InstrumentLimits {}
 
     public interface Checks {
         default Mode mode() { return Mode.DISABLED; }
@@ -181,9 +194,8 @@ public final class LiveOrderGuard {
                 || !now.isBefore(market.sessionEnd()) || !market.liveAndFresh()
                 || !fresh(market.quotedAt(), now) || market.lastPrice() <= 0)
             throw new IllegalStateException("Live market unavailable");
-        if (!market.allowed() || market.minPrice() <= 0 || order.limitPrice() < market.minPrice()
-                || order.limitPrice() > market.maxPrice() || market.tickSize() <= 0
-                || order.limitPrice() % market.tickSize() != 0 || order.quantity() > market.maxQuantity())
+        market.requireLimit(order);
+        if (market.minPrice() <= 0 || order.limitPrice() < market.minPrice() || order.limitPrice() > market.maxPrice())
             throw new IllegalStateException("Invalid symbol, price or quantity");
     }
 

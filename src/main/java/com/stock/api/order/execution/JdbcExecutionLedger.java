@@ -1,6 +1,9 @@
 package com.stock.api.order.execution;
 
 import com.stock.api.order.persistence.JdbcLiveInbox;
+import com.stock.api.order.guard.JdbcLiveActions;
+import com.stock.api.order.guard.JdbcLiveActions.Entry;
+import com.stock.api.order.kis.KisOrder;
 import com.stock.api.order.execution.ExecutionRecovery.Alert;
 import com.stock.api.order.execution.ExecutionRecovery.EventKey;
 import com.stock.api.order.execution.ExecutionRecovery.Kind;
@@ -28,6 +31,7 @@ final class JdbcExecutionLedger {
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final Scope scope;
+    private final JdbcLiveActions journal;
     private static final String MAPPINGS = """
             SELECT id, symbol, side, quantity, limit_price, broker_branch, broker_order_no, state, action_kind,
                    (SELECT p.broker_order_no FROM live_orders p WHERE p.id=live_orders.original_id) AS original_no
@@ -39,6 +43,7 @@ final class JdbcExecutionLedger {
     JdbcExecutionLedger(DataSource database, Scope scope) {
         this.scope = scope;
         db = new JdbcTemplate(database);
+        journal = new JdbcLiveActions(database);
         tx = new TransactionTemplate(new DataSourceTransactionManager(database));
         // Commit progress before publishing, even if called from another application transaction.
         tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -56,18 +61,6 @@ final class JdbcExecutionLedger {
         Unmapped() { super("No confirmed order mapping"); }
     }
 
-    boolean awaitingReceipt(Order order) {
-        return scope.equals(order.id().scope())
-                && Boolean.TRUE.equals(db.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM live_orders WHERE account_id=? AND trading_day=?
-                    AND symbol=? AND side=? AND quantity=? AND broker_order_no IS NULL
-                    AND (SELECT p.broker_order_no FROM live_orders p WHERE p.id=live_orders.original_id)
-                        IS NOT DISTINCT FROM ?
-                    AND state IN ('SUBMITTING','UNKNOWN'))
-                """, Boolean.class, scope.account().id(), scope.day(), order.symbol(),
-                order.side().name(), order.quantity(), order.original().orElse(null)));
-    }
-
     private Mapping require(Order order) {
         var id = order.id();
         if (!scope.equals(id.scope())) throw new IllegalArgumentException("Invalid tracking scope");
@@ -83,21 +76,180 @@ final class JdbcExecutionLedger {
         tx.executeWithoutResult(status -> require(order));
     }
 
+    private static boolean valid(Notice notice, boolean cancel, Long limit) {
+        if (notice.time().getNano() != 0) return false;
+        if (notice.event() != Event.FILL) return true;
+        // A market risk estimate is never an execution price constraint.
+        return !cancel && (limit == null || (notice.order().side() == Side.BUY
+                ? notice.price() <= limit : notice.price() >= limit));
+    }
+
+    private void store(UUID key, Notice notice) {
+        db.update("""
+                INSERT INTO live_execution_notices(order_id, receipt_code, event_type, notice_time, quantity, price)
+                VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+                """, key, notice.receiptCode(), notice.event().name(), notice.time(),
+                notice.quantity(), notice.event() == Event.FILL ? notice.price() : null);
+    }
+
     void record(Notice notice) {
         tx.executeWithoutResult(status -> {
             var mapped = require(notice.order());
-            boolean fill = notice.event() == Event.FILL;
-            // A market risk estimate is never an execution price constraint.
-            boolean outsideLimit = mapped.limit() != null && (mapped.order().side() == Side.BUY
-                    ? notice.price() > mapped.limit() : notice.price() < mapped.limit());
-            if (notice.time().getNano() != 0 || fill && (mapped.cancel() || outsideLimit))
-                throw new IllegalArgumentException("Invalid execution notice");
-            db.update("""
-                    INSERT INTO live_execution_notices(order_id, receipt_code, event_type, notice_time, quantity, price)
-                    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
-                    """, mapped.key(), notice.receiptCode(), notice.event().name(), notice.time(),
-                    notice.quantity(), fill ? notice.price() : null);
+            if (!valid(notice, mapped.cancel(), mapped.limit())) throw new IllegalArgumentException("Invalid execution notice");
+            store(mapped.key(), notice);
         });
+    }
+
+    private record Target(UUID key, State state, boolean bound, boolean cancel, Long limit) {}
+
+    /** Only a confirmed mapping can trigger a daily refresh. Never derive a receipt from a notice. */
+    boolean recordAuthenticated(Notice notice) {
+        var order = notice.order();
+        var ref = order.id();
+        if (!scope.equals(ref.scope()) || ref.branch().length() != 5 || ref.branch().equals("00000")
+                || ref.number().length() != 10) throw new Unmapped();
+        return tx.execute(status -> {
+            // Serialize with receipt binding and recovery. A waiting SELECT rechecks the updated row.
+            var targets = db.query("""
+                    SELECT id, state, broker_order_no, action_kind, limit_price FROM live_orders
+                    WHERE account_id=? AND trading_day=? AND symbol=? AND side=? AND quantity=?
+                      AND (SELECT p.broker_order_no FROM live_orders p WHERE p.id=live_orders.original_id)
+                          IS NOT DISTINCT FROM ?
+                      AND ((broker_branch=? AND broker_order_no=? AND state <> 'DRAFT')
+                        OR (broker_order_no IS NULL AND state IN ('SUBMITTING','UNKNOWN')))
+                    ORDER BY id FOR UPDATE
+                    """, (rs, i) -> new Target(rs.getObject("id", UUID.class), State.valueOf(rs.getString("state")),
+                    rs.getString("broker_order_no") != null, "CANCEL".equals(rs.getString("action_kind")),
+                    rs.getObject("limit_price", Long.class)), scope.account().id(), scope.day(), order.symbol(),
+                    order.side().name(), order.quantity(), order.original().orElse(null), ref.branch(), ref.number());
+            for (var target : targets) {
+                if (!target.bound()) continue;
+                if (!valid(notice, target.cancel(), target.limit())) throw new IllegalArgumentException("Invalid execution notice");
+                store(target.key(), notice);
+                return target.state().confirmed();
+            }
+
+            // Several identical submissions can be in flight. Keep each observation separate from
+            // confirmed evidence until the broker response identifies the right candidate.
+            boolean staged = false;
+            for (var target : targets) {
+                if (!valid(notice, target.cancel(), target.limit())) continue;
+                db.update("""
+                        INSERT INTO live_pending_notices(candidate_id, broker_branch, broker_order_no,
+                            receipt_code, event_type, notice_time, quantity, price)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+                        """, target.key(), ref.branch(), ref.number(), notice.receiptCode(), notice.event().name(),
+                        notice.time(), notice.quantity(), notice.event() == Event.FILL ? notice.price() : null);
+                staged = true;
+            }
+            if (!staged) throw new Unmapped();
+            return false;
+        });
+    }
+
+    // A later lookup supersedes an earlier response, even across JVMs. The broker call is outside both transactions.
+    long beginRecovery(Entry entry) {
+        if (!scope.account().equals(entry.command().key().account()) || !scope.day().equals(entry.command().tradingDay())
+                || entry.state() != State.UNKNOWN && entry.state() != State.SUBMITTING)
+            throw new IllegalStateException("Invalid recovery scope");
+        return tx.execute(status -> {
+            if (!entry.equals(lockRecovery(entry))) throw new IllegalStateException("Order changed");
+            return db.queryForObject("""
+                    INSERT INTO live_order_events(order_id,event_type) VALUES (?, 'RECOVERY_STARTED') RETURNING id
+                    """, Long.class, entry.id());
+        });
+    }
+
+    private Entry lockRecovery(Entry entry) {
+        var locked = db.queryForList("""
+                SELECT o.id FROM live_orders o
+                JOIN broker_accounts a ON a.id=o.account_id AND a.user_id=o.user_id
+                JOIN broker_account_credentials c ON c.broker_account_id=a.id
+                WHERE o.id=? AND o.user_id=? AND o.account_id=? AND o.trading_day=?
+                  AND a.broker='KIS' AND NOT a.is_mock AND a.disconnected_at IS NULL
+                FOR UPDATE OF o FOR SHARE OF a,c
+                """, UUID.class, entry.id(), entry.userId(), scope.account().id(), scope.day());
+        if (locked.isEmpty()) throw new SecurityException("Recovery unavailable");
+        return journal.find(entry.userId(), entry.id()).orElseThrow();
+    }
+
+    State recover(Entry entry, long token, Map<Id, Snapshot> rows, Runnable authorize) {
+        return tx.execute(status -> {
+            var current = lockRecovery(entry);
+            authorize.run();
+            if (current.state().confirmed()) return current.state();
+            if (!entry.equals(current) || token != db.queryForObject("""
+                    SELECT max(id) FROM live_order_events WHERE order_id=? AND event_type='RECOVERY_STARTED'
+                    """, Long.class, entry.id())) throw new IllegalStateException("Superseded lookup");
+
+            var ref = entry.reference();
+            if (ref == null) return unresolved(entry);
+            var id = new Id(scope, ref.branch(), ref.orderNumber());
+            var order = new Order(id, Optional.ofNullable(entry.originalReference()).map(r -> r.orderNumber()),
+                    entry.symbol(), entry.side(), entry.command().quantity());
+            var row = rows.get(id);
+            if (row == null || !row.order().equals(order)) return unresolved(entry);
+            // Check the locked order's notices first. confirmParent can advance the parent and publish an alert.
+            var mapped = new Mapping(entry.id(), order, null, entry.command() instanceof KisOrder.Cancel, entry.state());
+            var history = read(mapped);
+            var result = ExecutionReconciler.restore(history).accept(row);
+            if (result.change() != ExecutionReconciler.Change.FIRST || !supportsRecovery(result, history))
+                return unresolved(entry);
+            if (entry.command() instanceof KisOrder.Change change && !confirmParent(entry, change, row, rows))
+                return unresolved(entry);
+
+            append(mapped, row, ExecutionRecovery.alertFor(row, 0));
+            db.update("INSERT INTO live_order_events(order_id,event_type) VALUES (?,?)",
+                    entry.id(), "RECOVERED_" + row.state());
+            return row.state();
+        });
+    }
+
+    private State unresolved(Entry entry) {
+        if (entry.state() == State.SUBMITTING)
+            db.update("UPDATE live_orders SET state='UNKNOWN' WHERE id=?", entry.id());
+        db.update("INSERT INTO live_order_events(order_id,event_type) VALUES (?, 'MANUAL_REVIEW')", entry.id());
+        return State.UNKNOWN;
+    }
+
+    private static boolean supportsRecovery(ExecutionReconciler.Result result, ExecutionReconciler.History history) {
+        return switch (result.coverage()) {
+            case MATCHED, POSSIBLE_MISSING_NOTICE -> true;
+            // A change confirmation describes no quantity. The daily rows and pre-dispatch
+            // baseline still have to prove the change. Never waive an unknown or conflicting notice.
+            case UNRESOLVED -> history.order().original().isPresent()
+                    && result.confirmed().filter(row -> row.rejected() == 0).isPresent()
+                    && history.notices().stream().anyMatch(n -> n.event() == Event.CONFIRMED)
+                    && history.notices().stream().noneMatch(n -> n.event() == Event.UNKNOWN);
+            case CONFLICT, NOTICE_AHEAD, AWAITING_DAILY -> false;
+        };
+    }
+
+    private boolean confirmParent(Entry entry, KisOrder.Change change, Snapshot child, Map<Id, Snapshot> rows) {
+        var ref = entry.originalReference();
+        var parent = rows.get(new Id(scope, ref.branch(), ref.orderNumber()));
+        if (parent == null || parent.rejected() > 0 || child.order().id().number().equals(ref.orderNumber())) return false;
+        var mapped = require(parent.order());
+        var local = journal.find(entry.userId(), change.original()).orElseThrow();
+        if (mapped.cancel() || !mapped.key().equals(local.id()) || !ref.equals(local.reference())) return false;
+        if (child.rejected() == 0) {
+            // The parent may have advanced independently after dispatch. Never infer the baseline at recovery.
+            Long before = db.queryForObject("""
+                    SELECT parent_canceled_before FROM live_orders WHERE id=? AND original_id=?
+                    """, Long.class, entry.id(), mapped.key());
+            if (before == null || parent.canceled() - before < change.quantity()
+                    || change instanceof KisOrder.Cancel && child.canceled() != change.quantity()) return false;
+        }
+        var history = read(mapped);
+        var result = ExecutionReconciler.restore(history).accept(parent);
+        if (!supportsRecovery(result, history)) return false;
+        switch (result.change()) {
+            case FIRST, ADVANCED -> append(mapped, parent, ExecutionRecovery.alertFor(parent,
+                    history.confirmed() == null ? 0 : history.confirmed().filled()));
+            case DUPLICATE -> { }
+            default -> { return false; }
+        }
+        return true;
     }
 
     Report reconcile(Map<Id, Snapshot> rows) {
@@ -143,8 +295,11 @@ final class JdbcExecutionLedger {
                 """, (rs, i) -> new Snapshot(item.order(), rs.getLong("filled"), rs.getLong("remaining"),
                 rs.getLong("canceled"), rs.getLong("rejected")), item.key());
         var confirmed = latest.isEmpty() ? null : latest.getFirst();
-        if (item.state() != (confirmed == null ? State.OPEN : confirmed.state()))
-            throw new IllegalStateException("Live order and execution ledger disagree");
+        boolean consistent = switch (item.state()) {
+            case SUBMITTING, UNKNOWN -> confirmed == null;
+            default -> item.state() == (confirmed == null ? State.OPEN : confirmed.state());
+        };
+        if (!consistent) throw new IllegalStateException("Live order and execution ledger disagree");
         var notices = db.query("""
                 SELECT receipt_code, event_type, notice_time, quantity, price FROM live_execution_notices
                 WHERE order_id = ? ORDER BY sequence_no

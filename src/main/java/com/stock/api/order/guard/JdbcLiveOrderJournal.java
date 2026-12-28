@@ -97,8 +97,10 @@ public final class JdbcLiveOrderJournal implements LiveOrderJournal {
 
     void event(UUID id, String type) {
         db.update("INSERT INTO live_order_events(order_id,event_type) VALUES (?,?)", id, type);
-        if ("REJECTED".equals(type) || "BLOCKED".equals(type))
+        if ("REJECTED".equals(type) || "BLOCKED".equals(type)) {
+            db.update("DELETE FROM live_pending_notices WHERE candidate_id=?", id);
             JdbcLiveInbox.append(db, id, Kind.REJECTION, 0);
+        }
     }
 
     /** Configure daily totals, not remaining amounts. Updating a policy never resets usage. */
@@ -207,34 +209,66 @@ public final class JdbcLiveOrderJournal implements LiveOrderJournal {
 
     private void finishSubmission(Key key, State next, String type) {
         tx.executeWithoutResult(status -> lock(key).filter(e -> e.state() == State.SUBMITTING).ifPresent(e -> {
+            if (next == State.REJECTED && e.brokerOrderNo() != null) throw new IllegalStateException("Already received");
             db.update("UPDATE live_orders SET state=?, rejection_code=? WHERE id=?",
                     next.name(), next == State.REJECTED ? type : null, e.draft().id());
             event(e.draft().id(), type);
         }));
     }
 
-    @Override public void record(Decision decision) {
+    // A verified POST reply can survive a crash or failure of the subsequent state/event commit.
+    // Keep the original reservation and the unique account/day/reference constraint in both phases.
+    void bindReceipt(UUID id, String branch, String number) {
+        if (db.update("""
+                UPDATE live_orders SET broker_branch=?, broker_order_no=?
+                WHERE id=? AND state IN ('SUBMITTING','UNKNOWN') AND broker_order_no IS NULL
+                """, branch, number, id) != 1) throw new IllegalStateException("Conflicting receipt");
+        // Both paths lock the candidate row. Transfer only the verified reference before OPEN
+        // can fail, and discard unrelated observations for this candidate in the same commit.
+        db.update("""
+                WITH pending AS (
+                    DELETE FROM live_pending_notices WHERE candidate_id=? RETURNING *
+                )
+                INSERT INTO live_execution_notices(order_id, receipt_code, event_type, notice_time, quantity, price)
+                SELECT candidate_id, receipt_code, event_type, notice_time, quantity, price FROM pending
+                WHERE broker_branch=? AND broker_order_no=?
+                ON CONFLICT DO NOTHING
+                """, id, branch, number);
+    }
+
+    void confirmReceipt(UUID id, String branch, String number) {
         tx.executeWithoutResult(status -> {
+            if (db.update("""
+                    UPDATE live_orders SET state='OPEN'
+                    WHERE id=? AND broker_branch=? AND broker_order_no=? AND state IN ('SUBMITTING','UNKNOWN')
+                    """, id, branch, number) == 1) event(id, "OPEN");
+        });
+    }
+
+    @Override public void record(Decision decision) {
+        UUID receipt = tx.execute(status -> {
             var current = lock(decision.order().key()).filter(e -> e.draft().order().equals(decision.order()))
                     .orElseThrow(() -> new IllegalStateException("Unknown or changed order"));
             UUID id = current.draft().id();
             boolean pending = current.state() == State.SUBMITTING || current.state() == State.UNKNOWN;
             switch (decision) {
                 case Accepted(var order, var branch, var number) -> {
-                    if (branch.equals(current.brokerBranch()) && number.equals(current.brokerOrderNo())) return;
+                    if (branch.equals(current.brokerBranch()) && number.equals(current.brokerOrderNo())) return id;
                     if (!pending) throw new IllegalStateException("Conflicting acceptance");
-                    db.update("UPDATE live_orders SET state='OPEN',broker_branch=?,broker_order_no=? WHERE id=?",
-                            branch, number, id);
-                    event(id, "OPEN");
+                    bindReceipt(id, branch, number);
+                    return id;
                 }
                 case Rejected(var order, var code) -> {
                     String reason = code.matches("[A-Za-z0-9_-]{1,32}") ? code : "BROKER_REJECTED";
-                    if (current.state() == State.REJECTED && reason.equals(current.rejectionCode())) return;
-                    if (!pending) throw new IllegalStateException("Conflicting refusal");
+                    if (current.state() == State.REJECTED && reason.equals(current.rejectionCode())) return null;
+                    if (!pending || current.brokerOrderNo() != null) throw new IllegalStateException("Conflicting refusal");
                     db.update("UPDATE live_orders SET state='REJECTED',rejection_code=? WHERE id=?", reason, id);
                     event(id, "REJECTED");
                 }
             }
+            return null;
         });
+        if (decision instanceof Accepted accepted)
+            confirmReceipt(receipt, accepted.branch(), accepted.orderNumber());
     }
 }

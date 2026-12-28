@@ -5,6 +5,8 @@ import com.stock.api.order.execution.ExecutionRecovery;
 import com.stock.api.order.execution.KisExecutions;
 import com.stock.api.order.execution.KisExecutions.Scope;
 import java.io.IOException;
+import com.stock.api.order.guard.JdbcLiveActions.Entry;
+import com.stock.api.order.port.OrderGateway.State;
 import java.util.Objects;
 import javax.sql.DataSource;
 import org.springframework.context.ApplicationEventPublisher;
@@ -42,6 +44,18 @@ public final class KisExecutionSession implements AutoCloseable {
         var page = client.executeRead(userId, scope.account().id(), new KisReadRequest.ExecutionPage(
                 scope.day(), cursor.fk100(), cursor.nk100(), "N".equals(cursor.trCont())));
         return new ExecutionRecovery.Page(scope, page.continuation(), page.body().toString());
+    }
+
+    public State recover(Entry entry, Runnable checkSession) {
+        if (userId != entry.userId()) throw new SecurityException("Wrong owner");
+        var first = authorize();
+        return recovery.recover(entry, () -> {
+            checkSession.run();
+            var current = authorize();
+            if (!first.owner().equals(current.owner()) || !java.util.Arrays.equals(
+                    first.sealed().fingerprint(), current.sealed().fingerprint()))
+                throw new SecurityException("Account changed");
+        });
     }
 
     /** Reconnects and silent gaps must reconcile even if no new notice arrived. */

@@ -28,6 +28,7 @@ public final class JdbcLiveActions {
     }
 
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+    private static final String BASELINE_CHECKED = "CHANGE_BASELINE_CHECKED";
     private static final String SELECT = """
             SELECT o.*, p.client_order_id AS parent_key, p.broker_branch AS parent_branch,
                    p.broker_order_no AS parent_no
@@ -103,7 +104,7 @@ public final class JdbcLiveActions {
         return tx.execute(status -> {
             var existing = find(userId, command.key());
             if (existing.isPresent()) return match(existing.get(), command, riskPrice);
-            Entry parent = command instanceof Change change ? parent(userId, change, null) : null;
+            Entry parent = command instanceof Change change ? parent(userId, change, null).parent() : null;
             var symbol = command instanceof Cash cash ? cash.symbol() : parent.symbol();
             var side = command instanceof Cash cash ? cash.side() : parent.side();
             String kind = command instanceof Cash ? "MARKET" : command instanceof Revise ? "REVISE" : "CANCEL";
@@ -130,11 +131,14 @@ public final class JdbcLiveActions {
         return current;
     }
 
-    private Entry parent(long userId, Change change, UUID exclude) {
+    private record Balance(Entry parent, long cap, Long canceled) {}
+
+    private Balance parent(long userId, Change change, UUID exclude) {
         var parent = byKey(userId, change.original(), true).orElseThrow(() -> new SecurityException("Unknown parent"));
-        if (!parent.command().tradingDay().equals(change.tradingDay()) || cap(parent, exclude) < change.quantity())
+        Balance balance = balance(parent, exclude);
+        if (!parent.command().tradingDay().equals(change.tradingDay()) || balance.cap() < change.quantity())
             throw new IllegalStateException("Insufficient original order balance");
-        return parent;
+        return balance;
     }
 
     public long remaining(Entry parent) { return remaining(parent, null); }
@@ -149,28 +153,34 @@ public final class JdbcLiveActions {
             var current = byKey(parent.userId(), parent.command().key(), true).orElseThrow();
             if (!current.id().equals(parent.id()) || !Objects.equals(current.reference(), parent.reference()))
                 throw new IllegalStateException("Original order changed");
-            return cap(current, claimed == null ? null : claimed.id());
+            return balance(current, claimed == null ? null : claimed.id()).cap();
         });
     }
 
     /** Use both the latest confirmed balance and the local cap until the next KIS lookup catches up. */
-    private long cap(Entry parent, UUID exclude) {
+    private Balance balance(Entry parent, UUID exclude) {
         if (parent.reference() == null || parent.command() instanceof Cancel
-                || (parent.state() != State.OPEN && parent.state() != State.PARTIALLY_FILLED)) return 0;
+                || (parent.state() != State.OPEN && parent.state() != State.PARTIALLY_FILLED))
+            return new Balance(parent, 0, null);
         long total = parent.command().quantity();
+        record Snapshot(long filled, long remaining, long canceled) {}
         var latest = db.query("""
-                SELECT filled,remaining FROM live_executions WHERE order_id=? ORDER BY sequence_no DESC LIMIT 1
-                """, (rs, n) -> new long[]{rs.getLong("filled"),rs.getLong("remaining")}, parent.id());
-        if (latest.isEmpty() && parent.state() == State.PARTIALLY_FILLED) return 0;
-        long filled = latest.isEmpty() ? 0 : latest.getFirst()[0];
-        long remaining = latest.isEmpty() ? total : latest.getFirst()[1];
+                SELECT filled,remaining,canceled FROM live_executions WHERE order_id=? ORDER BY sequence_no DESC LIMIT 1
+                """, (rs, n) -> new Snapshot(rs.getLong("filled"), rs.getLong("remaining"), rs.getLong("canceled")),
+                parent.id());
+        if (latest.isEmpty() && parent.state() == State.PARTIALLY_FILLED) return new Balance(parent, 0, null);
+        var row = latest.isEmpty() ? new Snapshot(0, total, 0) : latest.getFirst();
+        if (row.filled() > total || row.remaining() > total - row.filled()
+                || row.canceled() != total - row.filled() - row.remaining()) return new Balance(parent, 0, null);
         long reserved = db.queryForObject("""
                 SELECT CASE WHEN bool_or(state IN ('SUBMITTING','UNKNOWN')) THEN ?
-                            ELSE coalesce(sum(quantity),0) END
+                            ELSE greatest(coalesce(sum(quantity),0), max(parent_canceled_before + quantity)) END
                 FROM live_orders WHERE original_id=? AND state NOT IN ('DRAFT','REJECTED')
                     AND id IS DISTINCT FROM ?
                 """, Long.class, total, parent.id(), exclude);
-        return Math.max(0, Math.min(remaining, total - filled - reserved));
+        // A previous accepted transfer may not be included in the daily row yet.
+        long cap = Math.max(0, Math.min(row.remaining(), total - row.filled() - reserved));
+        return new Balance(parent, cap, row.canceled() >= reserved ? row.canceled() : null);
     }
 
     private Entry lock(Entry draft) {
@@ -184,11 +194,13 @@ public final class JdbcLiveActions {
         return match(current, draft.command(), draft.riskPrice());
     }
 
-    private boolean permitted(Entry draft, Instant now) {
+    private boolean validAt(Entry draft, Instant now) {
+        return !now.isBefore(draft.createdAt()) && now.isBefore(draft.createdAt().plusSeconds(300))
+                && draft.command().tradingDay().equals(now.atZone(SEOUL).toLocalDate());
+    }
+
+    private boolean permitted(Entry draft) {
         var command = draft.command();
-        if (now.isBefore(draft.createdAt()) || !now.isBefore(draft.createdAt().plusSeconds(300))
-                || !command.tradingDay().equals(now.atZone(SEOUL).toLocalDate())) return false;
-        if (command instanceof Change change) parent(draft.userId(), change, draft.id());
         return draft.side() != Side.BUY || command instanceof Cancel ||
                 limits.limits(draft.userId(), command.tradingDay(), draft.symbol(), draft.id())
                         .allows(Math.multiplyExact(command.quantity(), draft.riskPrice()));
@@ -196,7 +208,9 @@ public final class JdbcLiveActions {
 
     public boolean claim(Entry draft, Instant now) {
         return tx.execute(status -> {
-            if (lock(draft).state() != State.DRAFT || !permitted(draft, now)) return false;
+            if (lock(draft).state() != State.DRAFT || !validAt(draft, now)) return false;
+            if (draft.command() instanceof Change change) parent(draft.userId(), change, draft.id());
+            if (!permitted(draft)) return false;
             db.update("UPDATE live_orders SET state='SUBMITTING' WHERE id=?", draft.id());
             limits.event(draft.id(), "SUBMITTING");
             return true;
@@ -204,9 +218,36 @@ public final class JdbcLiveActions {
     }
 
     public void requireClaim(Entry draft, Instant now) {
+        tx.executeWithoutResult(status -> checkClaim(draft, now));
+    }
+
+    private Balance checkClaim(Entry draft, Instant now) {
+        if (lock(draft).state() != State.SUBMITTING || !validAt(draft, now))
+            throw new IllegalStateException("Action unavailable");
+        var balance = draft.command() instanceof Change change ? parent(draft.userId(), change, draft.id()) : null;
+        if (!permitted(draft)) throw new IllegalStateException("Action unavailable");
+        return balance;
+    }
+
+    /** Last pre-POST check. Lock the child and parent before reading the latest confirmed snapshot. */
+    public void requireDispatch(Entry draft, Instant now, long possible) {
         tx.executeWithoutResult(status -> {
-            if (lock(draft).state() != State.SUBMITTING || !permitted(draft, now))
-                throw new IllegalStateException("Action unavailable");
+            var balance = checkClaim(draft, now);
+            if (balance == null) return;
+            if (possible < draft.command().quantity() || possible > balance.cap())
+                throw new IllegalStateException("Invalid change capacity");
+            // A lower psbl_qty cannot distinguish fills from outside cancellations.
+            Long before = possible == balance.cap() ? balance.canceled() : null;
+            // The child row is locked. A checked but unknown baseline must also be write-once.
+            int updated = db.update("""
+                    UPDATE live_orders AS child SET parent_canceled_before=?
+                    WHERE child.id=? AND child.state='SUBMITTING'
+                      AND child.parent_canceled_before IS NULL AND child.broker_order_no IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM live_order_events
+                                      WHERE order_id=child.id AND event_type=?)
+                    """, before, draft.id(), BASELINE_CHECKED);
+            if (updated != 1) throw new IllegalStateException("Change already dispatched");
+            limits.event(draft.id(), BASELINE_CHECKED);
         });
     }
 
@@ -215,7 +256,9 @@ public final class JdbcLiveActions {
 
     private void finish(Entry draft, String reason, State next) {
         tx.executeWithoutResult(status -> {
-            if (lock(draft).state() != State.SUBMITTING) return;
+            var current = lock(draft);
+            if (current.state() != State.SUBMITTING) return;
+            if (next == State.REJECTED && current.reference() != null) throw new IllegalStateException("Already received");
             db.update("UPDATE live_orders SET state=?, rejection_code=? WHERE id=?",
                     next.name(), next == State.REJECTED ? reason : null, draft.id());
             limits.event(draft.id(), reason);
@@ -238,17 +281,17 @@ public final class JdbcLiveActions {
                         || (current.originalReference() != null
                             && ref.orderNumber().equals(current.originalReference().orderNumber())))
                     throw new IllegalStateException("Conflicting broker acceptance");
-                db.update("UPDATE live_orders SET state='OPEN',broker_branch=?,broker_order_no=? WHERE id=?",
-                        ref.branch(), ref.orderNumber(), draft.id());
-                limits.event(draft.id(), "OPEN");
+                limits.bindReceipt(draft.id(), ref.branch(), ref.orderNumber());
             } else if (result instanceof KisOrderAdapter.Rejected rejected) {
                 String code = rejected.messageCode();
                 String reason = code != null && code.matches("[A-Za-z0-9_-]{1,32}") ? code : "BROKER_REJECTED";
                 if (current.state() == State.REJECTED && reason.equals(current.rejectionCode())) return;
-                if (!pending) throw new IllegalStateException("Conflicting rejection");
+                if (!pending || current.reference() != null) throw new IllegalStateException("Conflicting rejection");
                 db.update("UPDATE live_orders SET state='REJECTED',rejection_code=? WHERE id=?", reason, draft.id());
                 limits.event(draft.id(), "REJECTED");
             } else throw new IllegalArgumentException("Unsupported broker decision");
         });
+        if (result instanceof KisOrderAdapter.Accepted(var ref))
+            limits.confirmReceipt(draft.id(), ref.branch(), ref.orderNumber());
     }
 }
