@@ -41,34 +41,52 @@ final class KisPrivateExecutions implements AutoCloseable {
         this.serverKey = serverKey;
     }
 
-    synchronized Runnable join(Member member) {
-        if (closed || !member.valid()) return () -> {};
-        var watch = watches.computeIfAbsent(member.userId(), Watch::new);
-        watch.viewers.add(member);
+    Runnable join(Member member) {
+        Watch watch;
+        synchronized (this) {
+            if (closed || !member.valid()) return () -> {};
+            watch = watches.computeIfAbsent(member.userId(), Watch::new);
+            watch.viewers.add(member);
+        }
         if (watch.connection == null) watch.refresh();
         return () -> leave(watch, member);
     }
 
-    private synchronized void leave(Watch watch, Member member) {
-        watch.viewers.remove(member);
-        if (watch.viewers.isEmpty() && watches.remove(watch.user, watch)) watch.disconnect();
+    private void leave(Watch watch, Member member) {
+        synchronized (this) {
+            watch.viewers.remove(member);
+            if (!watch.viewers.isEmpty() || !watches.remove(watch.user, watch)) return;
+        }
+        watch.disconnect();
     }
 
     @TransactionalEventListener
-    public synchronized void changed(ConnectionsChanged change) {
-        var watch = watches.get(change.userId());
+    public void changed(ConnectionsChanged change) {
+        Watch watch;
+        synchronized (this) {
+            watch = watches.get(change.userId());
+        }
         if (watch != null) watch.disconnect();
     }
 
     @Scheduled(fixedDelay = 5000)
-    synchronized void revalidate() {
-        for (var watch : watches.values()) watch.refresh();
+    void revalidate() {
+        List<Watch> snapshot;
+        synchronized (this) {
+            snapshot = List.copyOf(watches.values());
+        }
+        snapshot.forEach(Watch::refresh);
     }
 
-    @Override public synchronized void close() {
-        closed = true;
-        watches.values().forEach(Watch::disconnect);
-        watches.clear();
+    @Override public void close() {
+        List<Watch> snapshot;
+        synchronized (this) {
+            closed = true;
+            snapshot = List.copyOf(watches.values());
+            snapshot.forEach(watch -> watch.viewers.clear());
+            watches.clear();
+        }
+        snapshot.forEach(Watch::disconnect);
     }
 
     private final class Watch {
@@ -77,45 +95,88 @@ final class KisPrivateExecutions implements AutoCloseable {
         volatile KisMarketProvider connection;
         private KisAccountResolver.Authorized owner;
         private LocalDate day;
+        private Object inFlight;
+        private KisMarketProvider pending;
 
         Watch(long user) { this.user = user; }
 
-        void disconnect() {
+        synchronized void disconnect() {
+            inFlight = null;
+            closeConnection();
+            if (pending != null) {
+                pending.close();
+                pending = null;
+            }
+        }
+
+        private void closeConnection() {
             var previous = connection;
             connection = null;
+            owner = null;
             if (previous != null) previous.close();
         }
 
         boolean valid() { return viewers.stream().anyMatch(Member::valid); }
 
+        private boolean stillValid(Object attempt) {
+            if (inFlight != attempt) return false;
+            if (valid()) return true;
+            disconnect();
+            return false;
+        }
+
         void refresh() {
-            try {
+            // Invalidation cancels only this attempt. A later join may start a new one immediately.
+            var attempt = new Object();
+            synchronized (this) {
                 if (!valid()) {
                     disconnect();
                     return;
                 }
+                if (inFlight != null) return;
+                inFlight = attempt;
+            }
+            try {
                 long account = accounts.requireSingleActive(user);
                 var current = accounts.requireOwnedAccount(user, account);
-                if (connection != null && connection.accountId() == account
-                        && day.equals(LocalDate.now(connection.clock())) && owner.owner().equals(current.owner())
-                        && owner.sealed().version() == current.sealed().version()
-                        && Arrays.equals(owner.sealed().nonce(), current.sealed().nonce())
-                        && Arrays.equals(owner.sealed().ciphertext(), current.sealed().ciphertext())
-                        && Arrays.equals(owner.sealed().fingerprint(), current.sealed().fingerprint())) return;
-                disconnect();
-                var input = vault.open(current.owner(), current.sealed());
-                if (!KisCredentials.REAL.equals(input.environment()) || serverKey.equals(input.appKey())) return;
-                var socket = new KisMarketProvider(client, account, input.appKey(), input.appSecret(),
-                        new Policy(5000, 10000, 90000, 12000),
-                        () -> CompletableFuture.failedFuture(new IllegalStateException("Private notices only")),
-                        events, 1);
-                connection = socket;
-                owner = current;
-                day = LocalDate.now(socket.clock());
-                executions.attach(user, account, socket, input.htsId(), () -> connection == socket && valid());
+                KisMarketProvider socket;
+                String htsId;
+                synchronized (this) {
+                    if (!stillValid(attempt)) return;
+                    if (connection != null && connection.accountId() == account
+                            && day.equals(LocalDate.now(connection.clock())) && owner.owner().equals(current.owner())
+                            && owner.sealed().version() == current.sealed().version()
+                            && Arrays.equals(owner.sealed().nonce(), current.sealed().nonce())
+                            && Arrays.equals(owner.sealed().ciphertext(), current.sealed().ciphertext())
+                            && Arrays.equals(owner.sealed().fingerprint(), current.sealed().fingerprint())) return;
+                    closeConnection();
+                    var input = vault.open(current.owner(), current.sealed());
+                    if (!KisCredentials.REAL.equals(input.environment()) || serverKey.equals(input.appKey())) return;
+                    htsId = input.htsId();
+                    socket = new KisMarketProvider(client, account, input.appKey(), input.appSecret(),
+                            new Policy(5000, 10000, 90000, 12000),
+                            () -> CompletableFuture.failedFuture(new IllegalStateException("Private notices only")),
+                            events, 1);
+                    pending = socket;
+                }
+                // Attachment also checks ownership in the database. Keep this socket inactive until it returns.
+                executions.attach(user, account, socket, htsId, () -> connection == socket && valid());
+                synchronized (this) {
+                    if (!stillValid(attempt)) return;
+                    owner = current;
+                    day = LocalDate.now(socket.clock());
+                    pending = null;
+                    connection = socket;
+                }
             } catch (RuntimeException unavailable) {
-                // A missing, ambiguous or revoked trading account must not revoke the user's public charts.
-                disconnect();
+                // A failed lookup from an invalidated attempt cannot revoke a replacement socket.
+                synchronized (this) {
+                    if (inFlight == attempt) disconnect();
+                }
+            } finally {
+                synchronized (this) {
+                    if (inFlight == attempt) inFlight = null;
+                }
             }
         }
     }
