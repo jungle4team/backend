@@ -83,13 +83,13 @@ PostgreSQL을 켜고 backend 폴더에서 [TagMvcTests](src/test/java/com/stock/
 - 기본 경로는 `/api`다. 리소스는 복수형을 쓰고 여러 단어는 하이픈으로 연결한다. 예시 경로는 `/api/price-alerts/{alertId}`다.
 - JSON 필드는 camelCase로 쓴다. 시각은 시간대가 있는 ISO 8601 형식으로 전달한다. 예시는 `2026-12-24T09:00:00+09:00`이다.
 - JSON 성공 본문은 공통 타입 `ApiResponse<T>`로 한 번만 감싼다. 본문이 없는 성공은 204로 처리한다. 실패는 [공통 오류 응답](docs/runtime.md#mvc-오류-응답)을 따른다.
-- 로그인 병합 후 보호된 API는 세션 쿠키를 사용한다. 변경 요청에는 `X-CSRF-TOKEN`을 보낸다. 인증 필터의 401·403은 본문이 없을 수 있다.
+- 보호된 API는 세션 쿠키를 사용한다. 변경 요청에는 `GET /api/auth/me`에서 받은 `X-CSRF-TOKEN`을 보낸다. 인증 필터의 401·403은 본문이 없을 수 있다.
 - 컨트롤러에 `@Operation(summary = "서버 상태 확인", tags = "공통")`처럼 기능과 도메인을 적고, 응답 필드는 구체적인 DTO로 선언한다.
 
 ### 국내 종목 검색
 
 - `GET /api/stocks?query=삼성전자`, `GET /api/stocks?stockType=ETF&limit=20&offset=0`으로 활성 종목을 검색한다. `market`, `stockType`, `sectorCode` 필터를 조합할 수 있다. [요청·응답 및 갱신 규칙](docs/stocks.md)을 참고한다.
-- 최초 실행 시 한투의 공개 코스피·코스닥 마스터를 내려받아 팀 섹터 자료와 함께 PostgreSQL에 저장한다. 매일 한국 시간 07시에 갱신한다. 검색 요청은 DB만 조회하며 로그인·개인 키가 필요 없다.
+- 최초 실행 시 한투의 공개 코스피·코스닥 마스터를 내려받아 일반 종목 섹터 자료와 [ETF 분류표](docs/stocks.md#etf-분류표)를 PostgreSQL에 저장한다. 매일 한국 시간 07시에 갱신한다. 검색 요청은 DB만 조회하며 로그인·개인 키가 필요 없다.
 
 ### Swagger 실행
 
@@ -125,7 +125,8 @@ docker run --rm --network infra_default -p 127.0.0.1:8080:8080 \
 - `GET /api/health`로 기동을 확인한다. 프론트에서는 Vite 프록시를 통해 상대 경로 `/api/...`를 호출한다.
 - `auth`에서 요청 DTO에 Jakarta Validation 제약을 지정하고 컨트롤러에 `@Valid @RequestBody`를 사용한다.
 - `auth`의 `SocialUserService.findOrCreateGoogleUserId`는 검증된 구글 ID 토큰의 `sub`로 회원을 찾는다. 처음이면 회원을 등록하고 이후에는 같은 내부 회원 ID를 반환한다. 클라이언트가 보낸 식별자를 직접 전달하지 않는다.
-- 현재는 회원 저장까지 구현했다. 구글 인증과 세션 연결은 아직 지원하지 않는다.
+- [구글 로그인 설정과 API](docs/google-login.md)를 참고해 `local,google`로 실행한다. 프론트의 Google 버튼은 `/oauth2/authorization/google`로 이동한다.
+- 이 브랜치에서는 V13과 V14를 적용하기 전에 [마이그레이션 순서](#flyway-마이그레이션-순서)를 확인하고 전용 DB나 스키마를 쓴다. `local,google`에서 `POST /api/auth/signup`으로 약관 동의와 프로필을 저장하면 가입이 완료된다.
 
 ## 한투 실전계좌 조회
 
@@ -187,7 +188,11 @@ java scripts/SetupKisKeys.java
 | `V1` | 동연 · `auth` | `V1__create_users.sql` 회원 테이블 생성 |
 | `V2` | 동연 · `auth` | `V2__create_broker_accounts.sql` 계좌와 암호화된 인증 정보. V1 선행 |
 | `V3` | 동연 · `market` | `V3__create_stock_catalog.sql` 종목·섹터·시장별 동기화 기록. V2 다음 적용 |
-| `V4`부터 | 각 기능 담당자 | 병합 순서에 맞춰 다음 번호 사용 |
+| `V4`~`V8` | 민희 | [분봉·주문·체결·알림·실계좌 소유권](docs/minhee-storage.md) |
+| `V9` | 동연 · `market` | `V9__create_etf_profiles.sql` ETF 지수·배수·분류 결과 |
+| `V10`~`V12` | 민희 | #27 실전 주문 정정·취소, 예상값, 거래 권한. V13 적용 전 develop 반영을 확인한다 |
+| `V13` | 동연 · `auth` | `V13__split_social_accounts.sql` 회원과 로그인 수단 분리. 공유 DB 적용 전 선행 버전과 병합 순서를 다시 확인한다 |
+| `V14` | 동연 · `auth` | `V14__signup_profile_and_consent.sql` 회원별 프로필과 약관 항목별 결정 저장 |
 
 1. **작업 시작** — 최신 `develop`과 열린 PR에서 사용 중인 번호를 확인한다. PR 설명에 버전, 파일명, 선행 PR을 적는다. 예를 들어 `V2__create_orders.sql`은 파일명 예시이며 주문 기능에 예약된 번호는 아니다.
 2. **병합 순서** — `V1`을 먼저 병합하고 이후에도 낮은 번호부터 적용한다. 회원 테이블을 참조하는 작업은 로그인 PR을 선행 PR로 표시한다. 높은 번호를 먼저 적용한 DB에서는 뒤늦게 추가한 낮은 버전이 자동 적용되지 않을 수 있다.

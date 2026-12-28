@@ -137,6 +137,38 @@ class InMemoryMockOrdersTest {
         assertEquals(0, orders.balance(account).cash());
     }
 
+    @Test void duplicateAskCannotRestoreAnAlreadyConsumedDeeperLevel() {
+        at(OPEN);
+        orders.submit(buy);
+        var bids = List.of(new Level(98, 1));
+        var best = new Level(99, 1);
+        var next = new Level(100, 1);
+        var asks = List.of(best, next);
+        var partial = accept(depth(1, asks, bids)).getFirst();
+        assertEquals(2, partial.filledQuantity());
+        assertTrue(accept(depth(2, List.of(best, best, next), bids)).isEmpty());
+        assertTrue(accept(depth(3, asks, bids)).isEmpty());
+        assertEquals(partial, orders.find(key).orElseThrow());
+        assertEquals(800, orders.balance(account).reservedCash());
+    }
+
+    @Test void onlyValidTrailingPaddingConfirmsWithdrawalOfAConsumedBid() {
+        at(OPEN);
+        orders.submit(new LimitOrder(key, "005930", DAY, Side.SELL, 100, 10));
+        var asks = List.of(new Level(102, 1));
+        var best = new Level(101, 1);
+        var next = new Level(100, 1);
+        var bids = List.of(best, next);
+        assertEquals(2, accept(depth(1, asks, bids)).getFirst().filledQuantity());
+        assertTrue(accept(depth(2, asks, List.of(best, new Level(99, 1), next))).isEmpty());
+        assertTrue(accept(depth(3, asks, bids)).isEmpty());
+        assertTrue(accept(depth(4, asks, List.of(best, new Level(0, 0), next))).isEmpty());
+        assertTrue(accept(depth(5, asks, bids)).isEmpty());
+        // A clean withdrawal followed by a new quote makes one share available again.
+        assertTrue(accept(depth(6, asks, List.of(best))).isEmpty());
+        assertEquals(3, accept(depth(7, asks, bids)).getFirst().filledQuantity());
+    }
+
     @Test void noDuplicateLiquidityWhenAPriceTemporarilyMovesOutsideTheVisibleTenLevels() {
         at(OPEN);
         orders.submit(buy);

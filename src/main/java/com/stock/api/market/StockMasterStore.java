@@ -18,10 +18,12 @@ class StockMasterStore {
 
     private final JdbcTemplate jdbc;
     private final StockSectors sectors;
+    private final EtfProfiles etfs;
 
-    StockMasterStore(JdbcTemplate jdbc, StockSectors sectors) {
+    StockMasterStore(JdbcTemplate jdbc, StockSectors sectors, EtfProfiles etfs) {
         this.jdbc = jdbc;
         this.sectors = sectors;
+        this.etfs = etfs;
     }
 
     boolean currentSince(Instant cutoff) {
@@ -94,6 +96,69 @@ class StockMasterStore {
                     """, snapshot.market().name(), snapshot.sourceDate());
         }
         jdbc.execute("DROP TABLE pg_temp.stock_stage");
+        syncEtfs();
+    }
+
+    // 당일 마스터가 이미 최신이어도 새로 배포된 분류표는 기동 시 반영한다.
+    @Transactional
+    public void refreshEtfs() {
+        jdbc.execute("LOCK TABLE stock_master_syncs IN EXCLUSIVE MODE");
+        syncEtfs();
+    }
+
+    private void syncEtfs() {
+        jdbc.execute("""
+                CREATE TEMP TABLE etf_stage (
+                    symbol text PRIMARY KEY, isin text, name text, index_name text, multiplier numeric,
+                    asset_type text, region text, strategy text, sector_code text, basis text,
+                    needs_review boolean, as_of date
+                ) ON COMMIT DROP
+                """);
+        jdbc.execute("INSERT INTO etf_stage VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (PreparedStatementCallback<int[]>) ps -> {
+            for (var e : etfs.entries()) {
+                ps.setString(1, e.symbol());
+                ps.setString(2, e.isin());
+                ps.setString(3, e.name());
+                ps.setString(4, e.index());
+                ps.setBigDecimal(5, e.multiplier());
+                ps.setString(6, e.asset());
+                ps.setString(7, e.region());
+                ps.setString(8, e.strategy());
+                ps.setString(9, e.sector());
+                ps.setString(10, e.basis());
+                ps.setBoolean(11, e.review());
+                ps.setObject(12, e.asOf());
+                ps.addBatch();
+            }
+            return ps.executeBatch();
+        });
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM etf_stage t LEFT JOIN sectors c ON c.code = t.sector_code
+                               WHERE t.sector_code IS NOT NULL AND c.id IS NULL)
+                """, Boolean.class))) throw new RejectedSnapshot("ETF 섹터 코드가 DB에 없음");
+        // 같은 시장·코드가 다른 유형으로 재사용돼도 stocks.id는 유지된다.
+        jdbc.update("""
+                DELETE FROM etf_profiles p USING stocks s
+                WHERE p.stock_id = s.id AND s.is_active AND s.stock_type <> 'ETF'
+                """);
+        jdbc.update("""
+                INSERT INTO etf_profiles AS p (stock_id, isin, listing_name, index_name, multiplier, asset_type,
+                        region, strategy, sector_id, basis, needs_review, as_of)
+                SELECT s.id, s.isin, s.name, t.index_name, t.multiplier, coalesce(t.asset_type,'UNKNOWN'),
+                       coalesce(t.region,'UNKNOWN'), coalesce(t.strategy,'UNKNOWN'), c.id,
+                       coalesce(t.basis,'UNMAPPED'), coalesce(t.needs_review,true), t.as_of
+                FROM stocks s
+                LEFT JOIN etf_stage t ON (t.symbol,t.isin,t.name) = (s.symbol,s.isin,s.name)
+                LEFT JOIN sectors c ON c.code = t.sector_code
+                WHERE s.stock_type='ETF' AND s.is_active
+                ON CONFLICT(stock_id) DO UPDATE SET
+                    isin=excluded.isin, listing_name=excluded.listing_name, index_name=excluded.index_name,
+                    multiplier=excluded.multiplier, asset_type=excluded.asset_type, region=excluded.region,
+                    strategy=excluded.strategy, sector_id=excluded.sector_id, basis=excluded.basis,
+                    needs_review=excluded.needs_review, as_of=excluded.as_of
+                WHERE p IS DISTINCT FROM excluded
+                """);
+        jdbc.execute("DROP TABLE pg_temp.etf_stage");
     }
 
     private void stage(Snapshot snapshot) {

@@ -16,7 +16,6 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
@@ -232,32 +231,90 @@ class KisRestExecutorTest {
         }
     }
 
-    @Test void closeCancelsSelectedOrderBeforeHandoff() throws Exception {
-        var caller = Thread.currentThread();
-        var workerReads = new AtomicInteger();
-        var selected = new CountDownLatch(1);
-        var resume = new CompletableFuture<Void>();
-        var worker = new CompletableFuture<Thread>();
-        try (var rest = new KisRestExecutor(Map.of("a", SINGLE), () -> {
-            // The first worker read checks the queue, the second checks dispatch.
-            if (Thread.currentThread() != caller && workerReads.incrementAndGet() == 2) {
-                worker.complete(Thread.currentThread());
-                selected.countDown();
+    // Pause one lane outside its locks so a response can arrive between selection and handoff.
+    private static final class PauseHandoff implements Runnable {
+        private int skip;
+        private final CompletableFuture<Thread> selected = new CompletableFuture<>();
+        private final CompletableFuture<Void> resume = new CompletableFuture<>();
+
+        PauseHandoff(int skip) { this.skip = skip; }
+
+        @Override public void run() {
+            if (skip-- == 0) {
+                selected.complete(Thread.currentThread());
                 resume.join();
             }
-            return now.get();
-        })) {
+        }
+    }
+
+    @Test void closeCancelsSelectedOrderBeforeHandoff() throws Exception {
+        var pause = new PauseHandoff(0);
+        try (var rest = new KisRestExecutor(Map.of("a", SINGLE), now::get, pause)) {
             var order = rest.submit("a", ORDER, WAIT, () -> completedFuture(recordCall("never")));
             try {
-                selected.await();
+                pause.selected.get();
                 rest.close();
                 assertInstanceOf(CancellationException.class, failure(order));
                 assertFalse(order.cancel());
             } finally {
-                resume.complete(null);
+                pause.resume.complete(null);
             }
-            worker.get().join();
+            pause.selected.get().join();
             assertTrue(calls.isEmpty());
+        }
+    }
+
+    @Test void cooldownAfterSelectionExpiresOrderWithoutSending() throws Exception {
+        var pause = new PauseHandoff(1);
+        var response = new CompletableFuture<String>();
+        var policy = new Policy(4, WINDOW, 4, WINDOW);
+        try (var rest = new KisRestExecutor(Map.of("a", policy), now::get, pause)) {
+            var first = rest.submit("a", ORDER, WAIT, () -> response);
+            var order = rest.submit("a", ORDER, Duration.ofSeconds(2), () -> completedFuture(recordCall("order")));
+            try {
+                pause.selected.get();
+                response.completeExceptionally(new RateLimited());
+                assertInstanceOf(RateLimited.class, failure(first));
+            } finally {
+                pause.resume.complete(null);
+            }
+            // Force a queue pass while the original order is still within its deadline.
+            var probe = rest.submit("a", QUERY, Duration.ofSeconds(1), () -> completedFuture(recordCall("query")));
+            now.addAndGet(Duration.ofSeconds(1).toNanos());
+            rest.clockAdvanced();
+            assertInstanceOf(QueueTimeout.class, failure(probe));
+            now.addAndGet(Duration.ofSeconds(1).toNanos());
+            rest.clockAdvanced();
+            assertInstanceOf(QueueTimeout.class, failure(order));
+            assertTrue(calls.isEmpty());
+        }
+    }
+
+    @Test void cooldownAfterSelectionRetainsQueryPositionAndOrderPriority() throws Exception {
+        var pause = new PauseHandoff(1);
+        var response = new CompletableFuture<String>();
+        var policy = new Policy(4, WINDOW, 4, WINDOW);
+        try (var rest = new KisRestExecutor(Map.of("a", policy), now::get, pause)) {
+            var first = rest.submit("a", ORDER, WAIT, () -> response);
+            rest.submit("a", QUERY, WAIT, () -> completedFuture(recordCall("first query")));
+            try {
+                pause.selected.get();
+                response.completeExceptionally(new RateLimited());
+                assertInstanceOf(RateLimited.class, failure(first));
+                rest.submit("a", QUERY, WAIT, () -> completedFuture(recordCall("second query")));
+                rest.submit("a", ORDER, WAIT, () -> completedFuture(recordCall("order")));
+            } finally {
+                pause.resume.complete(null);
+            }
+            var probe = rest.submit("a", QUERY, Duration.ofSeconds(1), () -> completedFuture(recordCall("early")));
+            now.addAndGet(Duration.ofSeconds(1).toNanos());
+            rest.clockAdvanced();
+            assertInstanceOf(QueueTimeout.class, failure(probe));
+            assertTrue(calls.isEmpty());
+            now.addAndGet(Duration.ofSeconds(9).toNanos());
+            rest.clockAdvanced();
+            assertEquals(List.of("order", "first query", "second query"),
+                    List.of(calls.take(), calls.take(), calls.take()));
         }
     }
 

@@ -28,6 +28,7 @@ class StockSearchTests {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate db;
     @Autowired StockMasterStore store;
+    @Autowired EtfProfiles etfs;
     @Autowired StockCatalog catalog;
     private static final LocalDate DATE = LocalDate.of(2026, 12, 26);
     private static final Listing SAMSUNG = new Listing("005930", "KR7005930003", "삼성전자", StockType.COMMON);
@@ -39,7 +40,7 @@ class StockSearchTests {
 
     @BeforeEach void useIsolatedTables() {
         // 앱이 사용하는 search_path에서 원본 구조를 찾고 이 트랜잭션만 임시 테이블을 사용한다.
-        for (String name : List.of("sectors", "stocks", "stock_master_syncs")) {
+        for (String name : List.of("sectors", "stocks", "stock_master_syncs", "etf_profiles")) {
             db.execute("CREATE TEMP TABLE " + name + " (LIKE " + name + " INCLUDING ALL) ON COMMIT DROP");
         }
     }
@@ -94,6 +95,97 @@ class StockSearchTests {
                 .andExpect(jsonPath("$.data[0].sector").value(org.hamcrest.Matchers.nullValue()));
         mvc.perform(get("/api/stocks").param("stockType", "ETF").param("sectorCode", "SEMICONDUCTOR"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    @Test void loadsEntireEtfSnapshotAndFiltersWithoutAccount() throws Exception {
+        var listings = etfs.entries().stream()
+                .map(e -> new Listing(e.symbol(), e.isin(), e.name(), StockType.ETF)).toList();
+        assertTrue(listings.size() >= 1207);
+        store.replace(new Snapshot(Market.KOSPI, DATE, listings), KOSDAQ);
+        store.refreshEtfs();
+        assertEquals(listings.size(), db.queryForObject("SELECT count(*) FROM etf_profiles", Integer.class));
+        assertEquals(etfs.entries().stream().filter(e -> e.sector() != null).count(),
+                db.queryForObject("SELECT count(sector_id) FROM etf_profiles", Long.class));
+        mvc.perform(get("/api/stocks").param("query", "069500"))
+                .andExpect(jsonPath("$.data[0].etf.needsReview").value(false))
+                .andExpect(jsonPath("$.data[0].sector").doesNotExist());
+        mvc.perform(get("/api/stocks").param("query", "0007G0"))
+                .andExpect(jsonPath("$.data[0].etf.needsReview").value(true))
+                .andExpect(jsonPath("$.data[0].etf.basis").value("KIS_INDEX_NAME"))
+                .andExpect(jsonPath("$.data[0].sector").doesNotExist());
+        mvc.perform(get("/api/stocks").param("query", "252670"))
+                .andExpect(jsonPath("$.data[0].etf.strategy").value("INVERSE_LEVERAGED"))
+                .andExpect(jsonPath("$.data[0].etf.multiplier").value(-2.0));
+        mvc.perform(get("/api/stocks").param("stockType", "ETF").param("sectorCode", "BATTERY").param("query", "305720"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].sector.name").value("2차전지"))
+                .andExpect(jsonPath("$.data[0].etf.indexName").value("FnGuide 2차전지 산업 지수"))
+                .andExpect(jsonPath("$.data[0].etf.assetType").value("EQUITY"));
+        mvc.perform(get("/api/stocks").param("sectorCode", "SEMICONDUCTOR").param("query", "0192L0"))
+                .andExpect(jsonPath("$.data[0].etf.strategy").value("LEVERAGED"))
+                .andExpect(jsonPath("$.data[0].etf.multiplier").value(2.0));
+        mvc.perform(get("/api/stocks").param("query", "114800"))
+                .andExpect(jsonPath("$.data[0].etf.strategy").value("INVERSE"))
+                .andExpect(jsonPath("$.data[0].etf.region").value("KR"));
+        mvc.perform(get("/api/stocks").param("query", "441680"))
+                .andExpect(jsonPath("$.data[0].etf.strategy").value("COVERED_CALL"));
+        mvc.perform(get("/api/stocks").param("query", "284430"))
+                .andExpect(jsonPath("$.data[0].etf.assetType").value("MIXED"))
+                .andExpect(jsonPath("$.data[0].sector").doesNotExist());
+    }
+
+    @Test void missingChangedOrReusedEtfCannotInheritPreviousMapping() throws Exception {
+        var known = new Listing("091160", "KR7091160002", "KODEX 반도체", StockType.ETF);
+        var original = new Snapshot(Market.KOSPI, DATE, List.of(known));
+        store.replace(original, KOSDAQ);
+        for (var changed : List.of(
+                new Listing(known.symbol(), known.isin(), "이름 변경", StockType.ETF),
+                new Listing(known.symbol(), "KR7091160001", known.name(), StockType.ETF),
+                new Listing("9999A0", "KR79999A0000", "신규 반도체", StockType.ETF))) {
+            store.replace(new Snapshot(Market.KOSPI, DATE, List.of(changed)), KOSDAQ);
+            mvc.perform(get("/api/stocks").param("query", changed.symbol()))
+                    .andExpect(jsonPath("$.data[0].etf.needsReview").value(true))
+                    .andExpect(jsonPath("$.data[0].etf.basis").value("UNMAPPED"))
+                    .andExpect(jsonPath("$.data[0].etf.multiplier").doesNotExist())
+                    .andExpect(jsonPath("$.data[0].sector").doesNotExist());
+            store.replace(original, KOSDAQ);
+            mvc.perform(get("/api/stocks").param("query", known.symbol()))
+                    .andExpect(jsonPath("$.data[0].sector.code").value("SEMICONDUCTOR"));
+        }
+    }
+
+    @Test void removesEtfProfileWhenCodeIsReusedForCommonStock() throws Exception {
+        var etf = new Listing("091160", "KR7091160002", "KODEX 반도체", StockType.ETF);
+        var original = new Snapshot(Market.KOSPI, DATE, List.of(etf));
+        store.replace(original, KOSDAQ);
+        long id = db.queryForObject("SELECT id FROM stocks WHERE symbol='091160'", Long.class);
+        String profiles = "SELECT count(*) FROM etf_profiles WHERE stock_id = ?";
+        assertEquals(1, db.queryForObject(profiles, Integer.class, id));
+
+        var common = new Listing(etf.symbol(), "KR7091160001", "일반주", StockType.COMMON);
+        store.replace(new Snapshot(Market.KOSPI, DATE, List.of(common)), KOSDAQ);
+        assertEquals(0, db.queryForObject(profiles, Integer.class, id));
+        mvc.perform(get("/api/stocks").param("query", etf.symbol()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].id").value(id))
+                .andExpect(jsonPath("$.data[0].stockType").value("COMMON"))
+                .andExpect(jsonPath("$.data[0].etf").value(org.hamcrest.Matchers.nullValue()));
+
+        store.replace(original, KOSDAQ);
+        assertEquals(1, db.queryForObject(profiles, Integer.class, id));
+        mvc.perform(get("/api/stocks").param("query", etf.symbol()))
+                .andExpect(jsonPath("$.data[0].sector.code").value("SEMICONDUCTOR"));
+    }
+
+    @Test void refreshEtfsCleansExistingNonEtfProfileAndKeepsInactiveEtfHistory() {
+        var etf = new Listing("091160", "KR7091160002", "KODEX 반도체", StockType.ETF);
+        var inactive = new Listing("069500", "KR7069500007", "KODEX 200", StockType.ETF);
+        store.replace(new Snapshot(Market.KOSPI, DATE, List.of(etf, inactive)), KOSDAQ);
+        // 이전 버전에서 이미 유형이 바뀌었지만 프로필이 남은 상태를 재현한다.
+        db.update("UPDATE stocks SET stock_type='COMMON' WHERE symbol='091160'");
+        db.update("UPDATE stocks SET is_active=false WHERE symbol='069500'");
+        store.refreshEtfs();
+        assertEquals(List.of("069500"), db.queryForList("""
+                SELECT s.symbol FROM etf_profiles p JOIN stocks s ON s.id = p.stock_id
+                """, String.class));
     }
 
     @Test void refreshKeepsIdsAndHistoryAcrossRenameDelistingAndRelisting() throws Exception {
