@@ -1,6 +1,9 @@
 package com.stock.api.order.execution;
 
 import com.stock.api.order.persistence.JdbcLiveInbox;
+import com.stock.api.order.guard.JdbcLiveActions;
+import com.stock.api.order.guard.JdbcLiveActions.Entry;
+import com.stock.api.order.kis.KisOrder;
 import com.stock.api.order.execution.ExecutionRecovery.Alert;
 import com.stock.api.order.execution.ExecutionRecovery.EventKey;
 import com.stock.api.order.execution.ExecutionRecovery.Kind;
@@ -28,6 +31,7 @@ final class JdbcExecutionLedger {
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final Scope scope;
+    private final JdbcLiveActions journal;
     private static final String MAPPINGS = """
             SELECT id, symbol, side, quantity, limit_price, broker_branch, broker_order_no, state, action_kind,
                    (SELECT p.broker_order_no FROM live_orders p WHERE p.id=live_orders.original_id) AS original_no
@@ -39,6 +43,7 @@ final class JdbcExecutionLedger {
     JdbcExecutionLedger(DataSource database, Scope scope) {
         this.scope = scope;
         db = new JdbcTemplate(database);
+        journal = new JdbcLiveActions(database);
         tx = new TransactionTemplate(new DataSourceTransactionManager(database));
         // Commit progress before publishing, even if called from another application transaction.
         tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -98,6 +103,95 @@ final class JdbcExecutionLedger {
                     """, mapped.key(), notice.receiptCode(), notice.event().name(), notice.time(),
                     notice.quantity(), fill ? notice.price() : null);
         });
+    }
+
+    // A later lookup supersedes an earlier response, even across JVMs. The broker call is outside both transactions.
+    long beginRecovery(Entry entry) {
+        if (!scope.account().equals(entry.command().key().account()) || !scope.day().equals(entry.command().tradingDay())
+                || entry.state() != State.UNKNOWN && entry.state() != State.SUBMITTING)
+            throw new IllegalStateException("Invalid recovery scope");
+        return tx.execute(status -> {
+            if (!entry.equals(lockRecovery(entry))) throw new IllegalStateException("Order changed");
+            return db.queryForObject("""
+                    INSERT INTO live_order_events(order_id,event_type) VALUES (?, 'RECOVERY_STARTED') RETURNING id
+                    """, Long.class, entry.id());
+        });
+    }
+
+    private Entry lockRecovery(Entry entry) {
+        var locked = db.queryForList("""
+                SELECT o.id FROM live_orders o
+                JOIN broker_accounts a ON a.id=o.account_id AND a.user_id=o.user_id
+                JOIN broker_account_credentials c ON c.broker_account_id=a.id
+                WHERE o.id=? AND o.user_id=? AND o.account_id=? AND o.trading_day=?
+                  AND a.broker='KIS' AND NOT a.is_mock AND a.disconnected_at IS NULL
+                FOR UPDATE OF o FOR SHARE OF a,c
+                """, UUID.class, entry.id(), entry.userId(), scope.account().id(), scope.day());
+        if (locked.isEmpty()) throw new SecurityException("Recovery unavailable");
+        return journal.find(entry.userId(), entry.id()).orElseThrow();
+    }
+
+    State recover(Entry entry, long token, Map<Id, Snapshot> rows, Runnable authorize) {
+        return tx.execute(status -> {
+            var current = lockRecovery(entry);
+            authorize.run();
+            if (current.state().confirmed()) return current.state();
+            if (!entry.equals(current) || token != db.queryForObject("""
+                    SELECT max(id) FROM live_order_events WHERE order_id=? AND event_type='RECOVERY_STARTED'
+                    """, Long.class, entry.id())) throw new IllegalStateException("Superseded lookup");
+
+            var ref = entry.reference();
+            if (ref == null) return unresolved(entry);
+            var id = new Id(scope, ref.branch(), ref.orderNumber());
+            var order = new Order(id, Optional.ofNullable(entry.originalReference()).map(r -> r.orderNumber()),
+                    entry.symbol(), entry.side(), entry.command().quantity());
+            var row = rows.get(id);
+            if (row == null || !row.order().equals(order)) return unresolved(entry);
+            if (entry.command() instanceof KisOrder.Change change && !confirmParent(entry, change, row, rows))
+                return unresolved(entry);
+
+            var mapped = new Mapping(entry.id(), order, null, entry.command() instanceof KisOrder.Cancel, entry.state());
+            append(mapped, row, ExecutionRecovery.alertFor(row, 0));
+            db.update("INSERT INTO live_order_events(order_id,event_type) VALUES (?,?)",
+                    entry.id(), "RECOVERED_" + row.state());
+            return row.state();
+        });
+    }
+
+    private State unresolved(Entry entry) {
+        if (entry.state() == State.SUBMITTING)
+            db.update("UPDATE live_orders SET state='UNKNOWN' WHERE id=?", entry.id());
+        db.update("INSERT INTO live_order_events(order_id,event_type) VALUES (?, 'MANUAL_REVIEW')", entry.id());
+        return State.UNKNOWN;
+    }
+
+    private boolean confirmParent(Entry entry, KisOrder.Change change, Snapshot child, Map<Id, Snapshot> rows) {
+        var ref = entry.originalReference();
+        var parent = rows.get(new Id(scope, ref.branch(), ref.orderNumber()));
+        if (parent == null || parent.rejected() > 0 || child.order().id().number().equals(ref.orderNumber())) return false;
+        var mapped = require(parent.order());
+        var local = journal.find(entry.userId(), change.original()).orElseThrow();
+        if (mapped.cancel() || !mapped.key().equals(local.id()) || !ref.equals(local.reference())) return false;
+        if (child.rejected() == 0) {
+            // The parent may have advanced independently after dispatch. Never infer the baseline at recovery.
+            Long before = db.queryForObject("""
+                    SELECT parent_canceled_before FROM live_orders WHERE id=? AND original_id=?
+                    """, Long.class, entry.id(), mapped.key());
+            if (before == null || parent.canceled() - before < change.quantity()
+                    || change instanceof KisOrder.Cancel && child.canceled() != change.quantity()) return false;
+        }
+        var history = read(mapped);
+        var result = ExecutionReconciler.restore(history).accept(parent);
+        if (result.coverage() == ExecutionReconciler.Coverage.CONFLICT
+                || result.coverage() == ExecutionReconciler.Coverage.NOTICE_AHEAD
+                || result.coverage() == ExecutionReconciler.Coverage.UNRESOLVED) return false;
+        switch (result.change()) {
+            case FIRST, ADVANCED -> append(mapped, parent, ExecutionRecovery.alertFor(parent,
+                    history.confirmed() == null ? 0 : history.confirmed().filled()));
+            case DUPLICATE -> { }
+            default -> { return false; }
+        }
+        return true;
     }
 
     Report reconcile(Map<Id, Snapshot> rows) {

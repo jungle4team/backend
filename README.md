@@ -190,9 +190,12 @@ java scripts/SetupKisKeys.java
 | `V3` | 동연 · `market` | `V3__create_stock_catalog.sql` 종목·섹터·시장별 동기화 기록. V2 다음 적용 |
 | `V4`~`V8` | 민희 | [분봉·주문·체결·알림·실계좌 소유권](docs/minhee-storage.md) |
 | `V9` | 동연 · `market` | `V9__create_etf_profiles.sql` ETF 지수·배수·분류 결과 |
-| `V10`~`V12` | 민희 | #27 실전 주문 정정·취소, 예상값, 거래 권한. V13 적용 전 develop 반영을 확인한다 |
+| `V10` | 민희 · 실전 주문 | [주문 유형과 원주문 참조](src/main/resources/db/migration/V10__live_order_actions.sql) |
+| `V11` | 민희 · 실전 주문 | [초안 예상 단가와 예상 비중](src/main/resources/db/migration/V11__live_order_preview.sql) |
+| `V12` | 민희 · 실전 주문 | [계좌별 거래 잠금과 종목별 수량 한도](src/main/resources/db/migration/V12__live_trading_permissions.sql) |
 | `V13` | 동연 · `auth` | `V13__split_social_accounts.sql` 회원과 로그인 수단 분리. 공유 DB 적용 전 선행 버전과 병합 순서를 다시 확인한다 |
 | `V14` | 동연 · `auth` | `V14__signup_profile_and_consent.sql` 회원별 프로필과 약관 항목별 결정 저장 |
+| `V15` | 민희 · 실전 주문 | [원주문 변경 전 취소 누계](src/main/resources/db/migration/V15__live_change_baseline.sql) |
 
 1. **작업 시작** — 최신 `develop`과 열린 PR에서 사용 중인 번호를 확인한다. PR 설명에 버전, 파일명, 선행 PR을 적는다. 예를 들어 `V2__create_orders.sql`은 파일명 예시이며 주문 기능에 예약된 번호는 아니다.
 2. **병합 순서** — `V1`을 먼저 병합하고 이후에도 낮은 번호부터 적용한다. 회원 테이블을 참조하는 작업은 로그인 PR을 선행 PR로 표시한다. 높은 번호를 먼저 적용한 DB에서는 뒤늦게 추가한 낮은 버전이 자동 적용되지 않을 수 있다.

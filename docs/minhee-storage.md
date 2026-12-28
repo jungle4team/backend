@@ -10,7 +10,36 @@ erDiagram
     broker_accounts ||--o{ live_orders : receives
     users ||--o{ live_buy_limits : sets
     live_buy_limits ||--o{ live_buy_blocks : blocks
-    live_orders o|--o{ live_orders : changes
+    live_buy_limits ||--o{ live_trading_permissions : requires
+    broker_accounts ||--o{ live_trading_permissions : scopes
+    live_trading_permissions ||--o{ live_symbol_limits : permits
+    live_trading_permissions {
+        bigint user_id PK,FK
+        bigint account_id PK,FK
+        date trading_day PK,FK
+        boolean locked
+    }
+    live_symbol_limits {
+        bigint user_id PK,FK
+        bigint account_id PK,FK
+        date trading_day PK,FK
+        string symbol PK
+        bigint max_quantity
+    }
+    live_buy_limits {
+        bigint user_id PK,FK
+        date trading_day PK
+        bigint per_order
+        bigint daily_amount
+        bigint daily_orders
+        boolean loss_limit_reached
+    }
+    live_buy_blocks {
+        bigint user_id PK,FK
+        date trading_day PK,FK
+        varchar symbol PK
+    }
+    live_orders |o--o{ live_orders : changes
     live_orders ||--o{ live_order_events : records
     live_orders ||--o{ live_execution_notices : observes
     live_orders ||--o{ live_executions : reconciles
@@ -26,11 +55,28 @@ erDiagram
         bigint quantity
         string action_kind
         uuid original_id FK
+        bigint estimated_price
+        decimal projected_weight_percent
         bigint market_risk_price
         bigint limit_price
         string state
         string broker_branch
         string broker_order_no
+    }
+    live_order_events {
+        bigint id PK
+        uuid order_id FK
+        varchar event_type
+        timestamptz recorded_at
+    }
+    live_execution_notices {
+        uuid order_id PK,FK
+        bigint sequence_no PK
+        varchar receipt_code
+        varchar event_type
+        time notice_time
+        bigint quantity
+        bigint price
     }
     live_executions {
         uuid order_id PK,FK
@@ -55,6 +101,11 @@ erDiagram
         string venue PK
         date trading_day PK
         time minute_start PK
+        bigint open_price
+        bigint high_price
+        bigint low_price
+        bigint close_price
+        bigint volume
         string state
     }
 ```
@@ -68,10 +119,23 @@ erDiagram
 | 실전 알림 V5·V6 | 거절·체결 알림과 원장 변경을 함께 커밋한다. 주문·유형·누계로 중복을 막는다. 읽음 시각과 내부 이벤트 전달 시각은 독립적이다. 외부 발송 성공을 의미하지 않는다. |
 | 계좌 참조 V8 | users, broker_accounts는 계좌 모듈 소유다. 신규 주문의 소유자·실전 여부·연결 상태를 검사한다. 연결 해제 뒤에도 기존 주문의 결과는 기록할 수 있다. |
 | 주문 변경 V10 | 기존 주문은 LIMIT다. MARKET과 시장가 정정은 market_risk_price에 한도 평가 단가를 저장한다. REVISE와 CANCEL은 같은 회원·계좌·거래일·종목·방향의 원주문을 참조한다. 같은 원주문에 SUBMITTING 또는 UNKNOWN인 변경은 최대 한 건이다. |
+| [초안 V11](live-order-preview.md) | 예상 단가와 비중을 초안 생성 시점에 저장한다. 기존 행에는 임의의 예상값을 채우지 않는다. |
+| [거래 권한 V12](live-order-guard.md) | 사용자와 거래일의 매수 한도를 먼저 확인한다. 계좌별 허가와 종목별 수량 상한은 별도로 설정하며 이전 주문을 근거로 생성하지 않는다. |
 
 접수 성공은 OPEN이다. 이후 확정 누계가 증가하면 PARTIALLY_FILLED 또는 FILLED가 된다. 전송 결과를 모르면 SUBMITTING 또는 UNKNOWN을 유지한다. 응답이 없다는 이유로 다시 주문하지 않는다. 한투 번호가 없는 미확정 주문은 별도 대조가 필요하다.
 
-JdbcLiveOrderJournal과 JdbcLiveInbox는 demo 외 프로필에서 사용한다. ExecutionRecovery.jdbc는 서버가 권한을 확인한 계좌·거래일과 조회 함수를 전달받아 실행한다. 이 변경은 한투 전송이나 주기 조회를 시작하지 않는다. 실전 주문 API와 실전 알림함 API, 정정·취소 복구 연동은 별도 작업이다.
+JdbcLiveOrderJournal과 JdbcLiveInbox는 demo 외 프로필에서 사용한다. ExecutionRecovery.jdbc는 서버가 권한을 확인한 계좌·거래일과 조회 함수를 전달받아 실행한다. 이 변경은 한투 전송이나 주기 조회를 시작하지 않는다. 실전 주문 알림함은 아래 경로에서 커밋된 기록을 읽는다.
+
+### 실전 체결·거부 알림
+
+`local` 프로필에서 `prod`, `demo`, `mock-orders`가 모두 꺼져 있어야 한다. 주문 전송이 비활성화된 경우에도 로그인과 필수 동의를 마친 회원은 본인에게 연결된 실전계좌의 기록을 확인할 수 있다. 기본 경로는 `/api/accounts/{accountId}/live-notifications`다.
+
+- 기본 경로에 `GET`을 보내면 `data`에 최신 100건을 반환한다. 이전 페이지는 `?before={가장 작은 id}`로 조회한다.
+- `GET /stream?after={마지막 id}`는 그 다음부터 오름차순으로 SSE `live-notification`을 보낸다. 최초 목록을 표시한 후 가장 큰 ID를 전달한다. 빈 목록은 0을 쓴다. 커서를 생략하면 처음부터 재생한다. 자동 재접속 시 `Last-Event-ID` 헤더가 우선한다. 클라이언트는 계좌별로 ID를 저장하고 같은 ID를 한 번만 표시한다.
+- `POST /{id}/read`에는 `X-CSRF-TOKEN`이 필요하다. 204 응답 후 재요청해도 최초 읽음 시각이 유지된다.
+- 목록 항목과 SSE 데이터에는 `id`, `orderId`, `symbol`, `kind`, `cumulative`, `createdAt`, `readAt`이 있다. `FILL`은 누적 체결량, `REJECTION`은 누적 거부량이다. 접수 전 차단과 즉시 거부의 누계는 0이다. 조회와 전송으로는 읽음 처리되지 않는다.
+
+스트림은 약 1초마다 커밋된 알림을 조회하며 각 전송 직전 로그인과 연결 상태를 다시 확인한다. 로그인 교체나 계좌 연결 해제 시 전송을 종료한다. 서버당 최대 64개 연결을 허용하며 5분마다 재연결한다. 이 경로는 한투 조회나 주문을 시작하지 않는다.
 
 ## 녹화 시연과 조건부 예약
 
@@ -79,7 +143,7 @@ JdbcLiveOrderJournal과 JdbcLiveInbox는 demo 외 프로필에서 사용한다. 
 erDiagram
     virtual_orders ||--o{ virtual_executions : fills
     virtual_orders ||--o{ virtual_order_events : records
-    alert_watches o|--o| alert_notices : triggers
+    alert_watches |o--o| alert_notices : triggers
     alert_watches {
         uuid id PK
         bigint user_id
@@ -115,4 +179,8 @@ erDiagram
 
 ## 적용 순서
 
-공유 DB에서는 로그인 V1 → 계좌 V2 → 종목 V3 → 분봉·주문 V4~V8 → ETF V9 → 주문 변경 V10 → 예상값 V11 → 권한 V12 → 회원 V13~V14 → 취소 누계 V15 순으로 적용한다. 병합 전 버전 충돌을 다시 확인한다. V2 파일이 없는 독립 워크트리의 Gradle 빌드는 V8을 제외하므로 빈 테스트 스키마에서만 검증한다. 공유 DB에 먼저 적용하면 뒤늦게 병합한 하위 버전이 누락될 수 있다. demo 프로필은 별도 wts_replay 스키마와 db/replay 이력을 사용한다.
+기본 스키마는 로그인 V1 → 계좌 V2 → 종목 V3 → 분봉·원장·알림·소유권 V4~V8 → [ETF V9](../src/main/resources/db/migration/V9__create_etf_profiles.sql) → 주문 변경·초안·거래 권한 V10~V12 → 회원 로그인·가입 V13~V14 → [정정·취소 전 누계 V15](live-receipt-recovery.md) 순으로 적용한다.
+
+**기존 DB에 적용하기 전** Flyway 이력에서 V9의 설명과 체크섬을 확인한다. 이전 실험용 주문 SQL이 V9~V11로 적용된 DB는 이 통합본과 버전이 겹친다. 해당 DB는 그대로 보존하고 새 DB 또는 빈 스키마를 사용한다. 이번 [검증](after27-integration.md)은 신규 설치와 V8 → ETF V9 → V12 경로를 다룬다.
+
+V12는 V2의 계좌 테이블과 V8의 소유권 검사 함수가 필요하다. `demo` 프로필은 별도 `wts_replay` 스키마와 `db/replay` 이력을 사용한다.

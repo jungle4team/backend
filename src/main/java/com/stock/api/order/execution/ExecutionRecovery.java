@@ -6,6 +6,7 @@ import com.stock.api.order.execution.KisExecutions.Order;
 import com.stock.api.order.execution.KisExecutions.Scope;
 import com.stock.api.order.execution.KisExecutions.Snapshot;
 import com.stock.api.order.port.OrderGateway.State;
+import com.stock.api.order.guard.JdbcLiveActions.Entry;
 import org.springframework.context.ApplicationEventPublisher;
 import tools.jackson.databind.ObjectMapper;
 
@@ -210,6 +211,21 @@ public final class ExecutionRecovery implements AutoCloseable {
                 // A subsequently confirmed mapping rules out this observation.
             }
             it.remove();
+        }
+    }
+
+    /** Recover one durable submission only. No broker call runs under a database lock. */
+    public synchronized State recover(Entry entry, Runnable authorize) {
+        checkReady();
+        if (ledger == null) throw new IllegalStateException("Live ledger required");
+        refreshing = true;
+        try {
+            authorize.run();
+            long token = ledger.beginRecovery(entry);
+            var rows = loadCompleteDay();
+            return ledger.recover(entry, token, rows, authorize);
+        } finally {
+            refreshing = false;
         }
     }
 

@@ -89,6 +89,7 @@ public final class LiveOrderController {
             account = new BrokerAccount(accountId);
             if (mode() != Mode.LIVE) throw new SecurityException();
             accounts.requireOwnedAccount(currentUserId(), accountId);
+            if ("POST".equals(http.getMethod()) && !login.beginOrderInteraction()) throw new OrderIdle();
             changes = new KisLiveActions(this, accounts, actions, server.clock(), server.maxAge(), reads, server.channels());
             orders = new KisLiveOrders(this, accounts, limits, server.clock(), server.maxAge(), reads, server.channels()::forUser);
         }
@@ -101,7 +102,7 @@ public final class LiveOrderController {
         }
         public Mode mode() { return server.rules().mode(); }
         public boolean tradingLocked(long userId, BrokerAccount target) {
-            return !account.equals(target) || server.rules().locked(userId, target);
+            return login.ordersLocked() || !account.equals(target) || server.rules().locked(userId, target);
         }
         public Market market(long userId, BrokerAccount target, MarketKey key, long price) {
             return prepareMarket(userId, target, key, price).get();
@@ -123,11 +124,15 @@ public final class LiveOrderController {
         }
     }
 
+    private static final String ORDER_ACCESS = "주문 활동이 30분 이상 없으면 ORDER_LOCKED. 다시 인증해 주세요. "
+            + "주문 권한이 없으면 FORBIDDEN, CSRF 검증에 실패하면 CSRF_INVALID입니다.";
     private static final String VI_CONFLICT = "시장가 신규·정정 시 VI 발동 중이면 VI_ACTIVE, "
             + "당일 이력이 없는 빈 배열(output=[])이거나 조회 실패 등으로 해제를 확인할 수 없으면 VI_UNCONFIRMED. "
             + "두 경우 모두 주문을 전송하지 않습니다.";
 
     @PostMapping("/drafts")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = ORDER_ACCESS,
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class)))
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409",
             description = VI_CONFLICT + " 주문 조건 충돌 시 ORDER_UNAVAILABLE.",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class)))
@@ -169,6 +174,8 @@ public final class LiveOrderController {
     }
 
     @PostMapping("/{id}/submit")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = ORDER_ACCESS,
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class)))
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409",
             description = VI_CONFLICT + " 확인값이나 주문 상태 불일치 시 ORDER_UNAVAILABLE. 접수 여부가 불명확한 OUTCOME_UNKNOWN은 재전송하지 마세요.",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class)))
@@ -210,6 +217,12 @@ public final class LiveOrderController {
     @ExceptionHandler(OutcomeUnknown.class)
     @ResponseStatus(HttpStatus.CONFLICT)
     ApiError unknown() { return new ApiError(409, "OUTCOME_UNKNOWN", "접수 여부를 확인 중입니다. 다시 전송하지 마세요."); }
+
+    private static final class OrderIdle extends SecurityException {}
+
+    @ExceptionHandler(OrderIdle.class)
+    @ResponseStatus(HttpStatus.FORBIDDEN)
+    ApiError idle() { return new ApiError(403, "ORDER_LOCKED", "30분 동안 주문 활동이 없어 잠겼습니다. 다시 인증해 주세요."); }
 
     @ExceptionHandler(SecurityException.class)
     @ResponseStatus(HttpStatus.FORBIDDEN)

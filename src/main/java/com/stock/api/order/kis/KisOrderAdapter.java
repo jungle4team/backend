@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.LongConsumer;
 
 /** One in-memory instance per broker account. Acceptance is not a fill or confirmed cancellation. */
 public final class KisOrderAdapter {
@@ -206,25 +207,26 @@ public final class KisOrderAdapter {
      * Run the final permission/age check after all broker reads, before the one POST.
      */
     public synchronized Result dispatchClaimed(KisOrder command, Reference original, long remaining,
-                                                Runnable beforePost) {
+                                                LongConsumer beforePost) {
         if (submitting || !account.equals(command.key().account()) || attempts.containsKey(command.key()))
             throw new IllegalStateException("Unusable submission key");
         submitting = true;
         try {
             requireToday(command);
             Request request;
+            long possible = 0;
             if (command instanceof Cash cash && cash.price() == Market.INSTANCE && original == null) {
                 request = cashRequest(account, cash);
             } else if (command instanceof Change change && original != null
                     && account.equals(original.account()) && original.tradingDay().equals(command.tradingDay())
                     && !unresolvedChanges.containsKey(change.original())) {
-                long possible = checkRemaining(change, original,
+                possible = checkRemaining(change, original,
                         Math.min(remaining, remainingCaps.getOrDefault(change.original(), remaining)));
                 request = changeRequest(original, change, possible);
             } else {
                 throw new UnsupportedOrder("Invalid journal command");
             }
-            beforePost.run();
+            beforePost.accept(possible);
             requireToday(command);
             Result result;
             try {
