@@ -199,6 +199,10 @@ final class KisReadSession {
         };
     }
 
+    Page executionPage(LocalDate day, String fk, String nk, boolean next) {
+        return gateway.dailyOrders(input, token, day, fk, nk, next);
+    }
+
     KisOrderHistory dailyOrders(LocalDate date) {
         var cursors = new HashSet<Cursor>();
         var orders = new ArrayList<KisOrderHistory.Entry>();

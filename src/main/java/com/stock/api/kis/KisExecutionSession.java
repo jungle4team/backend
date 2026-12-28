@@ -1,0 +1,61 @@
+package com.stock.api.kis;
+
+import com.stock.api.auth.KisAccountResolver;
+import com.stock.api.order.execution.ExecutionRecovery;
+import com.stock.api.order.execution.KisExecutions;
+import com.stock.api.order.execution.KisExecutions.Scope;
+import java.io.IOException;
+import java.util.Objects;
+import javax.sql.DataSource;
+import org.springframework.context.ApplicationEventPublisher;
+import tools.jackson.databind.ObjectMapper;
+
+/** One authenticated worker per real account/day. No automatic socket connection or trading. */
+public final class KisExecutionSession implements AutoCloseable {
+    private final long userId;
+    private final Scope scope;
+    private final KisAccountResolver resolver;
+    private final KisVault vault;
+    private final KisAuthenticatedClient client;
+    private final ExecutionRecovery recovery;
+
+    public KisExecutionSession(long userId, Scope scope, KisAccountResolver resolver, KisVault vault,
+                               KisAuthenticatedClient client, ObjectMapper json, ApplicationEventPublisher events,
+                               DataSource database) {
+        this.userId = userId;
+        this.scope = Objects.requireNonNull(scope);
+        this.resolver = Objects.requireNonNull(resolver);
+        this.vault = Objects.requireNonNull(vault);
+        this.client = Objects.requireNonNull(client);
+        authorize();
+        recovery = ExecutionRecovery.jdbc(scope, json, this::fetch, events, database);
+    }
+
+    Scope scope() { return scope; }
+
+    private KisAccountResolver.Authorized authorize() {
+        return resolver.requireOwnedAccount(userId, scope.account().id());
+    }
+
+    private ExecutionRecovery.Page fetch(Scope requested, ExecutionRecovery.Cursor cursor) {
+        if (!scope.equals(requested)) throw new SecurityException("Wrong execution scope");
+        var page = client.executeRead(userId, scope.account().id(), new KisReadRequest.ExecutionPage(
+                scope.day(), cursor.fk100(), cursor.nk100(), "N".equals(cursor.trCont())));
+        return new ExecutionRecovery.Page(scope, page.continuation(), page.body().toString());
+    }
+
+    /** Reconnects and silent gaps must reconcile even if no new notice arrived. */
+    public ExecutionRecovery.Report refresh() {
+        authorize();
+        return recovery.refresh();
+    }
+
+    /** A single already decrypted record. Only a mapped order can enter the execution ledger. */
+    public ExecutionRecovery.Report onNotice(String plaintext) {
+        var owner = authorize();
+        var input = vault.open(owner.owner(), owner.sealed());
+        return recovery.onAuthenticatedNotice(KisExecutions.notice(scope, input.accountNumber() + input.productCode(), plaintext));
+    }
+
+    @Override public void close() throws IOException { recovery.close(); }
+}

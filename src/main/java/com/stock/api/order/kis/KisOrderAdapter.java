@@ -5,6 +5,7 @@ import com.stock.api.order.kis.KisOrderTransport.*;
 import com.stock.api.order.kis.KisReconciliation.Snapshot;
 import com.stock.api.order.port.OrderGateway.BrokerAccount;
 import com.stock.api.order.port.OrderGateway.Key;
+import com.stock.api.order.port.OrderGateway.NotDispatched;
 import com.stock.api.order.port.OrderGateway.OutcomeUnknown;
 import com.stock.api.order.port.OrderGateway.Side;
 import java.time.Clock;
@@ -199,6 +200,50 @@ public final class KisOrderAdapter {
         }
     }
 
+    /**
+     * JDBC path. The caller holds a durable SUBMITTING claim and the parent reference
+     * comes from that journal, so a process restart does not need the in-memory attempts map.
+     * Run the final permission/age check after all broker reads, before the one POST.
+     */
+    public synchronized Result dispatchClaimed(KisOrder command, Reference original, long remaining,
+                                                Runnable beforePost) {
+        if (submitting || !account.equals(command.key().account()) || attempts.containsKey(command.key()))
+            throw new IllegalStateException("Unusable submission key");
+        submitting = true;
+        try {
+            requireToday(command);
+            Request request;
+            if (command instanceof Cash cash && cash.price() == Market.INSTANCE && original == null) {
+                request = cashRequest(account, cash);
+            } else if (command instanceof Change change && original != null
+                    && account.equals(original.account()) && original.tradingDay().equals(command.tradingDay())
+                    && !unresolvedChanges.containsKey(change.original())) {
+                long possible = checkRemaining(change, original,
+                        Math.min(remaining, remainingCaps.getOrDefault(change.original(), remaining)));
+                request = changeRequest(original, change, possible);
+            } else {
+                throw new UnsupportedOrder("Invalid journal command");
+            }
+            beforePost.run();
+            requireToday(command);
+            Result result;
+            try {
+                result = decode(command.tradingDay(), transport.send(request));
+            } catch (NotDispatched blocked) {
+                throw blocked;
+            } catch (RuntimeException failed) {
+                throw new OutcomeUnknown(null);
+            }
+            if (result == Unknown.INSTANCE) throw new OutcomeUnknown(null);
+            if (result instanceof Accepted(var ref) && ((original != null && ref.orderNumber().equals(original.orderNumber()))
+                    || pendingReferences.containsKey(ref) || keys.containsKey(ref)))
+                throw new OutcomeUnknown(null);
+            return result;
+        } finally {
+            submitting = false;
+        }
+    }
+
     private Result submitOnce(KisOrder command) {
         Key key = command.key();
         if (!account.equals(key.account())) throw new UnsupportedOrder("Wrong broker account");
@@ -223,6 +268,10 @@ public final class KisOrderAdapter {
         Result result;
         try {
             result = decode(command.tradingDay(), transport.send(request));
+        } catch (NotDispatched blocked) {
+            attempts.put(key, new Attempt(command, new Rejected("BLOCKED")));
+            if (command instanceof Change change) unresolvedChanges.remove(change.original());
+            throw blocked;
         } catch (RuntimeException failure) {
             // Transport exceptions may contain credentials or raw response bodies.
             throw new OutcomeUnknown(null);
@@ -262,16 +311,23 @@ public final class KisOrderAdapter {
                 || unresolvedChanges.containsKey(original))
             throw new IllegalStateException("Original order unavailable");
         long cap = remainingCaps.get(original);
+        long possible = checkRemaining(change, reference, cap);
+        remainingCaps.put(original, possible);
+        return changeRequest(reference, change, possible);
+    }
+
+    private long checkRemaining(Change change, Reference reference, long cap) {
         if (change.quantity() > cap) throw new IllegalArgumentException("Exceeds remaining order");
         Available available = transport.available(reference);
         if (available == null || !reference.equals(available.original())
                 || available.possibleQuantity() < 0 || available.possibleQuantity() > cap)
             throw new IllegalStateException("Invalid psbl_qty");
-        // A fill may have reduced the balance before this change. Never increase it on a stale lookup.
-        remainingCaps.put(original, available.possibleQuantity());
+        // An insufficient response also tightens the in-memory path's cap.
+        if (remainingCaps.containsKey(change.original()))
+            remainingCaps.merge(change.original(), available.possibleQuantity(), Math::min);
         if (change.quantity() > available.possibleQuantity())
             throw new IllegalStateException("Insufficient psbl_qty");
-        return changeRequest(reference, change, available.possibleQuantity());
+        return available.possibleQuantity();
     }
 
     static Request cashRequest(BrokerAccount account, Cash order) {

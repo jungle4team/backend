@@ -94,31 +94,38 @@ public final class LiveOrderGuard {
         boolean dispatching = false;
         try {
             requireLive(userId);
-            Channel channel = sender.channel(account);
-            if (!account.equals(channel.account())) throw new SecurityException("Wrong broker channel");
-            // A callback on the submitting thread would otherwise reenter the account monitor.
-            if (Thread.holdsLock(channel.monitor())) throw new IllegalStateException("Reentrant live order");
-            // Wait behind earlier submissions BEFORE sampling capacity, permissions and wall time.
             Decision decision;
-            synchronized (channel.monitor()) {
-                requireLive(userId);
-                checkTime(draft, clock.instant());
-                checkAccess(userId, account);
-                Capacity capacity = accounts.requireOwnedCapacity(userId, account.id(), key, order.limitPrice());
-                requireLive(userId);
-                Market market = checks.market(userId, account, key, order.limitPrice());
-                checkAccess(userId, account);
-                journal.requireClaim(draft);
-                if (order.side() == Side.BUY && !journal.limitsForClaim(draft).allows(amount))
-                    throw new IllegalStateException("Buy limit changed");
-                requireLive(userId);
-                Instant dispatch = clock.instant();
-                checkTime(draft, dispatch);
-                checkMarket(market, key, order, dispatch);
-                checkCapacity(capacity, order, amount, dispatch);
-                dispatching = true;
-                decision = channel.send().apply(order);
-                if (!order.equals(decision.order())) throw new IllegalStateException("Unexpected decision");
+            try (Channel channel = sender.channel(account)) {
+                if (!account.equals(channel.account())) throw new SecurityException("Wrong broker channel");
+                // A callback on the submitting thread would otherwise reenter the account monitor.
+                if (Thread.holdsLock(channel.monitor())) throw new IllegalStateException("Reentrant live order");
+                // Wait behind earlier submissions BEFORE sampling capacity, permissions and wall time.
+                synchronized (channel.monitor()) {
+                    requireLive(userId);
+                    checkTime(draft, clock.instant());
+                    checkAccess(userId, account);
+                    Capacity capacity = accounts.requireOwnedCapacity(userId, account.id(), key, order.limitPrice(), order.side());
+                    channel.prepare().run();
+                    requireLive(userId);
+                    Market market = checks.market(userId, account, key, order.limitPrice());
+                    checkAccess(userId, account);
+                    journal.requireClaim(draft);
+                    if (order.side() == Side.BUY && !journal.limitsForClaim(draft).allows(amount))
+                        throw new IllegalStateException("Buy limit changed");
+                    requireLive(userId);
+                    Instant dispatch = clock.instant();
+                    checkTime(draft, dispatch);
+                    checkMarket(market, key, order, dispatch);
+                    checkCapacity(capacity, order, amount, dispatch);
+                    dispatching = true;
+                    try {
+                        decision = channel.send().apply(order);
+                    } catch (NotDispatched blocked) {
+                        dispatching = false;
+                        throw blocked;
+                    }
+                    if (!order.equals(decision.order())) throw new IllegalStateException("Unexpected decision");
+                }
             }
             journal.record(decision);
             return decision;

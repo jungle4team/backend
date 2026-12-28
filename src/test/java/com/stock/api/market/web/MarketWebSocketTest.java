@@ -120,6 +120,7 @@ class MarketWebSocketTest {
     @Test void disabledByDefault() {
         try (var context = new AnnotationConfigWebApplicationContext()) {
             context.setServletContext(new MockServletContext());
+            context.getEnvironment().setActiveProfiles("local");
             context.register(MarketWebSocketConfig.class);
             context.refresh();
             assertTrue(context.getBeansOfType(MarketWebSocket.class).isEmpty());
@@ -129,6 +130,7 @@ class MarketWebSocketTest {
     @Test void enabledRouteUsesProviderEvents() throws Exception {
         try (var context = new AnnotationConfigWebApplicationContext()) {
             context.setServletContext(new MockServletContext());
+            context.getEnvironment().setActiveProfiles("local");
             context.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(
                     "test", Map.of("market.websocket.enabled", "true")));
             context.addBeanFactoryPostProcessor(factory -> factory.registerSingleton("access",
@@ -399,6 +401,54 @@ class MarketWebSocketTest {
         assertEquals(3, published.size());
     }
 
+    @Test void logoutAndResubscriptionDoNotClearAnotherAccountsQuotes() throws Exception {
+        handler.close();
+        try (var other = new ReplayMarketProvider(temp.resolve("synthetic.jsonl"), 55,
+                new Policy(5000, 10000, 90000, 12000), event -> handler.quote((MarketEvent) event))) {
+            handler = new MarketWebSocket(user -> switch (user.getName()) {
+                case "allowed" -> Optional.of(new MarketAccess.Scope(42, REPLAY, DAY, provider.clock(),
+                        10000, provider::openChart, history, authorized::get));
+                case "other" -> Optional.of(new MarketAccess.Scope(55, REPLAY, DAY, other.clock(),
+                        10000, other::openChart, history, () -> true));
+                default -> Optional.empty();
+            });
+            var a = new Tab();
+            var b = new Tab("other", "");
+            b.next("connected");
+            a.subscribe(SUB);
+            b.subscribe(SUB);
+            provider.advance(Duration.ofSeconds(1));
+            a.next("status");
+            a.next("book");
+            a.next("trade");
+            a.next("status");
+            // A command in the same writer queue fences all earlier callbacks from account 42.
+            b.send("{\"type\":\"history\",\"before\":\"10:00\"}");
+            b.next("history");
+            other.advance(Duration.ofSeconds(1));
+            b.next("status");
+            b.next("book");
+            b.next("trade");
+            b.next("status");
+            authorized.set(false);
+            a.send(SUB);
+            verify(a.socket, timeout(3000)).close(CloseStatus.POLICY_VIOLATION);
+            other.advance(Duration.ofSeconds(1));
+            assertEquals(12, b.next("trade").at("/data/tick/cumulativeVolume").asLong());
+            authorized.set(true);
+            var renewed = new Tab();
+            renewed.send(SUB);
+            renewed.next("subscribed");
+            renewed.next("status");
+            renewed.next("history");
+            other.advance(Duration.ofSeconds(1));
+            assertEquals(13, b.next("trade").at("/data/tick/cumulativeVolume").asLong());
+            renewed.send(UNSUB);
+            renewed.next("unsubscribed");
+            verify(b.socket, never()).close(any());
+        }
+    }
+
     @Test void dropsWrongScopeSourceGenerationSymbolAndVenue() throws Exception {
         var tab = new Tab();
         tab.subscribe(SUB);
@@ -462,9 +512,19 @@ class MarketWebSocketTest {
         var stale = tab.next("status");
         assertEquals("STALE", stale.at("/data/trade").asString());
         assertEquals("STALE", stale.at("/data/book").asString());
+        assertEquals(OPEN.plusSeconds(3).toString(), stale.at("/data/lastTradeReceivedAt").asString());
+        assertEquals(OPEN.toString(), stale.at("/data/lastBookReceivedAt").asString());
         handler.gap(new MarketGap(KEY, 1, provider.clock().instant()));
         tab.next("gap");
-        assertEquals("RECOVERING", tab.next("status").at("/data/trade").asString());
+        var gap = tab.next("status");
+        assertEquals("RECOVERING", gap.at("/data/trade").asString());
+        assertEquals(stale.at("/data/lastTradeReceivedAt"), gap.at("/data/lastTradeReceivedAt"));
+        assertEquals(stale.at("/data/lastBookReceivedAt"), gap.at("/data/lastBookReceivedAt"));
+        tab.send(SUB.replace("KRX", "NXT"));
+        tab.next("subscribed");
+        var next = tab.next("status");
+        assertTrue(next.at("/data/lastTradeReceivedAt").isNull());
+        assertTrue(next.at("/data/lastBookReceivedAt").isNull());
     }
 
     @Test void historyUsesExclusiveCursorAndRejectsForeignRows() throws Exception {

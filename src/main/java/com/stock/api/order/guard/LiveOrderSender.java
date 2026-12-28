@@ -9,13 +9,22 @@ import java.util.function.Function;
 public interface LiveOrderSender {
     Channel channel(BrokerAccount account);
 
-    /** monitor must be the adapter instance whose submit is synchronized. Acquire rate permits
-     * before returning. send must synchronously submit exactly one Cash(LimitOrder), without retries. */
-    record Channel(BrokerAccount account, Object monitor, Function<LimitOrder, Decision> send) {
+    /** monitor must be the adapter instance whose submit is synchronized. Reserve after broker reads
+     * and before the final policy, ownership, time and capacity checks. send must synchronously submit exactly one Cash(LimitOrder), without retries. */
+    record Channel(BrokerAccount account, Object monitor, Function<LimitOrder, Decision> send,
+                   Runnable prepare, Runnable release) implements AutoCloseable {
+        public Channel(BrokerAccount account, Object monitor, Function<LimitOrder, Decision> send) {
+            this(account, monitor, send, () -> {}, () -> {});
+        }
+
+        @Override public void close() { release.run(); }
+
         public Channel {
             Objects.requireNonNull(account);
             Objects.requireNonNull(monitor);
             Objects.requireNonNull(send);
+            Objects.requireNonNull(prepare);
+            Objects.requireNonNull(release);
         }
     }
 

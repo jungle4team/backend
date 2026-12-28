@@ -4,6 +4,7 @@ import com.stock.api.common.response.ApiError;
 import com.stock.api.common.response.ApiResponse;
 import com.stock.api.order.application.OrderDraft.Terms;
 import com.stock.api.order.application.OrderJournal.Entry;
+import com.stock.api.order.application.OrderJournal.StatusEvent;
 import com.stock.api.order.application.VirtualOrderService;
 import com.stock.api.order.port.OrderGateway.*;
 import io.swagger.v3.oas.annotations.Operation;
@@ -61,6 +62,12 @@ public final class VirtualOrderController {
     @Operation(summary = "가상 주문 상태 및 누적 체결 조회", tags = "가상 주문")
     public ApiResponse<View> find(@PathVariable UUID id) {
         return new ApiResponse<>(View.of(service.find(id)));
+    }
+
+    @GetMapping("/{id}/events")
+    @Operation(summary = "가상 주문별 접수·체결·취소·거부 이력 조회", tags = "가상 주문")
+    public ApiResponse<List<StatusEvent>> events(@PathVariable UUID id) {
+        return new ApiResponse<>(service.events(id));
     }
 
     @PostMapping("/{id}/cancel")

@@ -10,6 +10,7 @@ erDiagram
     broker_accounts ||--o{ live_orders : receives
     users ||--o{ live_buy_limits : sets
     live_buy_limits ||--o{ live_buy_blocks : blocks
+    live_orders o|--o{ live_orders : changes
     live_orders ||--o{ live_order_events : records
     live_orders ||--o{ live_execution_notices : observes
     live_orders ||--o{ live_executions : reconciles
@@ -23,6 +24,9 @@ erDiagram
         string symbol
         string side
         bigint quantity
+        string action_kind
+        uuid original_id FK
+        bigint market_risk_price
         bigint limit_price
         string state
         string broker_branch
@@ -59,10 +63,11 @@ erDiagram
 | --- | --- |
 | 분봉 V4 | 종목·시장·거래일·분 단위 OHLCV. KRX, NXT, 통합을 구분한다. 진행 중 봉과 확정 봉을 구분한다. |
 | 주문 V5 | 초안부터 한 행을 사용한다. 계좌별 client_order_id와 계좌·거래일·지점·한투 주문번호 조합이 각각 유일하다. 제출 선점과 결과는 live_order_events에 남긴다. |
-| 매수 한도 V5 | 사용자·거래일 단위로 잠가 여러 계좌의 동시 매수를 검사한다. 초안과 거절을 제외한 건은 취소 후에도 당일 지정가 총액과 횟수에 보수적으로 포함한다. |
+| 매수 한도 V5 | 사용자·거래일 단위로 잠가 여러 계좌의 동시 매수를 검사한다. 초안과 거절을 제외한 건은 취소 후에도 당일 매수 총액과 횟수에 보수적으로 포함한다. |
 | 체결 V6 | WebSocket 관측은 live_execution_notices에 기록한다. 계좌·거래일별 조회 누계는 live_executions에 순서대로 저장한다. 예를 들어 3주, 3주, 10주가 오면 누계 3주와 10주만 기록한다. 합산하면 안 된다. 개별 체결 단가·시각을 추정하지 않는다. |
 | 실전 알림 V5·V6 | 거절·체결 알림과 원장 변경을 함께 커밋한다. 주문·유형·누계로 중복을 막는다. 읽음 시각과 내부 이벤트 전달 시각은 독립적이다. 외부 발송 성공을 의미하지 않는다. |
 | 계좌 참조 V8 | users, broker_accounts는 계좌 모듈 소유다. 신규 주문의 소유자·실전 여부·연결 상태를 검사한다. 연결 해제 뒤에도 기존 주문의 결과는 기록할 수 있다. |
+| 주문 변경 V10 | 기존 주문은 LIMIT다. MARKET과 시장가 정정은 market_risk_price에 한도 평가 단가를 저장한다. REVISE와 CANCEL은 같은 회원·계좌·거래일·종목·방향의 원주문을 참조한다. 같은 원주문에 SUBMITTING 또는 UNKNOWN인 변경은 최대 한 건이다. |
 
 접수 성공은 OPEN이다. 이후 확정 누계가 증가하면 PARTIALLY_FILLED 또는 FILLED가 된다. 전송 결과를 모르면 SUBMITTING 또는 UNKNOWN을 유지한다. 응답이 없다는 이유로 다시 주문하지 않는다. 한투 번호가 없는 미확정 주문은 별도 대조가 필요하다.
 
@@ -110,4 +115,4 @@ erDiagram
 
 ## 적용 순서
 
-공유 DB에서는 로그인 V1 → 계좌 V2 → 종목 V3 → 민희 V4~V8 순으로 적용한다. 병합 전 버전 충돌을 다시 확인한다. V2 파일이 없는 독립 워크트리의 Gradle 빌드는 V8을 제외하므로 빈 테스트 스키마에서만 검증한다. 공유 DB에 먼저 적용하면 뒤늦게 병합한 하위 버전이 누락될 수 있다. demo 프로필은 별도 wts_replay 스키마와 db/replay 이력을 사용한다.
+공유 DB에서는 로그인 V1 → 계좌 V2 → 종목 V3 → 분봉·주문 V4~V8 → ETF V9 → 주문 변경 V10 → 예상값 V11 → 권한 V12 → 회원 V13~V14 → 취소 누계 V15 순으로 적용한다. 병합 전 버전 충돌을 다시 확인한다. V2 파일이 없는 독립 워크트리의 Gradle 빌드는 V8을 제외하므로 빈 테스트 스키마에서만 검증한다. 공유 DB에 먼저 적용하면 뒤늦게 병합한 하위 버전이 누락될 수 있다. demo 프로필은 별도 wts_replay 스키마와 db/replay 이력을 사용한다.

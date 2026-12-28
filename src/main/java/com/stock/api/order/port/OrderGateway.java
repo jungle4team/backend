@@ -38,6 +38,11 @@ public interface OrderGateway {
 
     enum Rejection { INSUFFICIENT_CASH, INSUFFICIENT_QUANTITY, MARKET_CLOSED, INVALID_ORDER }
 
+    /** Positive evidence that the request never reached the HTTP client. Never infer this from a timeout. */
+    final class NotDispatched extends IllegalStateException {
+        public NotDispatched() { super("Order blocked before dispatch"); }
+    }
+
     /** Reconcile by key. Never retry submit or release a reservation on a transport timeout. */
     final class OutcomeUnknown extends RuntimeException {
         public OutcomeUnknown(Throwable cause) { super("Order outcome unknown", cause); }

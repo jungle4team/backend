@@ -7,8 +7,10 @@ import com.stock.api.order.port.OrderGateway;
 import com.stock.api.order.port.OrderGateway.*;
 import com.stock.api.order.port.VirtualBalanceReader;
 import java.time.*;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
 import static com.stock.api.market.stream.MarketDataProvider.KST;
 
 /** Bound to a server-selected virtual trading session. No transport retry or broker routing here. */
@@ -31,9 +33,16 @@ public final class VirtualOrderService {
     private final OrderJournal journal;
     private final OrderGateway gateway;
     private final VirtualBalanceReader balances;
+    private final Consumer<Receipt> receipts;
 
     public VirtualOrderService(Access access, Clock wall, Clock market, OrderJournal journal,
                                OrderGateway gateway, VirtualBalanceReader balances) {
+        this(access, wall, market, journal, gateway, balances, ignored -> {});
+    }
+
+    public VirtualOrderService(Access access, Clock wall, Clock market, OrderJournal journal,
+                               OrderGateway gateway, VirtualBalanceReader balances, Consumer<Receipt> receipts) {
+        this.receipts = receipts;
         this.access = access;
         this.wall = wall;
         this.market = market;
@@ -45,6 +54,7 @@ public final class VirtualOrderService {
     private LocalDate day() { return LocalDate.ofInstant(market.instant(), KST); }
 
     public Entry draft(Terms terms) {
+        Terms.validate(terms);
         var owner = access.requireOwner();
         var draft = OrderDraft.create(owner.userId(), owner.account(), terms, day(), wall.instant());
         var existing = journal.existing(draft.order().key());
@@ -64,6 +74,12 @@ public final class VirtualOrderService {
         var current = journal.get(id);
         current.draft().checkOwner(owner.userId(), owner.account());
         return current;
+    }
+
+    public List<OrderJournal.StatusEvent> events(UUID id) {
+        var owner = access.requireOwner();
+        owned(id, owner);
+        return journal.events(id);
     }
 
     public Entry submit(UUID id, Terms reviewed, boolean confirmed) {
@@ -127,12 +143,37 @@ public final class VirtualOrderService {
             journal.checkFailed(id, CheckFailure.EXPIRED);
             throw new IllegalStateException("Draft expired");
         }
+        Receipt result;
         try {
-            return journal.record(id, gateway.submit(order));
+            result = gateway.submit(order);
         } catch (OutcomeUnknown lost) {
             journal.unknown(id);
-            return owned(id, owner);
+            // Only look up the immutable key. A missing or unavailable receipt never authorizes resubmission.
+            requireSameOwner(owner);
+            Optional<Receipt> recovered;
+            try {
+                recovered = gateway.find(order.key());
+            } catch (OutcomeUnknown unavailable) {
+                // The next explicit read can reconcile the persisted UNKNOWN.
+                return owned(id, owner);
+            }
+            return recovered.map(receipt -> record(id, receipt, Optional.empty()))
+                    .orElseGet(() -> owned(id, owner));
         }
+        return record(id, result, Optional.empty());
+    }
+
+    private Entry record(UUID id, Receipt receipt, Optional<Long> cancelAttempt) {
+        var saved = journal.record(id, receipt, cancelAttempt);
+        // Publish only the durable snapshot. The replay inbox deduplicates by order and execution ID.
+        try {
+            receipts.accept(saved.receipt());
+        } catch (RuntimeException notificationFailure) {
+            // A replay state read replays committed receipts. Do not turn a confirmed order into a failed submit.
+            System.getLogger(VirtualOrderService.class.getName()).log(System.Logger.Level.WARNING,
+                    "Virtual receipt delivery deferred until replay state refresh");
+        }
+        return saved;
     }
 
     private void requireSameOwner(Owner owner) {
@@ -151,7 +192,7 @@ public final class VirtualOrderService {
             case SUBMITTING, UNKNOWN, OPEN, PARTIALLY_FILLED -> {
                 Optional<Long> attempt = current.cancelPending() ? journal.recoverableCancel(id) : Optional.empty();
                 yield gateway.find(current.draft().order().key())
-                        .map(result -> journal.record(id, result, attempt)).orElse(current);
+                        .map(result -> record(id, result, attempt)).orElse(current);
             }
             default -> current;
         };
@@ -166,8 +207,9 @@ public final class VirtualOrderService {
             throw new IllegalStateException("Not cancellable");
         var attempt = journal.beginCancel(id);
         if (attempt.isEmpty()) return owned(id, owner);
+        Receipt result;
         try {
-            return journal.record(id, gateway.cancel(current.draft().order().key()));
+            result = gateway.cancel(current.draft().order().key());
         } catch (OutcomeUnknown lost) {
             journal.cancelUnknown(id, attempt.get());
             return owned(id, owner);
@@ -175,5 +217,6 @@ public final class VirtualOrderService {
             // A fill could have won the race. Read the authoritative state before reporting a conflict.
             return find(id);
         }
+        return record(id, result, Optional.empty());
     }
 }

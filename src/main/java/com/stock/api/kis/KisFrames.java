@@ -6,10 +6,14 @@ import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.model.OrderBook;
 import java.util.Map;
 import java.util.function.Function;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 final class KisFrames {
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    private static final String EXECUTIONS = "H0STCNI0";
 
     record Route(String symbol, Venue venue, Channel channel) {}
 
@@ -48,6 +52,8 @@ final class KisFrames {
     }
 
     interface Receiver {
+        default void executionAck(JsonNode ack) {}
+        default void encrypted(String count, String payload) {}
         void pong(String payload);
         void ack(Channel channel, boolean success);
         default void released(Channel channel) {}
@@ -67,10 +73,18 @@ final class KisFrames {
         String tr = java.util.Arrays.stream(Feed.values())
                 .filter(feed -> feed.venue == route.venue() && feed.channel == route.channel())
                 .findFirst().orElseThrow().name();
+        return subscription(approval, tr, route.symbol(), register);
+    }
+
+    static String executionSubscription(String approval, String htsId) {
+        return subscription(approval, EXECUTIONS, htsId, true);
+    }
+
+    private static String subscription(String approval, String tr, String key, boolean register) {
         return JSON.writeValueAsString(Map.of(
                 "header", Map.of("approval_key", approval, "custtype", "P",
                         "tr_type", register ? "1" : "2", "content-type", "utf-8"),
-                "body", Map.of("input", Map.of("tr_id", tr, "tr_key", route.symbol()))));
+                "body", Map.of("input", Map.of("tr_id", tr, "tr_key", key))));
     }
 
     static void read(String message, String symbol, Receiver receiver) {
@@ -84,11 +98,16 @@ final class KisFrames {
 
     static void routeMarkets(String message, Receiver connection, Function<Route, Receiver> lookup) {
         if (message.startsWith("{")) {
-            var json = JSON.readTree(message);
+            var json = JSON.reader().with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(message);
             var header = json.path("header");
             String tr = header.path("tr_id").asString("");
             if (tr.equals("PINGPONG")) {
                 connection.pong(message);
+                return;
+            }
+            if (EXECUTIONS.equals(tr)) {
+                connection.executionAck(json);
                 return;
             }
             var feed = Feed.byId(tr);
@@ -106,7 +125,12 @@ final class KisFrames {
             return;
         }
         String[] parts = message.split("\\|", 4);
-        if (parts.length != 4 || !"0".equals(parts[0])) return;
+        if (parts.length != 4) return;
+        if ("1".equals(parts[0]) && EXECUTIONS.equals(parts[1])) {
+            connection.encrypted(parts[2], parts[3]);
+            return;
+        }
+        if (!"0".equals(parts[0])) return;
         var feed = Feed.byId(parts[1]);
         if (feed == null) return;
         int count = Integer.parseInt(parts[2]);

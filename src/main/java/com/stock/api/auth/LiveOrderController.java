@@ -1,0 +1,174 @@
+package com.stock.api.auth;
+
+import com.stock.api.common.response.ApiError;
+import com.stock.api.common.response.ApiResponse;
+import com.stock.api.kis.*;
+import com.stock.api.market.model.MarketKey;
+import com.stock.api.order.guard.JdbcLiveActions;
+import com.stock.api.order.guard.JdbcLiveOrderJournal;
+import com.stock.api.order.guard.LiveOrderGuard.Market;
+import com.stock.api.order.guard.LiveOrderGuard.Mode;
+import com.stock.api.order.kis.KisOrder;
+import com.stock.api.order.port.OrderGateway.*;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.time.*;
+import java.util.UUID;
+import javax.sql.DataSource;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.*;
+
+/** An explicit server binding is required even when the feature flag is on. */
+@RestController
+@Profile("local & !prod & !demo & !mock-orders")
+@ConditionalOnProperty(name = "orders.live.enabled", havingValue = "true")
+@RequestMapping("/api/accounts/{accountId}/live-orders")
+public final class LiveOrderController {
+    public interface Rules {
+        default Mode mode() { return Mode.DISABLED; }
+        boolean locked(long userId, BrokerAccount account);
+        Market market(long userId, BrokerAccount account, MarketKey key, long limitOrZero);
+    }
+
+    public record Server(Rules rules, Clock clock, Duration maxAge, KisOrderChannels channels) {}
+    public enum Kind { LIMIT, MARKET, REVISE_LIMIT, REVISE_MARKET, CANCEL }
+    public record Terms(@NotNull UUID clientOrderId, @NotNull LocalDate tradingDay, @NotNull Kind kind,
+                        @NotNull @Pattern(regexp="[0-9A-Z]{6}") String symbol, @NotNull Side side,
+                        @Positive long quantity, @Positive Long limitPrice, UUID originalClientOrderId) {}
+    public record Review(UUID id, long accountId, Terms terms, long riskPrice, Instant expiresAt) {}
+    public record Confirmation(@NotNull Review review, boolean confirmed) {}
+    public record Status(Review review, State state) {}
+
+    private final Server server;
+    private final KisAccountResolver accounts;
+    private final JdbcLiveOrderJournal limits;
+    private final JdbcLiveActions actions;
+    private final KisAuthenticatedClient reads;
+
+    LiveOrderController(Server server, KisAccountResolver accounts, JdbcLiveOrderJournal limits,
+                        DataSource database, KisAuthenticatedClient reads) {
+        this.server = server;
+        this.accounts = accounts;
+        this.limits = limits;
+        this.actions = new JdbcLiveActions(database);
+        this.reads = reads;
+    }
+
+    private final class Request implements KisLiveOrders.Policy {
+        final HttpServletRequest http;
+        final AccountSession login;
+        final BrokerAccount account;
+        final KisLiveActions changes;
+        final KisLiveOrders orders;
+
+        Request(HttpServletRequest http, long accountId) {
+            this.http = http;
+            login = (AccountSession) http.getAttribute(AccountSession.ATTRIBUTE);
+            account = new BrokerAccount(accountId);
+            if (mode() != Mode.LIVE) throw new SecurityException();
+            accounts.requireOwnedAccount(currentUserId(), accountId);
+            changes = new KisLiveActions(this, accounts, actions, server.clock(), server.maxAge(), reads, server.channels());
+            orders = new KisLiveOrders(this, accounts, limits, server.clock(), server.maxAge(), reads, server.channels()::forUser);
+        }
+
+        public long currentUserId() {
+            var session = http.getSession(false);
+            if (session == null || login == null || !login.consented()
+                    || session.getAttribute(AccountSession.ATTRIBUTE) != login) throw new SecurityException();
+            return login.userId();
+        }
+        public Mode mode() { return server.rules().mode(); }
+        public boolean tradingLocked(long userId, BrokerAccount target) {
+            return !account.equals(target) || server.rules().locked(userId, target);
+        }
+        public Market market(long userId, BrokerAccount target, MarketKey key, long price) {
+            return server.rules().market(userId, target, key, price);
+        }
+
+        KisLiveActions.View load(UUID id) {
+            var view = changes.find(id);
+            if (!account.equals(view.review().command().key().account())) throw new SecurityException();
+            return view;
+        }
+    }
+
+    @PostMapping("/drafts")
+    ApiResponse<Status> draft(HttpServletRequest http, @PathVariable long accountId, @Valid @RequestBody Terms terms) {
+        var request = new Request(http, accountId);
+        var key = new Key(request.account, terms.clientOrderId());
+        var day = terms.tradingDay();
+        long qty = terms.quantity();
+        boolean limit = terms.kind() == Kind.LIMIT || terms.kind() == Kind.REVISE_LIMIT;
+        boolean change = terms.kind() != Kind.LIMIT && terms.kind() != Kind.MARKET;
+        if (limit != (terms.limitPrice() != null) || change != (terms.originalClientOrderId() != null))
+            throw new IllegalArgumentException();
+        if (terms.kind() == Kind.LIMIT) {
+            var order = new LimitOrder(key, terms.symbol(), day, terms.side(), terms.limitPrice(), qty);
+            return response(request.load(request.orders.draft(order).id()));
+        }
+        if (!change) return response(request.changes.draft(new KisOrder.Cash(key, day, terms.symbol(),
+                terms.side(), KisOrder.Market.INSTANCE, qty)));
+        var original = new Key(request.account, terms.originalClientOrderId());
+        var parent = actions.find(request.currentUserId(), original).orElseThrow(SecurityException::new);
+        if (!terms.symbol().equals(parent.symbol()) || terms.side() != parent.side()) throw new IllegalArgumentException();
+        return response(request.changes.draft(terms.kind() == Kind.CANCEL
+                ? new KisOrder.Cancel(key, day, original, qty)
+                : new KisOrder.Revise(key, day, original,
+                    limit ? new KisOrder.Limit(terms.limitPrice()) : KisOrder.Market.INSTANCE, qty)));
+    }
+
+    @GetMapping("/{id}")
+    ApiResponse<Status> get(HttpServletRequest http, @PathVariable long accountId, @PathVariable UUID id) {
+        return response(new Request(http, accountId).load(id));
+    }
+
+    @PostMapping("/{id}/submit")
+    ApiResponse<Status> submit(HttpServletRequest http, @PathVariable long accountId,
+                               @PathVariable UUID id, @Valid @RequestBody Confirmation input) {
+        var request = new Request(http, accountId);
+        var saved = request.load(id);
+        if (!input.confirmed() || saved.state() != State.DRAFT || !response(saved).data().review().equals(input.review()))
+            throw new IllegalStateException();
+        if (saved.review().command() instanceof KisOrder.Cash cash && cash.price() instanceof KisOrder.Limit price) {
+            request.orders.submit(id, new LimitOrder(cash.key(), cash.symbol(), cash.tradingDay(), cash.side(),
+                    price.won(), cash.quantity()), true);
+            return response(request.load(id));
+        }
+        return response(request.changes.submit(saved.review(), true));
+    }
+
+    private static ApiResponse<Status> response(KisLiveActions.View view) {
+        var review = view.review();
+        var command = review.command();
+        var price = command instanceof KisOrder.Cash cash ? cash.price() :
+                command instanceof KisOrder.Revise revise ? revise.price() : null;
+        Long limit = price instanceof KisOrder.Limit l ? l.won() : null;
+        Kind kind = command instanceof KisOrder.Cancel ? Kind.CANCEL :
+                command instanceof KisOrder.Revise ? (limit == null ? Kind.REVISE_MARKET : Kind.REVISE_LIMIT) :
+                limit == null ? Kind.MARKET : Kind.LIMIT;
+        var terms = new Terms(command.key().clientOrderId(), command.tradingDay(), kind, review.symbol(),
+                review.side(), command.quantity(), limit,
+                command instanceof KisOrder.Change change ? change.original().clientOrderId() : null);
+        long account = ((BrokerAccount) command.key().account()).id();
+        return new ApiResponse<>(new Status(new Review(review.id(), account, terms, review.riskPrice(), review.expiresAt()), view.state()));
+    }
+
+    @ExceptionHandler(OutcomeUnknown.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    ApiError unknown() { return new ApiError(409, "OUTCOME_UNKNOWN", "접수 여부를 확인 중입니다. 다시 전송하지 마세요."); }
+
+    @ExceptionHandler(SecurityException.class)
+    @ResponseStatus(HttpStatus.FORBIDDEN)
+    ApiError denied() { return new ApiError(403, "FORBIDDEN", "주문 권한을 확인해 주세요."); }
+
+    @ExceptionHandler(IllegalStateException.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    ApiError conflict() { return new ApiError(409, "ORDER_UNAVAILABLE", "주문 상태와 조건을 확인해 주세요."); }
+
+    @ExceptionHandler({IllegalArgumentException.class, ArithmeticException.class})
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    ApiError invalid() { return new ApiError(400, "INVALID_TERMS", "주문 조건을 확인해 주세요."); }
+}

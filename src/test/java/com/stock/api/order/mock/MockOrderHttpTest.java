@@ -1,6 +1,8 @@
 package com.stock.api.order.mock;
 
 import com.stock.api.order.port.OrderGateway.*;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
 import com.stock.api.order.port.VirtualBalanceReader.Balance;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -28,6 +30,27 @@ class MockOrderHttpTest extends VirtualOrderGatewayContract {
     @AfterEach void stop() {
         if (client != null) client.close();
         if (server != null) server.close();
+    }
+
+    @Test void malformedSuccessCannotBeTreatedAsAnInvalidDraftOrRetriedMutation() throws Exception {
+        var endpoint = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 1);
+        endpoint.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(200, 2);
+                exchange.getResponseBody().write(new byte[]{'{', '}'});
+            }
+        });
+        endpoint.start();
+        try (var malformed = new MockOrderClient(endpoint.getAddress().getPort(), token)) {
+            var key = new Key(account, UUID.randomUUID());
+            var order = new LimitOrder(key, "005930", DAY, Side.BUY, 100, 1);
+            assertThrows(OutcomeUnknown.class, () -> malformed.submit(order));
+            assertThrows(OutcomeUnknown.class, () -> malformed.find(key));
+            assertThrows(OutcomeUnknown.class, () -> malformed.cancel(key));
+        } finally {
+            endpoint.stop(0);
+        }
     }
 
     @Test void wrongTokenDeniedAndOfflineSubmitHasUnknownOutcome() {

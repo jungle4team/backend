@@ -226,7 +226,7 @@ class OrderIntegrationTest implements Checks, LiveOrderJournal, KisOrderTranspor
         var id = entry.draft().id();
         when(journal.get(id)).thenReturn(entry);
         when(journal.claim(id, NOW)).thenReturn(true);
-        when(journal.record(eq(id), any())).thenAnswer(i ->
+        when(journal.record(eq(id), any(), eq(Optional.empty()))).thenAnswer(i ->
                 new OrderJournal.Entry(entry.draft(), State.OPEN, i.getArgument(1), false));
         assertEquals(State.OPEN, service.submit(id, terms, true).receipt().state());
         assertEquals(0, virtual.balance(owner.account()).availableCash());

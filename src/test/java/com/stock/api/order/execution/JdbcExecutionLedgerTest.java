@@ -60,7 +60,8 @@ class JdbcExecutionLedgerTest {
         db = new JdbcTemplate(isolated);
         var orders = new ClassPathResource("db/migration/V5__live_orders.sql");
         new ResourceDatabasePopulator(orders,
-                new ClassPathResource("db/migration/V6__live_executions.sql")).execute(isolated);
+                new ClassPathResource("db/migration/V6__live_executions.sql"),
+                new ClassPathResource("db/migration/V10__live_order_actions.sql")).execute(isolated);
         seed(DAY, FIRST);
     }
 
@@ -97,6 +98,22 @@ class JdbcExecutionLedgerTest {
 
     private int count(String table) {
         return db.queryForObject("SELECT count(*) FROM " + table, Integer.class);
+    }
+
+    @Test void marketEstimateDoesNotConstrainFillsAndRevisionsRequireTheCorrectParent() {
+        db.update("UPDATE live_orders SET limit_price=NULL,action_kind='MARKET',market_risk_price=70000");
+        var notice = new Notice(FIRST, "00", Event.FILL, LocalTime.of(9, 15), 3, 71000);
+        open(collect, row(FIRST, 3, 0, 0)).onNotice(notice);
+        seed(DAY, SECOND);
+        db.update("""
+                UPDATE live_orders SET action_kind='REVISE',
+                    original_id=(SELECT id FROM live_orders WHERE broker_order_no=?) WHERE broker_order_no=?
+                """, FIRST.id().number(), SECOND.id().number());
+        var first = row(FIRST, 3, 0, 0);
+        var second = row(SECOND, 2, 0, 0);
+        assertThrows(IllegalStateException.class, () -> open(collect, first, second).refresh());
+        open(collect, first, second.replace("0000000000", FIRST.id().number())).refresh();
+        assertEquals(List.of(3L, 2L), alerts.stream().map(a -> a.key().cumulative()).toList());
     }
 
     @Test void partialFillThenCancelIsCumulativeAndNeverInventsPrices() {

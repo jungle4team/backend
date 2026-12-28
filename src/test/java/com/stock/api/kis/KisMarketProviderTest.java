@@ -1,16 +1,34 @@
 package com.stock.api.kis;
 
+import com.stock.api.auth.KisAccountResolver;
 import com.stock.api.kis.KisChartSubscription.BookState;
+import com.stock.api.market.candle.CandleStore;
+import com.stock.api.market.candle.CandleTimeline;
+import com.stock.api.market.candle.MinuteCandle;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.recovery.MarketRecovery.*;
 import com.stock.api.market.stream.*;
 import com.stock.api.market.subscription.MarketGap;
+import com.stock.api.order.execution.KisExecutions.Scope;
+import com.stock.api.order.port.OrderGateway.BrokerAccount;
 import java.net.http.WebSocket;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import java.time.Duration;
+import java.time.LocalTime;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 import static com.stock.api.market.stream.MarketFixture.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -223,18 +241,109 @@ class KisMarketProviderTest {
         assertEquals(second, ((MarketEvent.Trade) received.getLast()).key());
     }
 
-    @Test void rejectedSubscriptionAndSilenceRetireTheSocket() {
+    private void advance(long elapsedMs) {
+        ms.addAndGet(elapsedMs);
+        clock.advanceTo(clock.instant().plusMillis(elapsedMs));
+        feed.tick();
+    }
+
+    private void currentFrame(boolean trade, long volume) {
+        var time = java.time.format.DateTimeFormatter.ofPattern("HHmmss").withZone(KST).format(clock.instant());
+        peers.getLast().onText(sockets.getLast(), frame("005930", trade, volume).replace("090001", time), true);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0, 90_000})
+    void detectsForcedCloseOrSilenceAndWaitsForBothRecoveredChannels(long detectionMs, TestReporter report) {
+        var trades = feed.acquire(TRADES);
+        feed.acquire(key(Venue.KRX, Channel.BOOK));
+        feed.tick();
+        pair("005930", true);
+        currentFrame(true, 101);
+        currentFrame(false, 0);
+        long old = ((MarketEvent.Trade) received.getFirst()).generation();
+        assertTrue(trades.canEvaluate(old));
+        var start = clock.instant();
+        long origin = ms.get();
+        if (detectionMs == 0) peers.getFirst().onClose(sockets.getFirst(), 1011, "fixture");
+        else {
+            advance(detectionMs - 1);
+            verify(sockets.getFirst(), never()).abort();
+            advance(1);
+        }
+        var gap = assertInstanceOf(MarketGap.class, received.getLast());
+        assertEquals(start.plusMillis(detectionMs), gap.detectedAt());
+        assertFalse(trades.isCurrent(old));
+        when(client.snapshot(eq(SAMSUNG), any(), any(), any())).thenReturn(CompletableFuture.completedFuture(101L));
+        advance(999);
+        assertEquals(1, peers.size());
+        advance(1);
+        assertEquals(2, peers.size());
+        pair("005930", true);
+        clock.advanceTo(clock.instant().plusMillis(700));
+        long acknowledged = ms.get() - origin;
+        assertEquals(detectionMs + 1700, acknowledged);
+        peers.getFirst().onText(sockets.getFirst(), frame("005930", true, 102), true);
+        assertSame(gap, received.getLast());
+        currentFrame(true, 102);
+        var restored = assertInstanceOf(MarketEvent.Trade.class, received.getLast());
+        assertFalse(trades.canEvaluate(restored.generation()));
+        advance(250);
+        currentFrame(false, 0);
+        assertTrue(trades.canEvaluate(restored.generation()));
+        assertEquals(detectionMs + 1950, ms.get() - origin);
+        assertEquals(start.plusMillis(detectionMs + 1950), clock.instant());
+        report.publishEntry("virtualMillis", "detected=" + detectionMs + ", subscribed=" + acknowledged
+                + ", ready=" + (ms.get() - origin));
+    }
+
+    @Test void missingBookExpiresWithoutReconnectingWhileTradesContinue() {
+        var trades = feed.acquire(TRADES);
+        feed.acquire(key(Venue.KRX, Channel.BOOK));
+        feed.tick();
+        pair("005930", true);
+        currentFrame(true, 101);
+        currentFrame(false, 0);
+        long generation = ((MarketEvent.Trade) received.getFirst()).generation();
+        advance(9_999);
+        currentFrame(true, 102);
+        assertTrue(trades.canEvaluate(generation));
+        advance(1);
+        assertFalse(trades.canEvaluate(generation));
+        assertTrue(trades.isCurrent(generation));
+        advance(250);
+        currentFrame(false, 0);
+        assertTrue(trades.canEvaluate(generation));
+        verify(sockets.getFirst(), never()).abort();
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0, 12_000})
+    void rejectedOrUnansweredSubscriptionIsRetried(long timeoutMs) {
         feed.acquire(TRADES);
         feed.tick();
         feed.tick();
         sent.remove();
-        peers.getFirst().onText(sockets.getFirst(), """
-                {"header":{"tr_id":"H0STCNT0"},"body":{"rt_cd":"1"}}
-                """, true);
+        if (timeoutMs == 0) {
+            peers.getFirst().onText(sockets.getFirst(), """
+                    {"header":{"tr_id":"H0STCNT0"},"body":{"rt_cd":"1"}}
+                    """, true);
+        } else {
+            advance(timeoutMs - 1);
+            verify(sockets.getFirst(), never()).abort();
+            advance(1);
+        }
         verify(sockets.getFirst()).abort();
-        ms.addAndGet(1000);
-        feed.tick();
+        long rejectedAt = ms.get();
+        assertEquals(timeoutMs, rejectedAt);
+        advance(999);
+        assertEquals(1, peers.size());
+        advance(1);
         ack("005930", true);
+        clock.advanceTo(clock.instant().plusMillis(350));
+        assertEquals(1350, ms.get() - rejectedAt);
+        currentFrame(true, 101);
+        assertEquals(Freshness.FRESH, assertInstanceOf(MarketEvent.Trade.class, received.getLast()).status().freshness());
         ms.addAndGet(90_000);
         feed.tick();
         verify(sockets.getLast()).abort();
@@ -507,11 +616,15 @@ class KisMarketProviderTest {
     }
 
     private void sendBook(Venue venue, boolean valid) {
+        sendBook(venue, valid, "090001");
+    }
+
+    private void sendBook(Venue venue, boolean valid, String time) {
         int width = switch (venue) { case KRX -> 63; case NXT -> 62; case INTEGRATED -> 66; };
         String tr = switch (venue) { case KRX -> "H0STASP0"; case NXT -> "H0NXASP0"; case INTEGRATED -> "H0UNASP0"; };
         String[] row = new String[width];
         Arrays.fill(row, "0");
-        row[0] = "005930"; row[1] = "090001";
+        row[0] = "005930"; row[1] = time;
         row[3] = valid ? "101" : "0"; row[13] = "99"; row[23] = "10"; row[33] = "10";
         if (venue == Venue.KRX) row[62] = "2";
         peers.getLast().onText(sockets.getLast(), "0|" + tr + "|001|" + String.join("^", row), true);
@@ -570,6 +683,130 @@ class KisMarketProviderTest {
         assertEquals(1, peers.size());
         chart.close();
         verify(sockets.getFirst()).abort();
+    }
+
+    @Test void accountBoundChartsPersistRecoveredBarsOffSocketAndRespectRevocation() {
+        var active = new AtomicBoolean(true);
+        var loggedIn = new AtomicBoolean(true);
+        var store = mock(CandleStore.class);
+        var repair = mock(CandleTimeline.HistoryRepair.class);
+        when(store.source()).thenReturn(MarketDataProvider.Source.REPLAY);
+        assertThrows(IllegalArgumentException.class, () -> feed.bindCharts(42, active::get, store, repair));
+        when(store.source()).thenReturn(MarketDataProvider.Source.LIVE);
+        assertThrows(IllegalStateException.class, () -> feed.bindCharts(99, active::get, store, repair));
+        var charts = feed.bindCharts(42, active::get, store, repair);
+        assertTrue(charts.scope(99, loggedIn::get).isEmpty());
+        var scope = charts.scope(42, loggedIn::get).orElseThrow();
+        var start = LocalTime.of(9, 0);
+        var bar = new MinuteCandle(SAMSUNG, start, 98, 100, 98, 100, 2, MinuteCandle.State.CONFIRMED);
+        var socketThread = Thread.currentThread();
+        when(repair.load(SAMSUNG, start, start)).thenAnswer(call -> {
+            assertNotSame(socketThread, Thread.currentThread());
+            return Optional.of(new CandleTimeline.Repair(List.of(bar), 101));
+        });
+        when(store.before(SAMSUNG, Optional.empty(), 200)).thenReturn(List.of(bar));
+        try (var chart = scope.openChart().apply(SAMSUNG)) {
+            feed.tick();
+            for (int i = 0; i < 4; i++) ack("005930", true);
+            sendTrade(Venue.KRX, 101);
+            clock.advanceTo(OPEN.plusSeconds(62));
+            verify(store, timeout(4000)).replace(SAMSUNG, start, start, List.of(bar));
+            assertEquals(List.of(bar), scope.history().before(SAMSUNG, Optional.empty(), 200));
+            loggedIn.set(false);
+            assertFalse(scope.authorized().getAsBoolean());
+            assertThrows(IllegalStateException.class, () -> scope.history().before(SAMSUNG, Optional.empty(), 200));
+            assertThrows(IllegalStateException.class, () -> scope.openChart().apply(SAMSUNG));
+            assertTrue(charts.scope(42, () -> true).isPresent());
+            active.set(false);
+            assertTrue(charts.scope(42, () -> true).isEmpty());
+        }
+        active.set(true);
+        feed.close();
+        assertTrue(charts.scope(42, () -> true).isEmpty());
+    }
+
+    @Test void twoSymbolsAcrossMinuteBoundaryRecoverSixCandlesWithoutMixingLateFrames() {
+        var nxt = key(Venue.NXT, Channel.TRADE);
+        var retired = new CompletableFuture<Long>();
+        when(client.snapshot(eq(nxt.market()), any(), any(), any()))
+                .thenReturn(retired).thenReturn(CompletableFuture.completedFuture(100L));
+        var first = chart(9);
+        assertFalse(retired.isDone());
+        verify(client).snapshot(eq(nxt.market()), any(), any(), any());
+        var other = feed.openChart(second.market());
+        for (int i = 0; i < 4; i++) ack("000660", true);
+        peers.getFirst().onClose(sockets.getFirst(), 1011, "fixture");
+        advance(1000);
+        for (var symbol : List.of("005930", "000660")) {
+            for (int i = 0; i < 4; i++) ack(symbol, true);
+        }
+        int before = received.size();
+        retired.complete(999L);
+        peers.getFirst().onText(sockets.getFirst(), frame("005930", true, 101), true);
+        assertEquals(before, received.size());
+        var store = mock(CandleStore.class);
+        when(store.source()).thenReturn(MarketDataProvider.Source.LIVE);
+        var timelines = new LinkedHashMap<MarketKey, CandleTimeline>();
+        var prices = new LinkedHashMap<MarketKey, Integer>();
+        for (var symbol : List.of("005930", "000660")) {
+            for (var venue : Venue.values()) prices.put(new MarketKey(symbol, venue, DAY), 100 + prices.size() * 10);
+        }
+        // Each of the six series has distinct prices and a REST-only trade in the closed minute.
+        var repair = new KisMinuteRepair(clock, (market, cursor) -> {
+            int p = prices.get(market);
+            return new ObjectMapper().readTree("""
+                {"rt_cd":"0","output1":{"acml_vol":"103"},"output2":[
+                 {"stck_bsop_date":"20261224","stck_cntg_hour":"090100","cntg_vol":"2"},
+                 {"stck_bsop_date":"20261224","stck_cntg_hour":"090000","cntg_vol":"2",
+                  "stck_oprc":"%d","stck_hgpr":"%d","stck_lwpr":"%d","stck_prpr":"%d"}]}
+                """.formatted(p - 1, p, p - 1, p));
+        });
+        for (var market : prices.keySet()) {
+            var series = new CandleTimeline(market, MarketDataProvider.Source.LIVE, clock, Duration.ZERO, repair, store);
+            series.gap(OPEN.plusSeconds(55));
+            timelines.put(market, series);
+        }
+        int secondsFromOpen = 59;
+        for (var selection : List.of(Venue.NXT, Venue.INTEGRATED, Venue.KRX)) {
+            clock.advanceTo(OPEN.plusSeconds(secondsFromOpen));
+            String time = java.time.format.DateTimeFormatter.ofPattern("HHmmss").withZone(KST).format(clock.instant());
+            assertEquals(BookState.WAITING, first.select(selection).state());
+            ack("005930", true);
+            sendBook(selection, true, time);
+            assertEquals(selection, first.view().book().orElseThrow().key().market().venue());
+            ack("005930", false);
+            for (var market : prices.keySet()) {
+                var tr = switch (market.venue()) {
+                    case KRX -> "H0STCNT0";
+                    case INTEGRATED -> "H0UNCNT0";
+                    case NXT -> "H0NXCNT0";
+                };
+                int offset = secondsFromOpen - 59;
+                var message = frame(market.symbol(), true, 101 + offset).replace("H0STCNT0", tr)
+                        .replace("090001", time).replace("^100^", "^" + (prices.get(market) + offset) + "^");
+                int count = received.size();
+                peers.getLast().onText(sockets.getLast(), message, true);
+                peers.getLast().onText(sockets.getLast(), message, true);
+                assertEquals(count + 1, received.size());
+                var trade = assertInstanceOf(MarketEvent.Trade.class, received.getLast());
+                assertEquals(market, trade.key().market());
+                assertEquals(market.symbol().equals("005930"), first.accepts(trade));
+                assertEquals(market.symbol().equals("000660"), other.accepts(trade));
+                timelines.get(market).accept(trade);
+            }
+            secondsFromOpen++;
+        }
+        var start = LocalTime.of(9, 0);
+        for (var market : prices.keySet()) {
+            var series = timelines.get(market);
+            assertTrue(series.advance());
+            int p = prices.get(market);
+            verify(store).replace(market, start, start, List.of(new MinuteCandle(market, start,
+                    p - 1, p, p - 1, p, 2, MinuteCandle.State.CONFIRMED)));
+            assertEquals(new MinuteCandle(market, start.plusMinutes(1), p + 1, p + 2, p + 1, p + 2, 2,
+                    MinuteCandle.State.PROVISIONAL), series.preview(start.plusMinutes(1)).orElseThrow());
+        }
+        assertEquals(2, peers.size());
     }
 
     @Test void tabAndOrderReferencesSurviveChartSwitchAndTabClosure() {
@@ -699,5 +936,190 @@ class KisMarketProviderTest {
         assertTrue(lease.canEvaluate(original.generation()));
         verify(client, times(3)).snapshot(any(), any(), any(), any());
         assertEquals(1, peers.size());
+    }
+
+    private static final String IV = "0123456789abcdef", KEY = "a".repeat(32);
+    private static final KisCredentials CREDENTIALS =
+            new KisCredentials("REAL", "key", "secret", "12345678", "01", "testHts");
+
+    private KisExecutionSession session(long accountId) {
+        var session = mock(KisExecutionSession.class);
+        when(session.scope()).thenReturn(new Scope(new BrokerAccount(accountId), DAY));
+        return session;
+    }
+
+    private void receive(String frame) {
+        peers.getLast().onText(sockets.getLast(), frame, true);
+    }
+
+    private String noticeAck(String hts, String key) {
+        return """
+                {"header":{"tr_id":"H0STCNI0","tr_key":"%s","encrypt":"Y"},
+                "body":{"rt_cd":"0","msg_cd":"OPSP0000","output":{"key":"%s","iv":"%s"}}}
+                """.formatted(hts, key, IV);
+    }
+
+    private String encrypted(String key, String count, String text) throws Exception {
+        var cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "AES"),
+                new IvParameterSpec(IV.getBytes(StandardCharsets.UTF_8)));
+        return "1|H0STCNI0|" + count + "|" +
+                Base64.getEncoder().encodeToString(cipher.doFinal(text.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test void noticesShareOneSocketAndOneSlotAndOnlyDecryptedRowsReachSession() throws Exception {
+        var session = session(42);
+        feed.bindExecutions(CREDENTIALS, session, () -> true);
+        feed.acquire(TRADES);
+        feed.acquire(second);
+        feed.acquire(key(Venue.KRX, Channel.BOOK));
+        assertThrows(KisMarketProvider.CapacityExceeded.class, () -> feed.acquire(key(Venue.NXT, Channel.TRADE)));
+        feed.tick();
+        feed.tick();
+        var request = new ObjectMapper().readTree(sent.remove());
+        assertEquals("test", request.at("/header/approval_key").asString());
+        assertEquals("H0STCNI0", request.at("/body/input/tr_id").asString());
+        assertEquals("testHts", request.at("/body/input/tr_key").asString());
+        var one = "첫째" + "^0".repeat(25);
+        var two = "둘째" + "^1".repeat(25);
+        var batch = encrypted(KEY, "002", one + "^" + two + "^");
+        receive(batch);
+        receive(noticeAck("wrong", KEY));
+        receive(batch);
+        receive(noticeAck("testHts", KEY));
+        receive("1|H0STCNI0|001|invalid!");
+        receive("0|H0STCNI0|001|" + one);
+        receive(batch.replace("CNI0", "CNI9"));
+        receive(batch.replace("|002|", "|001|"));
+        peers.getLast().onText(sockets.getLast(), batch.substring(0, 20), false);
+        receive(batch.substring(20));
+        verify(session, timeout(2000)).onNotice(two);
+        verify(session, times(2)).onNotice(any());
+        verify(session).onNotice(one);
+        assertTrue(received.isEmpty());
+        ack("005930", true);
+        assertEquals(1, peers.size());
+        feed.close();
+        verify(session, timeout(2000)).close();
+    }
+
+    @Test void rejectedPrivateAckDoesNotBlockQuotesOrRecoveryAndLateKeysCannotCrossConnections() throws Exception {
+        var session = session(42);
+        var active = new AtomicBoolean(true);
+        feed.bindExecutions(CREDENTIALS, session, active::get);
+        feed.acquire(TRADES);
+        feed.tick();
+        feed.tick();
+        sent.remove();
+        receive(noticeAck("testHts", "short"));
+        var row = "old" + "^0".repeat(25);
+        var old = encrypted(KEY, "001", row);
+        receive(old);
+        ack("005930", true);
+        verify(session, timeout(2000)).refresh();
+        ms.addAndGet(30_000);
+        feed.tick();
+        assertTrue(sent.remove().contains("H0STCNI0"));
+        verify(session, timeout(2000).atLeast(2)).refresh();
+        receive(noticeAck("testHts", KEY));
+        var oldPeer = peers.getLast();
+        var oldSocket = sockets.getLast();
+        oldPeer.onError(oldSocket, new RuntimeException());
+        ms.addAndGet(1_000);
+        feed.tick();
+        feed.tick();
+        assertTrue(sent.remove().contains("H0STCNI0"));
+        oldPeer.onText(oldSocket, noticeAck("testHts", KEY), true);
+        oldPeer.onText(oldSocket, old, true);
+        receive(old);
+        var current = "b".repeat(32);
+        receive(noticeAck("testHts", current));
+        receive(old);
+        var next = "new" + "^1".repeat(25);
+        receive(encrypted(current, "001", next));
+        verify(session, timeout(2000)).onNotice(next);
+        verify(session, never()).onNotice(row);
+        active.set(false);
+        receive(encrypted(current, "001", row));
+        feed.tick();
+        verify(sockets.getLast()).abort();
+        feed.close();
+        verify(session, timeout(2000)).close();
+        verify(session, times(1)).onNotice(any());
+    }
+
+    @Test void blockedRecoveryAndFullQueueNeverRunDatabaseWorkOnSocketOrReplayObsoleteKeys() throws Exception {
+        var session = session(42);
+        var entered = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        when(session.refresh()).thenAnswer(i -> {
+            entered.countDown();
+            resume.await(5, TimeUnit.SECONDS);
+            return null;
+        });
+        feed.bindExecutions(CREDENTIALS, session, () -> true);
+        feed.tick();
+        try {
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            feed.tick();
+            sent.remove();
+            receive(noticeAck("testHts", KEY));
+            var old = encrypted(KEY, "001", "old" + "^0".repeat(25));
+            for (int i = 0; i < 100; i++) receive(old);
+            peers.getLast().onError(sockets.getLast(), new RuntimeException());
+        } finally {
+            resume.countDown();
+        }
+        ms.addAndGet(1_000);
+        feed.tick();
+        feed.tick();
+        receive(noticeAck("testHts", KEY));
+        var next = "fresh" + "^1".repeat(25);
+        receive(encrypted(KEY, "001", next));
+        verify(session, timeout(2000)).onNotice(next);
+        verify(session, times(1)).onNotice(any());
+    }
+
+    @Test void bindingRejectsAnotherAccountOrCredentialBeforeOpeningSocket() {
+        assertThrows(IllegalStateException.class, () -> feed.bindExecutions(CREDENTIALS, session(43), () -> true));
+        var other = new KisCredentials("REAL", "other", "secret", "12345678", "01", "testHts");
+        assertThrows(IllegalStateException.class, () -> feed.bindExecutions(other, session(42), () -> true));
+        feed.tick();
+        verify(client, never()).connect(any());
+    }
+
+    @Test void attachmentChecksStoredHtsAndRequiresAnActiveOwner() {
+        var resolver = mock(KisAccountResolver.class);
+        var vault = mock(KisVault.class);
+        var owner = new KisVault.Owner(7, UUID.randomUUID());
+        var sealed = new KisVault.Sealed(1, new byte[12], new byte[16], new byte[32]);
+        when(resolver.requireOwnedAccount(7, 42)).thenReturn(new KisAccountResolver.Authorized(owner, sealed));
+        when(vault.open(owner, sealed)).thenReturn(CREDENTIALS);
+        var reads = mock(KisAuthenticatedClient.class);
+        var attachment = new KisExecutionAttachment(resolver, vault, reads, new ObjectMapper(),
+                received::add, mock(DataSource.class));
+        assertThrows(SecurityException.class, () -> attachment.attach(7, 42, feed, "changed", () -> true));
+        attachment.attach(7, 42, feed, "testHts", () -> false);
+        feed.tick();
+        verifyNoInteractions(reads);
+        verify(client, never()).connect(any());
+    }
+
+    @Test void tradingDayChangeStopsPrivateProcessingAndRestRefresh() throws Exception {
+        var session = session(42);
+        feed.bindExecutions(CREDENTIALS, session, () -> true);
+        feed.tick();
+        feed.tick();
+        verify(session, timeout(2000)).refresh();
+        receive(noticeAck("testHts", KEY));
+        clock.advanceTo(OPEN.plus(Duration.ofDays(1)));
+        receive(encrypted(KEY, "001", "late" + "^1".repeat(25)));
+        ms.addAndGet(31_000);
+        feed.tick();
+        verify(sockets.getLast()).abort();
+        feed.close();
+        verify(session, timeout(2000)).close();
+        verify(session, never()).onNotice(any());
+        verify(session).refresh();
     }
 }

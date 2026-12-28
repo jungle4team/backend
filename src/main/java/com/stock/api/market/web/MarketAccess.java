@@ -17,6 +17,8 @@ import java.util.function.Function;
 public interface MarketAccess {
     Optional<Scope> authorize(Principal principal);
 
+    default void release(Scope scope) {}
+
     record Scope(long accountId, Source source, LocalDate tradingDay, Clock marketClock,
                  long channelMs, Function<MarketKey, KisChartSubscription> openChart,
                  CandleHistory history, BooleanSupplier authorized) {
