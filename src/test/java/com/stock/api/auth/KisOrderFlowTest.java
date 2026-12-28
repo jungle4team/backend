@@ -12,6 +12,8 @@ import com.stock.api.order.execution.ExecutionRecovery;
 import com.stock.api.order.guard.JdbcLiveOrderJournal;
 import com.stock.api.order.guard.JdbcLiveActions;
 import com.stock.api.order.kis.KisOrder;
+import com.stock.api.order.kis.KisOrderAdapter;
+import com.stock.api.order.kis.KisOrderTransport.Reference;
 import com.stock.api.order.guard.LiveOrderGuard.*;
 import com.stock.api.order.guard.LiveOrderSender;
 import com.stock.api.order.persistence.JdbcLiveInbox;
@@ -192,6 +194,17 @@ class KisOrderFlowTest {
         return String.join("^", fields);
     }
 
+    private void receiptNotice(String number, String original, int quantity, String acceptance) throws Exception {
+        String[] fields = new String[26];
+        Arrays.fill(fields, "");
+        fields[1]="0012345601"; fields[2]=number; fields[3]=original;
+        fields[4]="02"; fields[8]="0001A0"; fields[11]="100001"; fields[12]="0";
+        fields[13]="1"; fields[14]=acceptance; fields[15]="00012"; fields[16]=Integer.toString(quantity);
+        try (var stream = session(owner)) {
+            stream.onNotice(String.join("^", fields));
+        }
+    }
+
     private org.springframework.test.web.servlet.ResultActions recover(UUID id) throws Exception {
         var login = new AccountSession(owner, true);
         var session = new MockHttpSession();
@@ -356,8 +369,11 @@ class KisOrderFlowTest {
         kis.reply(200, parentPage(filled, canceled), "E");
     }
 
-    @Test void outsideCancellationAndParentFillsCannotConfirmAnInterruptedRevision() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void outsideCancellationAndParentFillsCannotConfirmAnInterruptedRevision(boolean confirmed) throws Exception {
         var id = interruptedRevision(2, 8);
+        if (confirmed) receiptNotice("0000000008", "0000000007", 2, "2");
         var actions = new JdbcLiveActions(database);
         var parent = actions.find(owner, order.key()).orElseThrow();
         revisedRows(2, 2);
@@ -370,16 +386,80 @@ class KisOrderFlowTest {
         assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ")));
     }
 
-    @Test void onlyNewTransfersCountOnceEvenIfTheParentUpdatedBeforeRecovery() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void onlyNewTransfersCountOnceEvenIfTheParentUpdatedBeforeRecovery(boolean confirmed) throws Exception {
         var id = interruptedRevision(2, 8);
+        if (confirmed) receiptNotice("0000000008", "0000000007", 2, "2");
+        assertEquals(confirmed ? 1 : 0, noticeCount(id));
         observeParent(0, 4);
         revisedRows(0, 4);
-        recover(id).andExpect(jsonPath("$.data.state").value("FILLED"));
+        recover(id).andExpect(jsonPath("$.data.state").value("FILLED"))
+                .andExpect(jsonPath("$.data.manualReviewRequired").value(false));
         recover(id).andExpect(jsonPath("$.data.state").value("FILLED"));
         var actions = new JdbcLiveActions(database);
         assertEquals(6, actions.remaining(actions.find(owner, order.key()).orElseThrow()));
         assertEquals(1, inbox.list(owner, account).size());
         assertEquals(1, db.queryForObject("SELECT count(*) FROM live_executions WHERE order_id=?", Integer.class, id));
+        assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ")));
+    }
+
+    @Test void newOrderConfirmationDoesNotUseTheChangeRecoveryRule() throws Exception {
+        var draft = service.draft(order);
+        assertTrue(journal.claim(draft, NOW));
+        failOpenAfterReceipt(draft.id());
+        receiptNotice("0000000007", "", 10, "2");
+        assertEquals(1, noticeCount(draft.id()));
+        kis.reply(200, page("00012", 10), "D");
+        recover(draft.id()).andExpect(jsonPath("$.data.state").value("UNKNOWN"))
+                .andExpect(jsonPath("$.data.manualReviewRequired").value(true));
+        assertTrue(inbox.list(owner, account).isEmpty());
+    }
+
+    @Test void confirmationCannotOverrideUnknownNoticeOnTheSameRevision() throws Exception {
+        var id = interruptedRevision(2, 8);
+        receiptNotice("0000000008", "0000000007", 2, "2");
+        receiptNotice("0000000008", "0000000007", 2, "9");
+        assertEquals(2, noticeCount(id));
+        revisedRows(0, 4);
+        recover(id).andExpect(jsonPath("$.data.state").value("UNKNOWN"))
+                .andExpect(jsonPath("$.data.manualReviewRequired").value(true));
+        var actions = new JdbcLiveActions(database);
+        assertEquals(0, actions.remaining(actions.find(owner, order.key()).orElseThrow()));
+        assertTrue(inbox.list(owner, account).isEmpty());
+    }
+
+    @Test void cancelCanRecoverWhenItsRevisedParentWasConfirmedBeforeReceipt() throws Exception {
+        var original = service.draft(order);
+        assertTrue(journal.claim(original, NOW));
+        journal.record(new LiveOrderSender.Accepted(order, "00012", "0000000007"));
+        var actions = new JdbcLiveActions(database);
+        var revision = new KisOrder.Revise(nextKey(), DAY, order.key(), new KisOrder.Limit(71000), 4);
+        var parent = actions.draft(owner, revision, 71000, NOW);
+        assertTrue(actions.claim(parent, NOW));
+        actions.requireDispatch(parent, NOW, 10);
+        receiptNotice("0000000008", "0000000007", 4, "2");
+        assertEquals(0, noticeCount(parent.id()));
+        actions.record(parent, new KisOrderAdapter.Accepted(new Reference(account, DAY, "00012", "0000000008")));
+        assertEquals(1, noticeCount(parent.id()));
+
+        var cancel = actions.draft(owner, new KisOrder.Cancel(nextKey(), DAY, revision.key(), 2), 0, NOW);
+        assertTrue(actions.claim(cancel, NOW));
+        actions.requireDispatch(cancel, NOW, 4);
+        actions.unknown(cancel);
+        db.update("UPDATE live_orders SET broker_branch='00012',broker_order_no='0000000009' WHERE id=?", cancel.id());
+        kis.reply(200, """
+                {"rt_cd":"0","output1":[
+                {"ord_dt":"20261224","ord_gno_brno":"00012","odno":"0000000009","orgn_odno":"0000000008",
+                 "pdno":"0001A0","sll_buy_dvsn_cd":"02","ord_qty":"2","tot_ccld_qty":"0",
+                 "rmn_qty":"0","rjct_qty":"0","cnc_cfrm_qty":"2","cncl_yn":"Y"},
+                {"ord_dt":"20261224","ord_gno_brno":"00012","odno":"0000000008","orgn_odno":"0000000007",
+                 "pdno":"0001A0","sll_buy_dvsn_cd":"02","ord_qty":"4","tot_ccld_qty":"0",
+                 "rmn_qty":"2","rjct_qty":"0","cnc_cfrm_qty":"2","cncl_yn":"Y"}]}
+                """, "D");
+        recover(cancel.id()).andExpect(jsonPath("$.data.state").value("CANCELED"))
+                .andExpect(jsonPath("$.data.manualReviewRequired").value(false));
+        assertEquals(2, actions.remaining(actions.find(owner, revision.key()).orElseThrow()));
         assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ")));
     }
 
@@ -398,8 +478,11 @@ class KisOrderFlowTest {
         recover(id).andExpect(jsonPath("$.data.state").value("UNKNOWN"));
     }
 
-    @Test void confirmedFullRejectionNeedsNoTransferEvenWithAnUnknownBaseline() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void confirmedFullRejectionNeedsNoTransferUnlessAConfirmationConflicts(boolean confirmed) throws Exception {
         var id = interruptedRevision(null, 8);
+        if (confirmed) receiptNotice("0000000008", "0000000007", 2, "2");
         kis.reply(200, """
                 {"rt_cd":"0","ctx_area_fk100":"fk","ctx_area_nk100":"nk","output1":[
                 {"ord_dt":"20261224","ord_gno_brno":"00012","odno":"0000000008","orgn_odno":"0000000007",
@@ -407,13 +490,16 @@ class KisOrderFlowTest {
                  "rmn_qty":"0","rjct_qty":"2","cnc_cfrm_qty":"0","cncl_yn":"N"}]}
                 """, "F");
         kis.reply(200, parentPage(0, 2), "E");
-        recover(id).andExpect(jsonPath("$.data.state").value("REJECTED"));
+        recover(id).andExpect(jsonPath("$.data.state").value(confirmed ? "UNKNOWN" : "REJECTED"))
+                .andExpect(jsonPath("$.data.manualReviewRequired").value(confirmed));
         var actions = new JdbcLiveActions(database);
-        assertEquals(8, actions.remaining(actions.find(owner, order.key()).orElseThrow()));
-        assertEquals(1, inbox.list(owner, account).size());
+        assertEquals(confirmed ? 0 : 8, actions.remaining(actions.find(owner, order.key()).orElseThrow()));
+        assertEquals(confirmed ? 0 : 1, inbox.list(owner, account).size());
     }
 
-    @Test void cancelRequiresBothRowsAndConfirmedParentReduction() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void cancelRequiresBothRowsAndConfirmedParentReduction(boolean confirmed) throws Exception {
         var original = service.draft(order);
         assertTrue(journal.claim(original, NOW));
         journal.record(new LiveOrderSender.Accepted(order, "00012", "0000000007"));
@@ -424,6 +510,8 @@ class KisOrderFlowTest {
         actions.requireDispatch(cancel, NOW, 10);
         actions.unknown(cancel);
         db.update("UPDATE live_orders SET broker_branch='00012',broker_order_no='0000000008' WHERE id=?", cancel.id());
+        if (confirmed) receiptNotice("0000000008", "0000000007", 4, "2");
+        assertEquals(confirmed ? 1 : 0, noticeCount(cancel.id()));
         String child = """
                 {"rt_cd":"0","ctx_area_fk100":"fk","ctx_area_nk100":"nk","output1":[
                 {"ord_dt":"20261224","ord_gno_brno":"00012","odno":"0000000008","orgn_odno":"0000000007",
@@ -439,7 +527,11 @@ class KisOrderFlowTest {
         assertTrue(inbox.list(owner, account).isEmpty());
         kis.reply(200, child, "F");
         kis.reply(200, parentPage(2, 4), "E");
+        recover(cancel.id()).andExpect(jsonPath("$.data.state").value("CANCELED"))
+                .andExpect(jsonPath("$.data.manualReviewRequired").value(false));
         recover(cancel.id()).andExpect(jsonPath("$.data.state").value("CANCELED"));
+        assertEquals(1, db.queryForObject("SELECT count(*) FROM live_executions WHERE order_id=?", Integer.class, cancel.id()));
+        assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ")));
         assertEquals(4, actions.remaining(parent));
         assertEquals(2, inbox.list(owner, account).getFirst().cumulative());
         assertEquals(State.PARTIALLY_FILLED, journal.find(owner, original.id()).orElseThrow().state());

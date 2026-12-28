@@ -191,8 +191,9 @@ final class JdbcExecutionLedger {
             if (row == null || !row.order().equals(order)) return unresolved(entry);
             // Check the locked order's notices first. confirmParent can advance the parent and publish an alert.
             var mapped = new Mapping(entry.id(), order, null, entry.command() instanceof KisOrder.Cancel, entry.state());
-            var result = ExecutionReconciler.restore(read(mapped)).accept(row);
-            if (result.change() != ExecutionReconciler.Change.FIRST || !supportsRecovery(result))
+            var history = read(mapped);
+            var result = ExecutionReconciler.restore(history).accept(row);
+            if (result.change() != ExecutionReconciler.Change.FIRST || !supportsRecovery(result, history))
                 return unresolved(entry);
             if (entry.command() instanceof KisOrder.Change change && !confirmParent(entry, change, row, rows))
                 return unresolved(entry);
@@ -211,10 +212,16 @@ final class JdbcExecutionLedger {
         return State.UNKNOWN;
     }
 
-    private static boolean supportsRecovery(ExecutionReconciler.Result result) {
+    private static boolean supportsRecovery(ExecutionReconciler.Result result, ExecutionReconciler.History history) {
         return switch (result.coverage()) {
             case MATCHED, POSSIBLE_MISSING_NOTICE -> true;
-            case CONFLICT, NOTICE_AHEAD, UNRESOLVED, AWAITING_DAILY -> false;
+            // A change confirmation describes no quantity. The daily rows and pre-dispatch
+            // baseline still have to prove the change. Never waive an unknown or conflicting notice.
+            case UNRESOLVED -> history.order().original().isPresent()
+                    && result.confirmed().filter(row -> row.rejected() == 0).isPresent()
+                    && history.notices().stream().anyMatch(n -> n.event() == Event.CONFIRMED)
+                    && history.notices().stream().noneMatch(n -> n.event() == Event.UNKNOWN);
+            case CONFLICT, NOTICE_AHEAD, AWAITING_DAILY -> false;
         };
     }
 
@@ -235,7 +242,7 @@ final class JdbcExecutionLedger {
         }
         var history = read(mapped);
         var result = ExecutionReconciler.restore(history).accept(parent);
-        if (!supportsRecovery(result)) return false;
+        if (!supportsRecovery(result, history)) return false;
         switch (result.change()) {
             case FIRST, ADVANCED -> append(mapped, parent, ExecutionRecovery.alertFor(parent,
                     history.confirmed() == null ? 0 : history.confirmed().filled()));
