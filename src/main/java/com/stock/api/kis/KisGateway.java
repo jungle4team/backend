@@ -21,7 +21,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** 외부 응답 원문과 요청 URL이 예외 메시지에 남지 않게 전송 경계에서 변환한다. */
 @Component
-@Profile("local & !prod")
+@Profile("local & !prod & !demo")
 class KisGateway {
     record Token(String value, Instant expiresAt) {
         @Override public String toString() { return "Token[redacted]"; }

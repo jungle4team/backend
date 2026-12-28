@@ -12,7 +12,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 /** 토큰은 프로세스 메모리에만 보관한다. 조회 재시도는 인증 클라이언트에서만 처리한다. */
 @Component
-@Profile("local & !prod")
+@Profile("local & !prod & !demo")
 public class KisTokenProvider {
     private record Entry(KisGateway.Token token, long accountId, Instant nextAttempt, int failures) {}
     private record Pending(KisGateway.Token token, Instant reuseUntil) {

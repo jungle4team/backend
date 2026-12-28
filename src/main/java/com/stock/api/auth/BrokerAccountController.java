@@ -13,7 +13,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@Profile("local & !prod")
+@Profile("local & !prod & !demo")
 @RequestMapping("/api/accounts")
 class BrokerAccountController {
     private final BrokerAccountService accounts;

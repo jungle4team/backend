@@ -43,3 +43,22 @@ tasks.named('test') {
         outputs.doNotCacheIf('Local KIS tests') { true }
     }
 }
+
+// Give the standalone replay profile its own schema and migration history.
+// Package the canonical order SQL once more under a Flyway versioned name.
+tasks.named('processResources') {
+    // V8 depends on the account module. Standalone market worktrees have no V1/V2.
+    def accounts = file('src/main/resources/db/migration/V2__create_broker_accounts.sql').isFile()
+    inputs.property('accountSchema', accounts)
+    if (!accounts) exclude 'db/migration/V8__live_account_ownership.sql'
+    from('src/main/resources/db/migration') {
+        include 'V7__alerts.sql'
+        into 'db/replay'
+        rename 'V7__alerts.sql', 'V2__replay_alerts.sql'
+    }
+    from('src/main/resources/db/order') {
+        include 'virtual_orders.sql'
+        into 'db/replay'
+        rename 'virtual_orders.sql', 'V1__virtual_orders.sql'
+    }
+}

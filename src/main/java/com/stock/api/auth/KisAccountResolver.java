@@ -10,7 +10,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 /** 계좌 연결 서비스에 의존하지 않고 소유권과 저장된 인증 정보를 한 번에 확인한다. */
 @Service
-@Profile("local & !prod")
+@Profile("local & !prod & !demo")
 public class KisAccountResolver {
     public record Authorized(KisVault.Owner owner, KisVault.Sealed sealed) {}
 
