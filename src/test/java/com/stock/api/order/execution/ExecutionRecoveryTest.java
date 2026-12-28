@@ -16,6 +16,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static com.stock.api.order.execution.ExecutionRecovery.*;
 import static com.stock.api.order.execution.KisExecutions.*;
@@ -57,6 +58,49 @@ class ExecutionRecoveryTest {
         return new Page(DAY, header, """
                 {"rt_cd":"0","ctx_area_fk100":"filter ","ctx_area_nk100":"%s","output1":[%s]}
                 """.formatted(key, String.join(",", rows)));
+    }
+
+    @Test void emptyContinuationCompletesSinglePageAndPublishesFillOnce() {
+        recovery.track(ORDER);
+        Page single = page("", "", row(ORDER, 3, 0, 0));
+        pages.add(single);
+        var report = recovery.refresh();
+        assertEquals(List.of(new Cursor("", "", "")), requests);
+        assertTrue(report.missing().isEmpty());
+        assertEquals(ExecutionReconciler.Change.FIRST, report.results().get(ORDER.id()).change());
+
+        pages.add(single);
+        recovery.refresh();
+        assertEquals(List.of(new Alert(new EventKey(ORDER.id(), Kind.FILL, 3),
+                ORDER.symbol(), State.PARTIALLY_FILLED, 7)), alerts);
+    }
+
+    @Test void blankContinuationDefersMissingOrdersUntilCompleteRetry() {
+        recovery.track(ORDER);
+        recovery.track(SECOND);
+        String partial = row(ORDER, 3, 0, 0);
+        pages.add(page("", "", partial));
+        var incomplete = recovery.refresh();
+        assertTrue(incomplete.results().isEmpty());
+        assertEquals(Set.of(SECOND.id()), incomplete.missing());
+        assertTrue(alerts.isEmpty());
+
+        pages.add(page("F", "next", partial));
+        pages.add(page(" ", "", row(SECOND, 0, 0, 0)));
+        var complete = recovery.refresh();
+        assertTrue(complete.missing().isEmpty());
+        assertEquals(ExecutionReconciler.Change.FIRST, complete.results().get(ORDER.id()).change());
+        assertEquals(1, alerts.size());
+    }
+
+    @Test void nullOrUnknownContinuationCannotConfirmEvenACompleteRow() {
+        recovery.track(ORDER);
+        String full = row(ORDER, 10, 0, 0);
+        for (var bad : List.of(page(null, "", full), page("?", "", full))) {
+            pages.add(bad);
+            assertThrows(IllegalStateException.class, recovery::refresh);
+            assertTrue(alerts.isEmpty());
+        }
     }
 
     @Test void reconnectRecoversBothKindsAcrossPagesWithoutDuplicateAlerts() {
