@@ -18,6 +18,8 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.io.ClassPathResource;
@@ -103,6 +105,49 @@ class JdbcLiveOrderJournalTest {
         var reference = new Reference(ACCOUNT, DAY, "00012", "0000000001");
         restart.record(draft, new KisOrderAdapter.Accepted(reference));
         assertEquals(reference, actions.find(1, draft.id()).orElseThrow().reference());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"CANCEL,", "REVISE,95"})
+    void pendingAndAcceptedCancellationsCannotBecomeParents(String kind, Long limit) {
+        var original = save(ACCOUNT, Side.SELL);
+        assertTrue(journal.claim(original, NOW));
+        journal.record(new Accepted(original.order(), "00012", "0000000001"));
+        var actions = new JdbcLiveActions(isolated);
+        var parentKey = new Key(ACCOUNT, UUID.randomUUID());
+        var cancel = new KisOrder.Cancel(parentKey, DAY, original.order().key(), 2);
+        var parent = actions.draft(1, cancel, 0, NOW);
+        assertTrue(actions.claim(parent, NOW));
+        var childKey = new Key(ACCOUNT, UUID.randomUUID());
+        KisOrder.Change child = limit == null ? new KisOrder.Cancel(childKey, DAY, parentKey, 1)
+                : new KisOrder.Revise(childKey, DAY, parentKey, new KisOrder.Limit(limit), 1);
+        long riskPrice = limit == null ? 0 : limit;
+        for (var state : List.of(State.SUBMITTING, State.OPEN)) {
+            if (state == State.OPEN) {
+                actions.record(parent, new KisOrderAdapter.Accepted(new Reference(ACCOUNT, DAY, "00012", "0000000002")));
+            }
+            var current = actions.find(1, parentKey).orElseThrow();
+            assertEquals(state, current.state());
+            assertEquals(0, actions.remaining(current));
+            assertThrows(IllegalStateException.class, () -> actions.draft(1, child, riskPrice, NOW));
+            assertTrue(actions.find(1, childKey).isEmpty());
+        }
+
+        // V10 checks the parent scope but allows rows written outside the order service to point at CANCEL.
+        UUID injected = UUID.randomUUID();
+        db.update("""
+                INSERT INTO live_orders(id,user_id,account_id,client_order_id,trading_day,symbol,side,
+                                         quantity,limit_price,created_at,state,action_kind,original_id)
+                SELECT ?,user_id,account_id,?,trading_day,symbol,side,1,?,created_at,'DRAFT',?,id
+                FROM live_orders WHERE id=?
+                """, injected, childKey.clientOrderId(), limit, kind, parent.id());
+        var bad = actions.find(1, injected).orElseThrow();
+        assertEquals(child, bad.command());
+        assertThrows(IllegalStateException.class, () -> actions.claim(bad, NOW));
+        assertEquals(State.DRAFT, actions.find(1, injected).orElseThrow().state());
+        db.update("UPDATE live_orders SET state='SUBMITTING' WHERE id=?", injected);
+        var submitting = actions.find(1, injected).orElseThrow();
+        assertThrows(IllegalStateException.class, () -> actions.requireDispatch(submitting, NOW, 1));
     }
 
     @Test void changedOrdersUseTheConfirmedParentScopeAndReserveOnlyUnfilledQuantity() {
