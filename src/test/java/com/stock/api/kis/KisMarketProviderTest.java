@@ -15,6 +15,8 @@ import com.stock.api.order.port.OrderGateway.BrokerAccount;
 import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import javax.crypto.Cipher;
@@ -723,6 +725,89 @@ class KisMarketProviderTest {
         active.set(true);
         feed.close();
         assertTrue(charts.scope(42, () -> true).isEmpty());
+    }
+
+    @Test void slowHistoryDoesNotBlockPreviewAndFinalBarReplacesPartialVolume() throws Exception {
+        feed.close();
+        clock.advanceTo(OPEN.plusSeconds(1805));
+        var messages = new LinkedBlockingQueue<MarketCandle>();
+        var stored = new ConcurrentSkipListMap<LocalTime, MinuteCandle>();
+        feed = new KisMarketProvider(client, 42, "key", "secret", new Policy(5000, 10000, 90000, 12000),
+                () -> access, event -> {
+                    if (event instanceof MarketCandle candle) {
+                        if (candle.candle().state() == MinuteCandle.State.CONFIRMED)
+                            assertEquals(candle.candle(), stored.get(candle.candle().start()));
+                        messages.add(candle);
+                    }
+                }, 4, clock, ms::get, false);
+        var store = new CandleStore() {
+            public MarketDataProvider.Source source() { return MarketDataProvider.Source.LIVE; }
+            public List<MinuteCandle> before(MarketKey market, Optional<LocalTime> until, int limit) {
+                return List.copyOf(stored.headMap(until.orElse(LocalTime.MAX)).values());
+            }
+            public void save(MinuteCandle row) { stored.put(row.start(),row); }
+            public void replace(MarketKey market, LocalTime from, LocalTime through, List<MinuteCandle> rows) {
+                rows.forEach(this::save);
+            }
+        };
+        var entered = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var json = new ObjectMapper();
+        var repair = new KisMinuteRepair(clock, (key, cursor) -> {
+            assertEquals(SAMSUNG,key);
+            if (cursor.equals(LocalTime.of(9,29))) {
+                entered.countDown();
+                assertTrue(resume.await(8,TimeUnit.SECONDS));
+                return json.readTree("""
+                        {"rt_cd":"0","output2":[{"stck_bsop_date":"20261224","stck_cntg_hour":"092900",
+                        "stck_oprc":"90","stck_hgpr":"95","stck_lwpr":"88","stck_prpr":"92","cntg_vol":"10"}]}
+                        """);
+            }
+            if (cursor.isBefore(LocalTime.of(9,29))) return json.readTree("""
+                    {"rt_cd":"0","output2":[]}
+                    """);
+            return json.readTree("""
+                    {"rt_cd":"0","output1":{"acml_vol":"103"},"output2":[
+                    {"stck_bsop_date":"20261224","stck_cntg_hour":"093100","cntg_vol":"1"},
+                    {"stck_bsop_date":"20261224","stck_cntg_hour":"093000","stck_oprc":"97","stck_hgpr":"101",
+                     "stck_lwpr":"96","stck_prpr":"100","cntg_vol":"7"}]}
+                    """);
+        });
+        var charts = feed.bindCharts(42, () -> true, store, repair);
+        var scope = charts.scope(42, () -> true).orElseThrow();
+        try (var chart = scope.openChart().apply(SAMSUNG)) {
+            feed.tick();
+            for (int i = 0; i < 4; i++) ack("005930",true);
+            var history = CompletableFuture.supplyAsync(() -> scope.history().before(SAMSUNG,Optional.empty(),200));
+            assertTrue(entered.await(2,TimeUnit.SECONDS));
+            currentFrame(true,101);
+            var first = messages.poll(4,TimeUnit.SECONDS);
+            assertNotNull(first);
+            assertEquals(TRADES,first.key());
+            assertEquals(MinuteCandle.State.PROVISIONAL,first.candle().state());
+            assertEquals(1,first.candle().volume());
+            currentFrame(true,101);
+            currentFrame(true,102);
+            var second = messages.poll(4,TimeUnit.SECONDS);
+            assertNotNull(second);
+            assertEquals(2,second.candle().volume());
+            assertFalse(history.isDone());
+            resume.countDown();
+            var rows = history.get(3,TimeUnit.SECONDS);
+            assertEquals(List.of(10L,2L),rows.stream().map(MinuteCandle::volume).toList());
+            assertEquals(second.candle(),rows.getLast());
+            clock.advanceTo(OPEN.plusSeconds(1862));
+            var complete = messages.poll(4,TimeUnit.SECONDS);
+            assertNotNull(complete);
+            assertEquals(first.generation(),complete.generation());
+            assertEquals(new MinuteCandle(SAMSUNG,LocalTime.of(9,30),97,101,96,100,7,
+                    MinuteCandle.State.CONFIRMED),complete.candle());
+            assertTrue(feed.currentMinute(SAMSUNG).isEmpty());
+            assertEquals(2,stored.size());
+            assertTrue(messages.isEmpty());
+        } finally {
+            resume.countDown();
+        }
     }
 
     @Test void twoSymbolsAcrossMinuteBoundaryRecoverSixCandlesWithoutMixingLateFrames() {

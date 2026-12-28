@@ -13,8 +13,10 @@ import com.stock.api.order.port.OrderGateway.*;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
 import java.time.*;
 import java.util.UUID;
+import java.util.function.Supplier;
 import javax.sql.DataSource;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
@@ -30,27 +32,36 @@ public final class LiveOrderController {
     public interface Rules {
         default Mode mode() { return Mode.DISABLED; }
         boolean locked(long userId, BrokerAccount account);
-        Market market(long userId, BrokerAccount account, MarketKey key, long limitOrZero);
+        Limits limits(long userId, BrokerAccount account, MarketKey key, long limitOrZero);
     }
 
+    public record Limits(boolean allowed, long tickSize, long maxQuantity) {}
     public record Server(Rules rules, Clock clock, Duration maxAge, KisOrderChannels channels) {}
     public enum Kind { LIMIT, MARKET, REVISE_LIMIT, REVISE_MARKET, CANCEL }
     public record Terms(@NotNull UUID clientOrderId, @NotNull LocalDate tradingDay, @NotNull Kind kind,
                         @NotNull @Pattern(regexp="[0-9A-Z]{6}") String symbol, @NotNull Side side,
                         @Positive long quantity, @Positive Long limitPrice, UUID originalClientOrderId) {}
-    public record Review(UUID id, long accountId, Terms terms, long riskPrice, Instant expiresAt) {}
+    public record Review(UUID id, long accountId, Terms terms, long riskPrice, Instant expiresAt,
+                         Long estimatedPrice, Long expectedAmount, BigDecimal projectedWeightPercent) {
+        public Review {
+            // JSON clients may round-trip e.g. 21.00 as 21.
+            if (projectedWeightPercent != null) projectedWeightPercent = projectedWeightPercent.stripTrailingZeros();
+        }
+    }
     public record Confirmation(@NotNull Review review, boolean confirmed) {}
     public record Status(Review review, State state) {}
 
     private final Server server;
+    private final KrxOrderMarket marketData;
     private final KisAccountResolver accounts;
     private final JdbcLiveOrderJournal limits;
     private final JdbcLiveActions actions;
     private final KisAuthenticatedClient reads;
 
-    LiveOrderController(Server server, KisAccountResolver accounts, JdbcLiveOrderJournal limits,
+    LiveOrderController(Server server, KrxOrderMarket marketData, KisAccountResolver accounts, JdbcLiveOrderJournal limits,
                         DataSource database, KisAuthenticatedClient reads) {
         this.server = server;
+        this.marketData = marketData;
         this.accounts = accounts;
         this.limits = limits;
         this.actions = new JdbcLiveActions(database);
@@ -85,7 +96,16 @@ public final class LiveOrderController {
             return !account.equals(target) || server.rules().locked(userId, target);
         }
         public Market market(long userId, BrokerAccount target, MarketKey key, long price) {
-            return server.rules().market(userId, target, key, price);
+            return prepareMarket(userId, target, key, price).get();
+        }
+        public Supplier<Market> prepareMarket(long userId, BrokerAccount target, MarketKey key, long price) {
+            if (!account.equals(target) || userId != currentUserId()) throw new SecurityException();
+            return marketData.prepare(userId, target, key, price, server);
+        }
+
+        public Supplier<Market> prepareMarketPrice(long user, BrokerAccount target, MarketKey key) {
+            if (!account.equals(target) || user != currentUserId()) throw new SecurityException();
+            return marketData.prepareMarketPrice(user, target, key, server);
         }
 
         KisLiveActions.View load(UUID id) {
@@ -105,16 +125,24 @@ public final class LiveOrderController {
         boolean change = terms.kind() != Kind.LIMIT && terms.kind() != Kind.MARKET;
         if (limit != (terms.limitPrice() != null) || change != (terms.originalClientOrderId() != null))
             throw new IllegalArgumentException();
+        long user = request.currentUserId();
+        if (request.tradingLocked(user, request.account)) throw new SecurityException();
+        var existing = actions.find(user, key);
+        if (existing.isPresent()) {
+            var result = response(request.load(existing.get().id()));
+            if (!terms.equals(result.data().review().terms())) throw new IllegalStateException();
+            return result;
+        }
         if (terms.kind() == Kind.LIMIT) {
             var order = new LimitOrder(key, terms.symbol(), day, terms.side(), terms.limitPrice(), qty);
-            return response(request.load(request.orders.draft(order).id()));
+            return response(request.load(request.orders.draftForReview(order).id()));
         }
-        if (!change) return response(request.changes.draft(new KisOrder.Cash(key, day, terms.symbol(),
+        if (!change) return response(request.changes.draftForReview(new KisOrder.Cash(key, day, terms.symbol(),
                 terms.side(), KisOrder.Market.INSTANCE, qty)));
         var original = new Key(request.account, terms.originalClientOrderId());
         var parent = actions.find(request.currentUserId(), original).orElseThrow(SecurityException::new);
         if (!terms.symbol().equals(parent.symbol()) || terms.side() != parent.side()) throw new IllegalArgumentException();
-        return response(request.changes.draft(terms.kind() == Kind.CANCEL
+        return response(request.changes.draftForReview(terms.kind() == Kind.CANCEL
                 ? new KisOrder.Cancel(key, day, original, qty)
                 : new KisOrder.Revise(key, day, original,
                     limit ? new KisOrder.Limit(terms.limitPrice()) : KisOrder.Market.INSTANCE, qty)));
@@ -130,7 +158,9 @@ public final class LiveOrderController {
                                @PathVariable UUID id, @Valid @RequestBody Confirmation input) {
         var request = new Request(http, accountId);
         var saved = request.load(id);
-        if (!input.confirmed() || saved.state() != State.DRAFT || !response(saved).data().review().equals(input.review()))
+        var reviewed = response(saved).data().review();
+        if (!input.confirmed() || saved.state() != State.DRAFT || !reviewed.equals(input.review())
+                || (reviewed.terms().kind() != Kind.CANCEL && reviewed.estimatedPrice() == null))
             throw new IllegalStateException();
         if (saved.review().command() instanceof KisOrder.Cash cash && cash.price() instanceof KisOrder.Limit price) {
             request.orders.submit(id, new LimitOrder(cash.key(), cash.symbol(), cash.tradingDay(), cash.side(),
@@ -153,7 +183,10 @@ public final class LiveOrderController {
                 review.side(), command.quantity(), limit,
                 command instanceof KisOrder.Change change ? change.original().clientOrderId() : null);
         long account = ((BrokerAccount) command.key().account()).id();
-        return new ApiResponse<>(new Status(new Review(review.id(), account, terms, review.riskPrice(), review.expiresAt()), view.state()));
+        Long estimatedPrice = view.preview().estimatedPrice();
+        Long expectedAmount = estimatedPrice == null ? null : Math.multiplyExact(estimatedPrice, terms.quantity());
+        return new ApiResponse<>(new Status(new Review(review.id(), account, terms, review.riskPrice(), review.expiresAt(),
+                estimatedPrice, expectedAmount, view.preview().projectedWeightPercent()), view.state()));
     }
 
     @ExceptionHandler(OutcomeUnknown.class)
@@ -163,6 +196,14 @@ public final class LiveOrderController {
     @ExceptionHandler(SecurityException.class)
     @ResponseStatus(HttpStatus.FORBIDDEN)
     ApiError denied() { return new ApiError(403, "FORBIDDEN", "주문 권한을 확인해 주세요."); }
+
+    @ExceptionHandler(KrxOrderMarket.InterruptedMarket.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    ApiError interrupted(KrxOrderMarket.InterruptedMarket violation) {
+        return violation.active
+                ? new ApiError(409, "VI_ACTIVE", "VI가 발동해 시장가 주문을 중단했습니다. 지정가를 확인해 주세요.")
+                : new ApiError(409, "VI_UNCONFIRMED", "VI 상태를 확인할 수 없어 시장가 주문을 중단했습니다.");
+    }
 
     @ExceptionHandler(IllegalStateException.class)
     @ResponseStatus(HttpStatus.CONFLICT)

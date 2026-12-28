@@ -10,7 +10,7 @@
 | [개인 통보](kis-executions.md) | 위 조건에 `market.executions.enabled=true` 추가 | H0STCNI0이 구독 한 칸을 사용한다. 서버에 저장된 HTS ID로만 요청한다. 마지막 인증 시세 세션이 종료되면 수신도 끝난다. |
 | [실전 주문](live-order-guard.md) | local에서 `orders.live.enabled=true`, prod·demo·mock-orders 제외 | 서버가 LiveOrderController.Server 빈을 제공하고 Rules.mode()가 LIVE여야 한다. 설정만 켜고 빈이 없으면 앱이 기동하지 않는다. |
 
-기본값은 모두 꺼짐이다. 로그인 세션 발급과 실전 주문 정책은 서버 통합 지점이다. 로그인 처리는 기존 AccountSession을 사용한다. 주문 정책에는 회원·계좌 잠금, 검증된 거래일·장 종료 시각, 정상 시세 여부, 종목 허용 여부, 상·하한가, 호가 단위, 주문 수량 상한이 필요하다. 한도는 사용자별·거래일별로 별도 설정한다. 서버의 시계, 시세 유효 시간과 계좌별로 공유하는 KisOrderChannels도 함께 주입한다. 테스트용 정책과 모의 전송기만 검증했고 운영용 정책 빈은 등록하지 않았다.
+기본값은 모두 꺼짐이다. 로그인 세션 발급과 실전 주문 정책은 서버 통합 지점이다. 로그인 처리는 기존 AccountSession을 사용한다. 후속 변경에서 [거래일·장 상태 검사](live-order-guard.md)는 한투 응답과 실시간 구독을 사용한다. 서버에 날짜별 거래 시간표를 공급해야 한다. Rules에는 회원·계좌 잠금, 종목 허용 여부, 요청가의 호가 단위, 주문 수량 상한이 필요하다. 한도는 사용자별·거래일별로 별도 설정한다. 서버의 시계, 시세 유효 시간과 계좌별로 공유하는 KisOrderChannels도 함께 주입한다. 테스트용 정책과 모의 전송기만 검증했고 운영용 정책 빈은 등록하지 않았다.
 
 ## 사용자 확인과 전송
 
@@ -30,7 +30,15 @@
 - 전송 예약이 만료되거나 호출 제한이 걸려 HTTP 요청을 시작하지 않은 것이 확인되면 원장에 REJECTED와 사유 BLOCKED를 기록한다. 이미 전송을 시작한 뒤의 실패와 구분한다.
 - 응답 유실 시 OUTCOME_UNKNOWN 오류와 UNKNOWN 상태를 사용한다. 결과 기록까지 실패하면 SUBMITTING이 남을 수 있다. 같은 키를 다시 전송하지 않는다. 지점과 주문번호를 독립적으로 확인할 수 없으면 추정해서 연결하지 않는다. 정정·취소 내역 중 필요한 행이 누락된 경우 대조를 보류한다.
 
-## 검증 결과
+## 거래일·장 상태 후속 검증
+
+`feat/order-market-session`에서 임시 PostgreSQL과 모의 한투 HTTP 서버를 사용했다. 548건 중 547건이 통과했다. 실제 한투 연결이 필요한 KisLiveTest.subscribeAndReconnect 한 건을 제외했다.
+
+- [시세 API](../src/test/java/com/stock/api/auth/BrokerAccountTests.java)에서 로그인·동의·계좌를 확인하고, 같은 날 두 번 요청해도 휴장일 조회가 한 번만 전송됐다.
+- [거래일과 시각 경계](../src/test/java/com/stock/api/auth/KrxOrderMarketTest.java)에서 휴장, 개장 여부 누락, 지연 개장, 조기 종료, 장 구분 불명, 일시 정지, 시세 단절, 과거·미래 호가와 영업일 불일치 시 전송을 차단했다.
+- [주문 흐름](../src/test/java/com/stock/api/auth/KisOrderFlowTest.java)에서 주문 가능량 확인 전에는 정규장, 확인 후에는 마감 구간을 응답하게 했다. 최초 시장가 주문만 접수됐고 이후 지정가 주문은 한투 전송 전 차단됐다. 거래일과 시세는 한투 형식의 응답을 사용했고 WebSocket 상태와 서버의 잠금·종목별 한도 정책은 대역을 사용했다.
+
+## 최초 통합 검증 결과
 
 임시 PostgreSQL과 루프백 서버에서 전체 빌드를 실행했다. 테스트 534건 중 533건 통과, 실패 0건이다. 외부 접속이 필요한 KisLiveTest.subscribeAndReconnect 한 건은 제외했다.
 

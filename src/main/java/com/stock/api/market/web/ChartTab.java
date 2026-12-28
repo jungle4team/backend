@@ -1,8 +1,10 @@
 package com.stock.api.market.web;
 
 import com.stock.api.kis.KisChartSubscription;
+import com.stock.api.market.candle.MinuteCandle;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.recovery.MarketRecovery.Freshness;
+import com.stock.api.market.stream.MarketCandle;
 import com.stock.api.market.stream.MarketDataProvider;
 import com.stock.api.market.stream.MarketEvent;
 import com.stock.api.market.stream.SubscriptionKey;
@@ -10,6 +12,8 @@ import com.stock.api.market.subscription.MarketGap;
 import java.io.IOException;
 import java.time.Instant;
 import java.time.LocalTime;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -32,6 +36,7 @@ final class ChartTab {
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
                     DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private record Selection(long revision, MarketKey market) {}
+    private record Displayed(MinuteCandle row, Instant pushedAt) {}
     private record State(KisChartSubscription.BookState book, Freshness trade,
                          Instant lastTradeReceivedAt, Instant lastBookReceivedAt) {}
     @FunctionalInterface private interface Task { void run() throws IOException; }
@@ -49,6 +54,8 @@ final class ChartTab {
     // Keep at most one running lookup and the newest selection waiting behind it.
     private final ThreadPoolExecutor lookups = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(1), Thread.ofVirtual().factory());
+    // Writer-owned, one entry per minute of the selected trading day.
+    private final Map<LocalTime, Displayed> candles = new HashMap<>();
     private Future<?> history;
     private long revision;
     private MarketEvent.Trade lastTrade;
@@ -130,6 +137,8 @@ final class ChartTab {
                 recovering = false;
                 send("trade", Map.of("receivedAt", trade.receivedAt(), "status", trade.status(),
                         "freshness", freshness(), "tick", trade.tick()));
+            } else if (event instanceof MarketCandle update && chart.accepts(key, update.generation())) {
+                pushCandle(update);
             } else if (event instanceof MarketGap gap
                     && (lastTrade == null || gap.generation() >= lastTrade.generation())) {
                 recovering = true;
@@ -137,6 +146,29 @@ final class ChartTab {
             }
             refresh();
         });
+    }
+
+    private void pushCandle(MarketCandle update) throws IOException {
+        var row = update.candle();
+        var prior = candles.get(row.start());
+        if (prior != null) {
+            if (prior.pushedAt() != null && update.receivedAt().isBefore(prior.pushedAt())) return;
+            if (row.state() == MinuteCandle.State.PROVISIONAL &&
+                    (prior.row().state() == MinuteCandle.State.CONFIRMED || prior.row().volume() > row.volume())) return;
+        }
+        candles.put(row.start(), new Displayed(row, update.receivedAt()));
+        if (prior == null || !prior.row().equals(row))
+            send("candle", Map.of("receivedAt", update.receivedAt(), "candle", row));
+    }
+
+    /** A lookup started before a push may finish later. A confirmation can still upgrade a preview. */
+    private MinuteCandle mergeHistory(MinuteCandle row) {
+        var prior = candles.get(row.start());
+        if (prior != null && (row.state() == MinuteCandle.State.PROVISIONAL
+                || prior.pushedAt() != null && prior.row().state() == MinuteCandle.State.CONFIRMED))
+            return prior.row();
+        candles.put(row.start(), new Displayed(row, null));
+        return row;
     }
 
     private void run() {
@@ -184,6 +216,7 @@ final class ChartTab {
         if (reuse) cancelHistory();
         else release();
         if (!authorized()) return;
+        candles.clear();
         selected = new Selection(++revision, market);
         state = null;
         lastBook = null;
@@ -217,13 +250,13 @@ final class ChartTab {
         history = lookups.submit(() -> {
             if (target != selected || !authorized()) return;
             try {
-                var rows = scope.history().before(target.market(), before, 200);
+                var rows = List.copyOf(scope.history().before(target.market(), before, 200));
                 if (rows.size() > 200 || rows.stream().anyMatch(row -> !target.market().equals(row.market())))
                     throw new IllegalStateException();
                 enqueue(() -> {
                     if (selected != target) return;
                     history = null;
-                    send("history", Map.of("candles", rows));
+                    send("history", Map.of("candles", rows.stream().map(this::mergeHistory).toList()));
                 });
             } catch (RuntimeException failure) {
                 enqueue(() -> {
@@ -273,6 +306,7 @@ final class ChartTab {
 
     private void release() {
         selected = null;
+        candles.clear();
         cancelHistory();
         if (chart != null) chart.close();
         chart = null;

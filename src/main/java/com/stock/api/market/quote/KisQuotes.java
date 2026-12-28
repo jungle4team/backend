@@ -3,7 +3,10 @@ package com.stock.api.market.quote;
 import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.model.MarketPhase;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.DayOfWeek;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
@@ -19,7 +22,7 @@ import tools.jackson.databind.JsonNode;
 import static com.stock.api.market.quote.QuoteController.*;
 import static java.time.format.DateTimeFormatter.BASIC_ISO_DATE;
 
-record KisQuotes(Transport client, String symbol, Venue venue, KrxCalendar exchangeCalendar)
+public record KisQuotes(Transport client, String symbol, Venue venue, KrxCalendar exchangeCalendar, Clock clock)
         implements QuoteClientProvider.Client {
     private static final KrxCalendar SHARED_CALENDAR = new KrxCalendar(Map.of());
 
@@ -27,11 +30,19 @@ record KisQuotes(Transport client, String symbol, Venue venue, KrxCalendar excha
         this(client, symbol, venue, SHARED_CALENDAR);
     }
 
+    KisQuotes(Transport client, String symbol, Venue venue, KrxCalendar calendar) {
+        this(client, symbol, venue, calendar, Clock.systemUTC());
+    }
+
+    private OffsetDateTime now() {
+        return OffsetDateTime.ofInstant(clock.instant(), ZoneId.of("Asia/Seoul"));
+    }
+
     interface Transport {
         JsonNode get(Endpoint endpoint, Map<String, String> query);
     }
 
-    enum Endpoint {
+    public enum Endpoint {
         PRICE("inquire-price", "FHKST01010100"),
         SESSION("inquire-asking-price-exp-ccn", "FHKST01010200"),
         HISTORY("inquire-daily-itemchartprice", "FHKST03010100"),

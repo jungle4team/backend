@@ -22,6 +22,10 @@ import tools.jackson.databind.JsonNode;
 
 /** 한 번의 인증된 조회에만 사용한다. 페이지 상태는 재시도 때 처음부터 다시 만든다. */
 final class KisReadSession {
+    JsonNode quote(KisReadRequest.QuotePage request) {
+        return gateway.quote(input, token, request).body();
+    }
+
     private record Cursor(String fk, String nk) {}
     private final KisGateway gateway;
     private final KisCredentials input;

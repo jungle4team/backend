@@ -80,10 +80,14 @@ public final class KisChartSubscription implements AutoCloseable {
     }
 
     public boolean accepts(MarketEvent.Trade event) {
+        return accepts(event.key(), event.generation());
+    }
+
+    public boolean accepts(SubscriptionKey key, long generation) {
         synchronized (feed) {
             if (closed) return false;
-            var lease = trades.get(event.key().market().venue());
-            return lease.key().equals(event.key()) && lease.isCurrent(event.generation());
+            var lease = trades.get(key.market().venue());
+            return lease.key().equals(key) && lease.isCurrent(generation);
         }
     }
 

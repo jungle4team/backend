@@ -4,11 +4,10 @@ import com.stock.api.auth.AccountMarketHandshake.Member;
 import com.stock.api.auth.BrokerAccountService.ConnectionsChanged;
 import com.stock.api.auth.KisAccountResolver;
 import com.stock.api.market.candle.JdbcCandleStore;
+import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.recovery.MarketRecovery;
 import com.stock.api.market.web.MarketAccess;
-import java.net.http.HttpClient;
 import java.security.Principal;
-import java.time.Duration;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.*;
@@ -24,7 +23,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 @Component
 @Profile("local & !prod & !demo")
 @ConditionalOnProperty(name = "market.websocket.enabled", havingValue = "true")
-final class KisMarketAccess implements MarketAccess, AutoCloseable {
+final class KisMarketAccess implements MarketAccess, LiveMarketHealth, AutoCloseable {
     private final KisAccountResolver accounts;
     private final KisVault vault;
     private final KisTokenProvider tokens;
@@ -32,7 +31,6 @@ final class KisMarketAccess implements MarketAccess, AutoCloseable {
     private final JdbcCandleStore candles;
     private final ApplicationEventPublisher events;
     private final List<KisMarketAttachment> attachments;
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<Long, Feed> feeds = new HashMap<>();
     private final Map<Scope, Runnable> releases = new IdentityHashMap<>();
@@ -62,6 +60,12 @@ final class KisMarketAccess implements MarketAccess, AutoCloseable {
     private Account resolve(long userId) {
         long id = accounts.requireSingleActive(userId);
         return new Account(userId, id, accounts.requireOwnedAccount(userId, id));
+    }
+
+    @Override public synchronized boolean eligible(long userId, long accountId, MarketKey key) {
+        var feed = feeds.get(userId);
+        return !closed && feed != null && feed.account.id == accountId && feed.day.equals(key.tradingDay())
+                && feed.active() && feed.provider.eligible(key);
     }
 
     @Override public synchronized Optional<Scope> authorize(Principal principal) {
@@ -131,7 +135,6 @@ final class KisMarketAccess implements MarketAccess, AutoCloseable {
         List.copyOf(feeds.values()).forEach(this::retire);
         releases.clear();
         workers.shutdownNow();
-        http.shutdownNow();
     }
 
     private static final class Lease {
@@ -170,7 +173,7 @@ final class KisMarketAccess implements MarketAccess, AutoCloseable {
                     () -> CompletableFuture.supplyAsync(token, workers), events);
             day = LocalDate.now(provider.clock());
             try {
-                var repair = new KisMinuteRepair(http, provider.clock(), input.appKey(), input.appSecret(),
+                var repair = client.minuteRepair(provider.clock(), input.appKey(), input.appSecret(),
                         token, this::requireActive);
                 charts = provider.bindCharts(account.id, this::active, candles, repair);
                 for (var attachment : attachments)

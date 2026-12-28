@@ -5,6 +5,7 @@ import com.stock.api.market.stream.MarketDataProvider.Source;
 import com.stock.api.market.stream.MarketEvent;
 import java.time.*;
 import java.util.*;
+import java.util.function.Consumer;
 import static com.stock.api.market.stream.MarketDataProvider.KST;
 import static com.stock.api.market.candle.MinuteCandle.State.*;
 
@@ -77,6 +78,12 @@ public final class CandleTimeline {
 
     /** Returns false when the closed interval is still provisional. Call again after the retry delay. */
     public boolean advance() {
+        return advance(ignored -> {});
+    }
+
+    /** Notify only after the write succeeded and the timeline has accepted the full checkpoint. */
+    public boolean advance(Consumer<MinuteCandle> committed) {
+        Objects.requireNonNull(committed);
         var end = clock.instant().minus(grace).atZone(KST);
         int through = end.toLocalDate().isAfter(market.tradingDay()) ? 1439 : index(end.toLocalTime()) - 1;
         if (end.toLocalDate().isBefore(market.tradingDay()) || through < Math.min(first, dirty)) return true;
@@ -96,6 +103,7 @@ public final class CandleTimeline {
             confirmed.add(new MinuteCandle(market, row.start(), row.open(), row.high(), row.low(),
                     row.close(), row.volume(), CONFIRMED));
         }
+        List<MinuteCandle> saved = List.of();
         if (suspect) {
             var result = source == Source.LIVE ? repair.load(market, time(from), time(through)) : Optional.<Repair>empty();
             if (result.isEmpty() || !valid(result.get(), from, through, cursor, closed)) {
@@ -104,15 +112,18 @@ public final class CandleTimeline {
                 // A replay cannot use a live checkpoint. Leave the first/gapped bars provisional.
             } else {
                 store.replace(market, time(from), time(through), result.get().rows());
+                saved = result.get().rows();
                 cursor = result.get().cumulativeEnd();
             }
         } else {
             for (var row : confirmed) store.save(row);
+            saved = confirmed;
         }
         cumulative = cursor;
         verified = suspect ? through : closed.lastKey();
         if (dirty <= through) dirty = 1440;
         closed.clear();
+        saved.stream().sorted(Comparator.comparing(MinuteCandle::start)).forEach(committed);
         return !suspect || source == Source.LIVE;
     }
 

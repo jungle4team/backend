@@ -142,6 +142,12 @@ class KisGateway {
         return read(uri, "FHKST01010100", input, token, false);
     }
 
+    Page quote(KisCredentials input, Token token, KisReadRequest.QuotePage page) {
+        var builder = UriComponentsBuilder.fromUri(origin).path(page.endpoint().path());
+        page.query().forEach((name, value) -> builder.queryParam(name, value));
+        return read(builder.build().encode().toUri(), page.endpoint().trId(), input, token, false);
+    }
+
     private Page read(URI uri, String transaction, KisCredentials input, Token token, boolean next) {
         if (!KisCredentials.REAL.equals(input.environment())) throw new IllegalArgumentException();
         var request = request(uri).header("authorization", "Bearer " + token.value())

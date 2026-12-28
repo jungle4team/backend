@@ -61,7 +61,8 @@ class JdbcExecutionLedgerTest {
         var orders = new ClassPathResource("db/migration/V5__live_orders.sql");
         new ResourceDatabasePopulator(orders,
                 new ClassPathResource("db/migration/V6__live_executions.sql"),
-                new ClassPathResource("db/migration/V10__live_order_actions.sql")).execute(isolated);
+                new ClassPathResource("db/migration/V10__live_order_actions.sql"),
+                new ClassPathResource("db/migration/V11__live_order_preview.sql")).execute(isolated);
         seed(DAY, FIRST);
     }
 

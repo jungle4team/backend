@@ -23,7 +23,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public final class JdbcLiveActions {
     public record Entry(UUID id, long userId, KisOrder command, String symbol, Side side, long riskPrice,
                         Instant createdAt, State state, Reference reference, Reference originalReference,
-                        String rejectionCode) {
+                        String rejectionCode, LiveOrderPreview preview) {
         @Override public String toString() { return "LiveAction[" + state + "]"; }
     }
 
@@ -83,10 +83,15 @@ public final class JdbcLiveActions {
                 State.valueOf(rs.getString("state")), rs.getString("broker_order_no") == null ? null :
                 new Reference(account, day, rs.getString("broker_branch"), rs.getString("broker_order_no")),
                 parent == null ? null : new Reference(account, day, rs.getString("parent_branch"), rs.getString("parent_no")),
-                rs.getString("rejection_code"));
+                rs.getString("rejection_code"), new LiveOrderPreview(rs.getObject("estimated_price", Long.class),
+                        rs.getBigDecimal("projected_weight_percent")));
     }
 
     public Entry draft(long userId, KisOrder command, long riskPrice, Instant now) {
+        return draft(userId, command, riskPrice, now, LiveOrderPreview.NONE);
+    }
+
+    public Entry draft(long userId, KisOrder command, long riskPrice, Instant now, LiveOrderPreview preview) {
         if (userId <= 0 || !command.tradingDay().equals(now.atZone(SEOUL).toLocalDate()))
             throw new IllegalArgumentException("Invalid principal or trading day");
         if (command instanceof Cash cash && cash.price() instanceof Limit)
@@ -105,12 +110,14 @@ public final class JdbcLiveActions {
             UUID id = UUID.randomUUID();
             int inserted = db.update("""
                     INSERT INTO live_orders(id,user_id,account_id,client_order_id,trading_day,symbol,side,quantity,
-                        limit_price,created_at,created_submicro,state,action_kind,original_id,market_risk_price)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,'DRAFT',?,?,?) ON CONFLICT DO NOTHING
+                        limit_price,created_at,created_submicro,state,action_kind,original_id,market_risk_price,
+                        estimated_price,projected_weight_percent)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,'DRAFT',?,?,?,?,?) ON CONFLICT DO NOTHING
                     """, id, userId, ((BrokerAccount) command.key().account()).id(), command.key().clientOrderId(),
                     command.tradingDay(), symbol, side.name(), command.quantity(), limit,
                     Timestamp.from(now.truncatedTo(ChronoUnit.MICROS)), now.getNano() % 1000, kind,
-                    parent == null ? null : parent.id(), limit == null && riskPrice > 0 ? riskPrice : null);
+                    parent == null ? null : parent.id(), limit == null && riskPrice > 0 ? riskPrice : null,
+                    preview.estimatedPrice(), preview.projectedWeightPercent());
             if (inserted == 1) limits.event(id, "DRAFT");
             return match(find(userId, command.key()).orElseThrow(() -> new SecurityException("Order unavailable")),
                     command, riskPrice);
