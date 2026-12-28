@@ -9,6 +9,7 @@ import com.stock.api.kis.KisReadRequest.Market;
 import com.stock.api.kis.KisReadRequest.Price;
 import com.stock.api.kis.KisReadRequest.Quote;
 import com.stock.api.kis.KisReadRequest.SellingPower;
+import com.stock.api.market.quote.KisQuotes.Endpoint;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
@@ -23,7 +24,11 @@ import tools.jackson.databind.JsonNode;
 /** 한 번의 인증된 조회에만 사용한다. 페이지 상태는 재시도 때 처음부터 다시 만든다. */
 final class KisReadSession {
     JsonNode quote(KisReadRequest.QuotePage request) {
-        return gateway.quote(input, token, request).body();
+        var page = gateway.quote(input, token, request);
+        // An incomplete VI page cannot establish which event was last.
+        if (request.endpoint() == Endpoint.VI && !Set.of("", "D", "E").contains(page.continuation()))
+            throw invalid();
+        return page.body();
     }
 
     private record Cursor(String fk, String nk) {}

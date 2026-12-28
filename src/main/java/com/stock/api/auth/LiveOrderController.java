@@ -206,9 +206,12 @@ public final class LiveOrderController {
     @ExceptionHandler(KrxOrderMarket.InterruptedMarket.class)
     @ResponseStatus(HttpStatus.CONFLICT)
     ApiError interrupted(KrxOrderMarket.InterruptedMarket violation) {
-        return violation.active
-                ? new ApiError(409, "VI_ACTIVE", "VI가 발동해 시장가 주문을 중단했습니다. 지정가를 확인해 주세요.")
-                : new ApiError(409, "VI_UNCONFIRMED", "VI 상태를 확인할 수 없어 시장가 주문을 중단했습니다.");
+        return switch (violation.reason) {
+            case ACTIVE -> new ApiError(409, "VI_ACTIVE", "VI가 발동해 시장가 주문을 중단했습니다. 지정가를 확인해 주세요.");
+            case NO_HISTORY -> new ApiError(409, "VI_UNCONFIRMED",
+                    "오늘 조회된 VI 이력이 없어 시장가 주문을 중단했습니다. 지정가 주문을 검토해 주세요.");
+            case UNCONFIRMED -> new ApiError(409, "VI_UNCONFIRMED", "VI 상태를 확인할 수 없어 시장가 주문을 중단했습니다.");
+        };
     }
 
     @ExceptionHandler(IllegalStateException.class)

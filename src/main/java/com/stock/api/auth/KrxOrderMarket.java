@@ -24,9 +24,11 @@ record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<Live
         return prepare(user, account, key, limit, server, false);
     }
 
+    enum ViBlock { ACTIVE, NO_HISTORY, UNCONFIRMED }
+
     static final class InterruptedMarket extends IllegalStateException {
-        final boolean active;
-        InterruptedMarket(boolean active) { this.active = active; }
+        final ViBlock reason;
+        InterruptedMarket(ViBlock reason) { this.reason = reason; }
     }
 
     Supplier<Market> prepareMarketPrice(long user, BrokerAccount account, MarketKey key,
@@ -64,13 +66,18 @@ record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<Live
             } catch (SecurityException denied) {
                 throw denied;
             } catch (RuntimeException unavailable) {
-                throw new InterruptedMarket(false);
+                throw new InterruptedMarket(ViBlock.UNCONFIRMED);
             }
             if (vi == null || !key.symbol().equals(vi.symbol()) || vi.venue() != key.venue()
                     || !day.equals(vi.tradingDay()) || vi.fetchedAt() == null
-                    || vi.fetchedAt().toInstant().isBefore(start) || vi.fetchedAt().toInstant().isAfter(clock.instant())
-                    || vi.active() == null) throw new InterruptedMarket(false);
-            if (vi.active()) throw new InterruptedMarket(true);
+                    || vi.fetchedAt().toInstant().isBefore(start) || vi.fetchedAt().toInstant().isAfter(clock.instant()))
+                throw new InterruptedMarket(ViBlock.UNCONFIRMED);
+            // An empty event history has no affirmative evidence of the current state.
+            if (vi.triggeredAt() == null && vi.active() == null)
+                throw new InterruptedMarket(ViBlock.NO_HISTORY);
+            if (Boolean.TRUE.equals(vi.active())) throw new InterruptedMarket(ViBlock.ACTIVE);
+            if (vi.active() == null || vi.triggeredAt() == null || vi.releasedAt() == null)
+                throw new InterruptedMarket(ViBlock.UNCONFIRMED);
         }
         var status = client.session();
         if (status == null || status.phase() != MarketPhase.REGULAR || status.quoteTime() == null

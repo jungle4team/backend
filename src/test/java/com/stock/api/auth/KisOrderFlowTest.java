@@ -700,12 +700,16 @@ class KisOrderFlowTest {
 
     private void quote(String code, boolean marketPrice) { quote(code, marketPrice, fixed); }
 
-    private void quote(String code, boolean marketPrice, Clock clock) {
+    private void currentPrice() {
         kis.reply("""
                 {"rt_cd":"0","output":{"stck_shrn_iscd":"0001A0","stck_prpr":"70000","stck_oprc":"70000",
                 "stck_hgpr":"71000","stck_lwpr":"69000","acml_vol":"32","temp_stop_yn":"N",
                 "stck_mxpr":"90000","stck_llam":"50000"}}
                 """);
+    }
+
+    private void quote(String code, boolean marketPrice, Clock clock) {
+        currentPrice();
         if (marketPrice) kis.reply("""
                 {"rt_cd":"0","output":[{"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
                  "cntg_vi_hour":"093000","vi_cncl_hour":"093200","vi_cls_code":"N"}]}
@@ -858,6 +862,75 @@ class KisOrderFlowTest {
                 }
             }
         }
+    }
+
+    private LiveOrderController viController(MockHttpServletRequest request) {
+        var login = new AccountSession(owner, true);
+        request.getSession().setAttribute(AccountSession.ATTRIBUTE, login);
+        request.setAttribute(AccountSession.ATTRIBUTE, login);
+        // Do not share the cached trading day with other tests.
+        var schedule = new KrxSessions(Map.of(DAY,
+                new KrxSessions.Hours(LocalTime.of(9, 0), LocalTime.of(15, 30))));
+        var market = new KrxOrderMarket(new KisQuoteSource(reads, schedule), schedule, Optional.of(new Wiring().testFeed()));
+        kis.reply("""
+                {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"Y"}]}
+                """);
+        return new LiveOrderController(wired, market, resolver, journal, database, reads);
+    }
+
+    @Test void marketDraftDistinguishesNoHistoryFromIncompleteOrInvalidEvidence() {
+        var request = new MockHttpServletRequest();
+        openParent(Side.SELL);
+        var controller = viController(request);
+        String released = """
+                {"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
+                 "cntg_vi_hour":"093000","vi_cncl_hour":"093200","vi_cls_code":"N"}
+                """;
+        record Snapshot(String rows, String continuation, String error, boolean noHistory) {}
+        for (var sample : List.of(
+                new Snapshot("[]", "", "VI_UNCONFIRMED", true),
+                new Snapshot("null", "", "VI_UNCONFIRMED", false),
+                new Snapshot("[{}," + released + "]", "", "VI_UNCONFIRMED", false),
+                new Snapshot("[" + released + "]", "M", "VI_UNCONFIRMED", false),
+                new Snapshot("[" + released.replace("093200","000000").replace("N","Y") + "]",
+                        "", "VI_ACTIVE", false))) {
+            currentPrice();
+            kis.reply(200, "{\"rt_cd\":\"0\",\"output\":" + sample.rows() + "}", sample.continuation());
+            var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.REVISE_MARKET,
+                    order.symbol(), Side.SELL, 2, null, order.key().clientOrderId());
+            var blocked = assertThrows(KrxOrderMarket.InterruptedMarket.class,
+                    () -> controller.draft(request, account.id(), terms));
+            var error = controller.interrupted(blocked);
+            assertEquals(409, error.status());
+            assertEquals(sample.error(), error.code());
+            assertEquals(sample.noHistory(), error.message().contains("이력이 없어"));
+            assertTrue(kis.requests.getLast().contains("FHPST01390000"));
+            assertTrue(kis.requests.getLast().contains("FID_INPUT_ISCD=0001A0"));
+            assertTrue(kis.requests.getLast().contains("FID_INPUT_DATE_1=20261224"));
+        }
+        assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST")));
+    }
+
+    @Test void marketDispatchDoesNotReuseReleaseWhenLastViReadIsEmpty() {
+        var request = new MockHttpServletRequest();
+        var controller = viController(request);
+        var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.MARKET,
+                order.symbol(), Side.SELL, 2, null, null);
+        quote("20", true);
+        kis.reply(PORTFOLIO);
+        var review = controller.draft(request, account.id(), terms).data().review();
+        quote("20", true);
+        sellingPower();
+        currentPrice();
+        kis.reply("""
+                {"rt_cd":"0","output":[]}
+                """);
+        var confirmed = new LiveOrderController.Confirmation(review, true);
+        var blocked = assertThrows(KrxOrderMarket.InterruptedMarket.class,
+                () -> controller.submit(request, account.id(), review.id(), confirmed));
+        assertEquals("VI_UNCONFIRMED", controller.interrupted(blocked).code());
+        assertEquals(3, kis.requests.stream().filter(r -> r.contains("FHPST01390000")).count());
+        assertBlocked(review.id());
     }
 
     @Test void liveApiChecksSessionCsrfExactTermsAndExplicitConfirmationBeforeMarketPost() throws Exception {

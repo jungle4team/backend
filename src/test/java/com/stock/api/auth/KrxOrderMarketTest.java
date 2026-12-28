@@ -17,6 +17,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
+import static com.stock.api.auth.KrxOrderMarket.ViBlock.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class KrxOrderMarketTest {
@@ -146,7 +147,7 @@ class KrxOrderMarketTest {
 
     @Test void marketPriceRequiresCurrentExplicitReleaseAndDoesNotReuseThePreviousObservation() {
         marketPrice = true;
-        assertFalse(assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).active);
+        assertEquals(NO_HISTORY, assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).reason);
         String row = """
                 [{"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
                  "cntg_vi_hour":"093000","vi_cncl_hour":"%s","vi_cls_code":"%s"}]
@@ -154,11 +155,11 @@ class KrxOrderMarketTest {
         viRows = row.formatted("093200","N");
         assertTrue(at(10,0,0).allowed());
         viRows = row.formatted("000000","Y");
-        assertTrue(assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).active);
+        assertEquals(ACTIVE, assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).reason);
         viRows = row.formatted("000000","N");
-        assertFalse(assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).active);
+        assertEquals(UNCONFIRMED, assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).reason);
         viRows = row.formatted("093200","N").replace("0001A0","005930");
-        assertFalse(assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).active);
+        assertEquals(UNCONFIRMED, assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).reason);
         marketPrice = false;
         assertTrue(at(10,0,0).allowed());
     }
