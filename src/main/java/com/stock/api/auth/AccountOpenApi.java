@@ -17,7 +17,10 @@ class AccountOpenApi {
     OpenApiCustomizer accountResponses() {
         return api -> {
             var trading = api.getPaths().get("/api/trading/status");
-            if (trading != null && trading.getGet() != null) protectedOperation(trading.getGet());
+            if (trading != null && trading.getGet() != null) {
+                protectedOperation(trading.getGet());
+                error(trading.getGet(), "400", "종목 코드와 거래소는 올바른 형식으로 함께 지정해야 함");
+            }
             var accounts = api.getPaths().get("/api/accounts");
             if (accounts != null && accounts.getGet() != null) {
                 protectedOperation(accounts.getGet());

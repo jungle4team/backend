@@ -1,10 +1,20 @@
 # 한투 실전계좌 연결과 읽기 전용 조회
 
-[12월 26일 설계 변경](https://app.notion.com/p/441c061d385081d1a470f7933b9b00e1)에 따라 본인 실전계좌의 조회만 지원한다. 계좌 API, 인증 클라이언트와 갱신 작업은 `local`에서만 등록하며 `prod`가 함께 활성화되면 꺼진다.
+[12월 26일 설계 변경](https://app.notion.com/p/441c061d385081d1a470f7933b9b00e1)에 따라 본인 실전계좌의 조회만 지원한다. 계좌 API, 인증 클라이언트와 갱신 작업은 `local`에서만 등록하며 `prod` 또는 `demo`가 함께 활성화되면 꺼진다.
 
 - 환경은 `REAL`로 고정한다. 기존 `MOCK` 요청은 400으로 거부한다. V2의 `is_mock` 컬럼은 유지하고 기존 모의 행과 암호문은 변환하거나 삭제하지 않는다. 목록·중복 확인·조회·갱신·해제에는 활성 실전계좌만 사용한다.
 - 기존 DB 암호화 키 파일은 그대로 쓴다. 한투 실전 앱키와 시크릿은 실전계좌 연결 시 새로 제출한다. 모의투자 키를 재사용하거나 기존 행의 플래그만 바꾸지 않는다. 신규 Flyway 마이그레이션은 없다.
-- 실전 주문 제출·정정·취소와 실계좌 매매 시험은 지원하지 않는다. 팀 주문 Mock Server에는 가상 계좌와 가상 잔고만 사용한다. 이 클라이언트와 실제 키·토큰·계좌번호를 연결하지 않는다. 서버 장애 시에도 실전으로 우회하지 않는다.
+- 이 문서의 계좌 조회 API에는 주문 전송 기능이 없다. [실전 주문](krx-live-frontend.md)은 별도 설정과 당일 권한이 필요하다. 팀 주문 Mock Server에는 가상 계좌와 가상 잔고만 사용한다. 이 클라이언트와 실제 키·토큰·계좌번호를 연결하지 않는다. 서버 장애 시에도 실전으로 우회하지 않는다.
+
+## 프로필별 접근 범위
+
+| 실행 조건 | 계좌 연결·잔고·당일 주문·주문 가능 수량 | 실전 주문 전송 경로 |
+| --- | --- | --- |
+| `local` 또는 `local,google` | 등록 | `orders.live.enabled=true`일 때 등록 |
+| `local,mock-orders` | 실계좌 조회 경로 등록 | 미등록 |
+| `local` 누락 또는 `prod`·`demo` 포함 | 미등록 | 미등록 |
+
+`GET /api/trading/status`는 실전 주문 설정이 없는 환경에서도 등록된다. 접근이 허용된 요청에는 `DISABLED`를 반환하며 한투에 접속하지 않는다. `google`은 계좌 기능을 켜는 스위치가 아니다. 운영 활성화에는 인증, 계좌 자격 증명 처리, 한투 클라이언트, 개인 통보와 주문 설정을 함께 검토해야 한다.
 
 ## 로컬 설정
 
@@ -76,9 +86,10 @@ java scripts/SetupKisKeys.java
 `GET /api/accounts/42/orders/today`는 `Asia/Seoul`의 달력 날짜를 조회 시작 시 한 번 확정한다. 국내 전체 시장에서 매수·매도와 체결·미체결을 모두 조회한다. 휴장일에도 전 거래일로 바꾸지 않는다. 주문이 없으면 `orders`는 빈 배열이다. 주문번호는 앞자리 0을 유지한다. 원주문번호가 없으면 `originalOrderNo`는 `null`이다.
 
 ```json
-{"data":{"accountId":42,"environment":"REAL","history":{"date":"2026-12-24","fetchedAt":"2026-12-24T06:30:00Z","orders":[{"orderNo":"00007","originalOrderNo":null,"orderRole":"ORIGINAL","orderedAt":"2026-12-24T09:30:05+09:00","symbol":"005930","name":"삼성전자","side":"BUY","orderType":"지정가","status":"PARTIALLY_FILLED","orderPriceKrw":70000,"quantity":10,"filledQuantity":3,"remainingQuantity":7,"cancelledQuantity":0,"rejectedQuantity":0,"filledAmountKrw":210000,"unfilledAmountKrw":490000}]}}}
+{"data":{"accountId":42,"environment":"REAL","history":{"date":"2026-12-24","fetchedAt":"2026-12-24T06:30:00Z","orders":[{"orderNo":"00007","originalOrderNo":null,"orderRole":"ORIGINAL","orderedAt":"2026-12-24T09:30:05+09:00","symbol":"005930","venue":"KRX","name":"삼성전자","side":"BUY","orderType":"지정가","status":"PARTIALLY_FILLED","orderPriceKrw":70000,"quantity":10,"filledQuantity":3,"remainingQuantity":7,"cancelledQuantity":0,"rejectedQuantity":0,"filledAmountKrw":210000,"unfilledAmountKrw":490000}]}}}
 ```
 
+- `data.history.orders[].venue`는 한투의 주문별 `excg_id_dvsn_cd`가 `KRX` 또는 `NXT`일 때 해당 값을 반환한다. 누락·공백·미지원 코드는 `null`로 표시한다. 이 경우 거래소를 추정하지 않는다.
 - `orderRole`은 주문 상태와 별개다. 원주문번호가 비었거나 0으로만 이루어지면 `ORIGINAL`, 값이 있으면 `AMEND_OR_CANCEL`이다. 예를 들어 주문 `00008`의 `originalOrderNo`가 `00007`이면 `00007`의 정정·취소 요청으로 표시한다. 두 행의 상태가 모두 취소여도 원주문 수는 한 건이다. 두 행은 모두 보존하며 번호만으로 정정과 취소를 세분하지 않는다.
 - 종목명 `name`과 주문구분명 `orderType`은 없거나 공백이면 `null`이다. 종목 코드, 주문번호, 날짜, 수량 등 필수 값은 계속 검증한다.
 - `unfilledAmountKrw`는 주문단가 × 미체결 잔량이다. 잔량이 없으면 0원, 잔량이 있지만 시장가 등으로 주문단가가 0원이면 `null`이다. 실제 예약 금액과 다를 수 있다. 한투에서 조회한 주문 가능 금액에서 다시 빼지 않는다.

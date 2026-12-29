@@ -15,10 +15,10 @@
 
 - KRX와 NXT 모두 기존 주문 경로를 쓴다. 시세 구독의 `venue`와 주문 초안 본문의 `venue`를 같은 값으로 명시한다. 기존 클라이언트가 주문 거래소를 생략하면 KRX로 처리한다. `INTEGRATED`는 시세 전용이다.
 - NXT는 [애프터마켓 접속매매 시간](https://www.nextrade.co.kr/transactionSys/content.do)인 한국 시간 15:40 이상 20:00 미만에 신규 현금 지정가 매수·매도만 지원한다. NXT 미체결 주문의 정정·취소는 한투에서 직접 처리한다. 시장가나 KRX로 자동 전환하지 않는다.
-- `orderEnabled`는 계좌 상태다. NXT는 [서버의 별도 종목 권한과 장 상태](live-order-guard.md#nxt-애프터마켓)도 확인한다. 시세 구독에서 받은 거래소 이름만으로 주문을 활성화하지 않는다.
+- `orderEnabled`는 계좌 상태다. [종목별 권한 조회](trading-status.md#종목과-거래소별-권한-확인)에 현재 차트의 `symbol`과 `venue`를 함께 보내면 `data.instrument.permitted`와 `maxQuantity`를 확인할 수 있다. NXT는 [서버의 별도 종목 권한과 장 상태](live-order-guard.md#nxt-애프터마켓)도 확인한다. 시세 구독에서 받은 거래소 이름만으로 주문을 활성화하지 않는다.
 - 확인창에 `data.review.terms.venue`를 표시하고 선택한 거래소와 일치할 때만 제출한다. NXT를 선택했는데 거래소가 응답에 없다면 제출하지 않는다. 거래소를 변경할 때는 새 `clientOrderId`로 초안을 다시 만든다. 제출 시 원본 `review`를 그대로 유지한다.
 - `X-Order-Venue` 헤더는 필요 없다. 기존 연동이 보낼 경우 본문 및 원장과 일치해야 한다. 헤더만으로는 NXT를 선택할 수 없다.
-- 주문 상세는 `data.review.terms.venue`, 알림 목록과 SSE는 각 알림의 `venue`를 읽는다. 같은 종목의 다른 주문은 `orderId`로 구분한다.
+- 주문 상세는 `data.review.terms.venue`, 알림 목록과 SSE는 각 알림의 `venue`를 읽는다. 당일 주문내역은 `data.history.orders[].venue`를 사용하고 `null`은 미확인으로 표시한다. 같은 종목의 다른 주문은 `orderId`로 구분한다.
 
 ## 주문 확인
 

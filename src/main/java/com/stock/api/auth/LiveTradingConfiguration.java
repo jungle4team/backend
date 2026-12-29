@@ -38,7 +38,7 @@ class LiveTradingConfiguration {
     @Bean
     TradingStatusController.Live liveStatus(LiveOrderController.Server server, KisAccountResolver accounts,
                                             Optional<ExecutionFeedStatus> feed) {
-        return new TradingStatusController.Live(server.rules(), accounts, feed);
+        return new TradingStatusController.Live(server, accounts, feed);
     }
 
     @Bean(destroyMethod = "close")

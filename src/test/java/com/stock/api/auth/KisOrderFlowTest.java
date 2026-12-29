@@ -1821,6 +1821,59 @@ class KisOrderFlowTest {
         assertTrue(kis.requests.isEmpty());
     }
 
+    @Test void statusSeparatesAccountAndInstrumentPermissionsWithoutBrokerRequests() throws Exception {
+        String path = "/api/trading/status";
+        var session = new MockHttpSession();
+        var timer = new java.util.concurrent.atomic.AtomicLong();
+        session.setAttribute(AccountSession.ATTRIBUTE, new AccountSession(owner, true, timer::get));
+        String nxt = path + "?symbol=0001A0&venue=NXT";
+        mvc.perform(get(nxt).session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reason").value("NO_PERMISSION"))
+                .andExpect(jsonPath("$.data.instrument.permitted").value(false));
+        allowInstrument();
+        mvc.perform(get(path).session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.instrument").doesNotHaveJsonPath());
+        mvc.perform(get(path + "?symbol=0001A0&venue=KRX").session(session)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.instrument.symbol").value("0001A0"))
+                .andExpect(jsonPath("$.data.instrument.venue").value("KRX"))
+                .andExpect(jsonPath("$.data.instrument.permitted").value(true))
+                .andExpect(jsonPath("$.data.instrument.maxQuantity").value(100));
+        for (String denied : List.of(nxt, path + "?symbol=0001A0&venue=INTEGRATED", path + "?symbol=010140&venue=KRX")) {
+            mvc.perform(get(denied).session(session)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.orderEnabled").value(true))
+                    .andExpect(jsonPath("$.data.reason").value("READY"))
+                    .andExpect(jsonPath("$.data.instrument.permitted").value(false))
+                    .andExpect(jsonPath("$.data.instrument.maxQuantity").value(0));
+        }
+        db.update("UPDATE live_symbol_limits SET nxt_enabled=true WHERE user_id=?", owner);
+        mvc.perform(get(nxt).session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.instrument.venue").value("NXT"))
+                .andExpect(jsonPath("$.data.instrument.permitted").value(true))
+                .andExpect(jsonPath("$.data.instrument.maxQuantity").value(100));
+        mvc.perform(get(nxt).sessionAttr(AccountSession.ATTRIBUTE, new AccountSession(Long.MAX_VALUE, true))
+                        .param("accountId", Long.toString(account.id())))
+                .andExpect(jsonPath("$.data.reason").value("ACCOUNT_REQUIRED"))
+                .andExpect(jsonPath("$.data.instrument.permitted").value(false));
+        timer.set(Duration.ofMinutes(30).toNanos());
+        mvc.perform(get(nxt).session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reason").value("ORDER_LOCKED"))
+                .andExpect(jsonPath("$.data.instrument.permitted").value(false))
+                .andExpect(jsonPath("$.data.instrument.maxQuantity").value(0));
+        assertTrue(kis.requests.isEmpty());
+    }
+
+    @Test void instrumentStatusRejectsPartialInvalidAndAmbiguousSelections() throws Exception {
+        for (String query : List.of("symbol=010140", "venue=NXT", "symbol=&venue=NXT", "symbol=010140&venue=",
+                "symbol=01014&venue=KRX", "symbol=010140&venue=ALL", "symbol=010140&venue=NXT&venue=KRX",
+                "symbol=010140&symbol=0001A0&venue=KRX")) {
+            mvc.perform(get("/api/trading/status?" + query)
+                            .sessionAttr(AccountSession.ATTRIBUTE, new AccountSession(owner, true)))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BAD_REQUEST"));
+        }
+        assertTrue(kis.requests.isEmpty());
+    }
+
     @Test void tradingStatusNeverSelectsTheFirstOfMultipleAccounts() throws Exception {
         allowInstrument();
         kis.reply(MockKisConfig.TOKEN);

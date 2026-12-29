@@ -17,13 +17,15 @@ public record KisOrderHistory(LocalDate date, Instant fetchedAt, List<Entry> ord
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HHmmss")
             .withResolverStyle(ResolverStyle.STRICT);
 
+    public enum OrderVenue { KRX, NXT }
     public enum Side { BUY, SELL }
     public enum OrderRole { ORIGINAL, AMEND_OR_CANCEL }
     public enum Status { PENDING, PARTIALLY_FILLED, FILLED, CANCELLED, REJECTED, UNKNOWN }
     public record Entry(String orderNo, String originalOrderNo,
                         @Schema(description = "원주문(ORIGINAL) 또는 원주문을 참조하는 정정·취소 요청(AMEND_OR_CANCEL)")
                         OrderRole orderRole, OffsetDateTime orderedAt,
-                        String symbol, @Schema(description = "종목명. 미제공 시 null") String name, Side side,
+                        String symbol, @Schema(description = "주문 거래소. 미제공 또는 미확인 시 null") OrderVenue venue,
+                        @Schema(description = "종목명. 미제공 시 null") String name, Side side,
                         @Schema(description = "주문구분명. 미제공 시 null") String orderType, Status status,
                         BigDecimal orderPriceKrw, long quantity, long filledQuantity, long remainingQuantity,
                         long cancelledQuantity, long rejectedQuantity, BigDecimal filledAmountKrw,
@@ -68,12 +70,20 @@ public record KisOrderHistory(LocalDate date, Instant fetchedAt, List<Entry> ord
             return new Entry(required(row, "odno"), original,
                     original == null ? OrderRole.ORIGINAL : OrderRole.AMEND_OR_CANCEL,
                     date.atTime(time).atZone(SEOUL).toOffsetDateTime(), required(row, "pdno"),
-                    label(row, "prdt_name"), side, label(row, "ord_dvsn_name"), status,
+                    venue(row), label(row, "prdt_name"), side, label(row, "ord_dvsn_name"), status,
                     price, quantity, filled, remaining, cancelled, rejected,
                     money(row, "tot_ccld_amt"), unfilled);
         } catch (DateTimeException e) {
             throw invalid();
         }
+    }
+
+    private static OrderVenue venue(JsonNode row) {
+        return switch (label(row, "excg_id_dvsn_cd")) {
+            case "KRX" -> OrderVenue.KRX;
+            case "NXT" -> OrderVenue.NXT;
+            case null, default -> null;
+        };
     }
 
     private static String label(JsonNode row, String field) {

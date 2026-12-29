@@ -320,8 +320,9 @@ class BrokerAccountTests {
     @Test void todayOrdersUseKoreanDateAllMarketsAndReadAcrossPages() throws Exception {
         String path = API + "/" + link() + "/orders/today";
         kis.reset();
-        String first = orderPage("00007");
-        String second = orderPage("00006").replace("\"02\"", "\"01\"").replace("\"rmn_qty\":\"7\"", "\"rmn_qty\":\"0\"")
+        String first = orderPage("00007").replace("\"pdno\"", "\"excg_id_dvsn_cd\":\" KRX \",\"pdno\"");
+        String second = orderPage("00006").replace("\"pdno\"", "\"excg_id_dvsn_cd\":\"NXT\",\"pdno\"")
+                .replace("\"02\"", "\"01\"").replace("\"rmn_qty\":\"7\"", "\"rmn_qty\":\"0\"")
                 .replace("\"cncl_yn\":\"N\"", "\"cncl_yn\":\"Y\"")
                 .replace("\"cnc_cfrm_qty\":\"0\"", "\"cnc_cfrm_qty\":\"7\"");
         kis.reply(200, first, "F");
@@ -332,6 +333,8 @@ class BrokerAccountTests {
                 .andExpect(jsonPath("$.data.environment").value("REAL"))
                 .andExpect(jsonPath("$.data.history.date").value(date.toString()))
                 .andExpect(jsonPath("$.data.history.orders.length()").value(2))
+                .andExpect(jsonPath("$.data.history.orders[0].venue").value("KRX"))
+                .andExpect(jsonPath("$.data.history.orders[1].venue").value("NXT"))
                 .andExpect(jsonPath("$.data.history.orders[0].orderNo").value("00007"))
                 .andExpect(jsonPath("$.data.history.orders[0].orderedAt").value(date + "T09:30:05+09:00"))
                 .andExpect(jsonPath("$.data.history.orders[0].status").value("PARTIALLY_FILLED"))
@@ -359,12 +362,15 @@ class BrokerAccountTests {
         String original = orderPage("00007").replace("\"rmn_qty\":\"7\"", "\"rmn_qty\":\"0\"")
                 .replace("\"cncl_yn\":\"N\"", "\"cncl_yn\":\"Y\"")
                 .replace("\"prdt_name\":\"삼성전자\",", "").replace("\"지정가\"", "\" \"");
-        String followUp = original.replace("\"odno\":\"00007\"", "\"odno\":\"00008\"")
+        String followUp = original.replace("\"pdno\"", "\"excg_id_dvsn_cd\":\"UNKNOWN\",\"pdno\"")
+                .replace("\"odno\":\"00007\"", "\"odno\":\"00008\"")
                 .replace("\"orgn_odno\":\"0000000000\"", "\"orgn_odno\":\"00007\"")
                 .replace("\"ord_dvsn_name\":\" \"", "\"ord_dvsn_name\":null");
         kis.reply(200, original, "F");
         kis.reply(200, followUp, "E");
         mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.history.orders[0].venue").value(nullValue()))
+                .andExpect(jsonPath("$.data.history.orders[1].venue").value(nullValue()))
                 .andExpect(jsonPath("$.data.history.orders[0].orderRole").value("ORIGINAL"))
                 .andExpect(jsonPath("$.data.history.orders[0].status").value("CANCELLED"))
                 .andExpect(jsonPath("$.data.history.orders[0].name").value(nullValue()))
