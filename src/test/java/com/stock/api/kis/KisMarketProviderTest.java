@@ -1116,6 +1116,72 @@ class KisMarketProviderTest {
         assertTrue(sent.isEmpty());
     }
 
+    private void requestNxtBook(KisChartSubscription chart) {
+        assertEquals(BookState.WAITING, chart.select(Venue.NXT).state());
+        ms.addAndGet(350);
+        feed.tick();
+        assertTrue(sent.remove().contains("H0NXASP0"));
+    }
+
+    @Test void rejectedRetiredBookCannotRejectTheNextViewerOfTheSameRoute() {
+        var first = chart(5);
+        requestNxtBook(first);
+        assertEquals(BookState.READY, first.select(Venue.KRX).state());
+        var second = feed.openChart(key(Venue.NXT, Channel.BOOK).market());
+        assertEquals(BookState.WAITING, second.view().state());
+        receive("""
+                {"header":{"tr_id":"H0NXASP0","tr_key":"005930"},"body":{"rt_cd":"1"}}
+                """);
+        assertEquals(BookState.WAITING, second.view().state());
+        assertEquals("H0NXASP0", ack("005930", true));
+        assertEquals(BookState.WAITING, second.view().state());
+        sendBook(Venue.NXT, true);
+        assertEquals(BookState.READY, second.view().state());
+        assertEquals(BookState.READY, first.view().state());
+        verify(sockets.getFirst(), never()).abort();
+    }
+
+    @Test void missingSharedBookAckExpiresAllWaitersWithoutRestartingOtherChannels() {
+        var first = chart(5);
+        requestNxtBook(first);
+        ms.addAndGet(1000);
+        var second = feed.openChart(key(Venue.NXT, Channel.BOOK).market());
+        ms.addAndGet(10_999);
+        feed.tick();
+        assertEquals(BookState.WAITING, first.view().state());
+        assertEquals(BookState.WAITING, second.view().state());
+        ms.incrementAndGet();
+        feed.tick();
+        assertEquals(BookState.TIMED_OUT, first.view().state());
+        assertEquals(BookState.TIMED_OUT, second.view().state());
+        verify(sockets.getFirst(), never()).abort();
+        assertEquals("H0NXASP0", ack("005930", false));
+        sendBook(Venue.KRX, true);
+        assertEquals(BookState.READY, first.select(Venue.KRX).state());
+        assertEquals(BookState.WAITING, second.select(Venue.NXT).state());
+        assertEquals("H0NXASP0", ack("005930", true));
+        sendBook(Venue.NXT, true);
+        assertEquals(BookState.READY, second.view().state());
+        assertEquals(1, sockets.size());
+    }
+
+    @Test void confirmedSharedBookKeepsTheLaterViewersFirstBookDeadline() {
+        var first = chart(5);
+        requestNxtBook(first);
+        ms.addAndGet(1000);
+        var second = feed.openChart(key(Venue.NXT, Channel.BOOK).market());
+        receive("""
+                {"header":{"tr_id":"H0NXASP0","tr_key":"005930"},"body":{"rt_cd":"0","msg_cd":"OPSP0000"}}
+                """);
+        ms.addAndGet(11_000);
+        feed.tick();
+        assertEquals(BookState.TIMED_OUT, first.view().state());
+        assertEquals(BookState.WAITING, second.view().state());
+        sendBook(Venue.NXT, true);
+        assertEquals(BookState.READY, second.view().state());
+        verify(sockets.getFirst(), never()).abort();
+    }
+
     @Test void missingBookAckExpiresTwelveSecondsAfterSendAndReleasesOnlyThatChannel() {
         var chart = chart(5);
         chart.select(Venue.NXT);
