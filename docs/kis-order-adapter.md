@@ -1,11 +1,13 @@
-# 한투 KRX 현금 주문 어댑터
+# 한투 국내 현금 주문 어댑터
 
 서버가 최종 사용자 확인과 계좌 권한을 검사하고 SUBMITTING을 저장한 뒤 한투에 주문을 요청한다. 이 브랜치에는 인증, HTTP 전송, 주문 가능량 확인과 실전 원장 대조가 포함된다. 실전 주문 API는 [서버 정책과 명시적 활성화](after27-integration.md)가 필요하다. 주문 검증은 로컬 모의 서버에서 수행했다.
 
 ## 전송 범위
 
+한투 [주식주문 현금](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/order_cash/order_cash.py)의 `EXCG_ID_DVSN_CD`는 서버에 저장한 주문 거래소를 따른다. NXT는 애프터마켓 신규 지정가(`ORD_DVSN=00`)만 전송한다. 기존 KRX 주문과 같은 계좌의 동시 전송 제한을 공유한다.
+
 - HTTP 전송 전에 서버가 토큰 만료 또는 전송 예약 무효를 확인하면 `NotDispatched`로 처리하고 원장에 `REJECTED/BLOCKED`를 기록한다. 같은 요청을 재전송하지 않으며, 원주문의 남은 수량에 대해 새 정정·취소 초안을 만들 수 있다. 전송 후 응답이 유실되거나 해석되지 않으면 `UNKNOWN`을 유지하고 대조가 끝날 때까지 원주문 변경을 차단한다.
-- KRX 지정가는 KisLiveOrders → LiveOrderGuard → KisOrderChannels → KisOrderAdapter → KisOrderHttp 순서로 검증한다. 검증된 로그인·잠금·장 상태 정책과 공유 채널의 forUser 함수를 서버에서 주입해야 한다.
+- KRX·NXT 신규 지정가는 KisLiveOrders → LiveOrderGuard → KisOrderChannels → KisOrderAdapter → KisOrderHttp 순서로 검증한다. 검증된 로그인·잠금·장 상태 정책과 공유 채널의 forUser 함수를 서버에서 주입해야 한다.
 - KRX 시장가와 정정·취소의 HTTP 요청 형식, 주문 키와 잔량 확인은 [모의 HTTP 테스트](../src/test/java/com/stock/api/kis/KisOrderHttpTest.java)에서 확인했다. KisLiveActions와 JdbcLiveActions가 V10 원장에 초안과 원주문 관계를 저장한다. 전송 전 사용자 확인과 한도 재검증을 거치며 같은 계좌의 지정가 주문과 전송 순서를 공유한다.
 
 ## D와 F의 연결 지점
@@ -38,7 +40,7 @@ E는 F 브랜치에 직접 의존하지 않는다. 서버 내부 연결 코드�
 
 ## 공식 예제와 매핑
 
-- [주식주문 현금](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/order_cash/order_cash.py) 기준으로 매수는 TTTC0012U, 일반 매도는 TTTC0011U와 SLL_TYPE 01을 사용한다. 지정가는 00과 원 단위 단가, 시장가는 01과 0이다. 수량과 단가는 문자열이다. 거래소는 KRX로 고정한다.
+- [주식주문 현금](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/order_cash/order_cash.py) 기준으로 매수는 TTTC0012U, 일반 매도는 TTTC0011U와 SLL_TYPE 01을 사용한다. 지정가는 00과 원 단위 단가, 시장가는 01과 0이다. 수량과 단가는 문자열이다. 시장가 주문은 KRX만 지원한다.
 - [정정취소가능주문조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_psbl_rvsecncl/inquire_psbl_rvsecncl.py) TTTC0084R은 전송 포트의 `available`에 해당한다. 연결 시 연속 조회까지 확인해 대상 주문과 일치하는 최신 `psbl_qty`만 반환해야 한다. 누락·불일치·잔량 초과 시 변경을 보내지 않는다. 조회 실패는 전송 전 실패다.
 - [정정취소](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/order_rvsecncl/order_rvsecncl.py) TTTC0013U에 원주문의 KRX_FWDG_ORD_ORGNO와 ORGN_ODNO를 보낸다. 정정은 01과 새 주문 조건, 취소는 02와 주문구분 00·단가 0을 사용한다. 승인 수량이 조회 잔량과 같으면 Y, 작으면 N으로 설정하고 두 경우 모두 승인 수량을 보낸다. [공식 예시](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/order_rvsecncl/chk_order_rvsecncl.py)에 맞춰 조직번호 5자리와 주문번호 10자리만 접수로 인정한다.
 - KisOrderHttp가 서버의 인증 정보에서 CANO와 ACNT_PRDT_CD를 보완한다. 대소문자별 응답 값이 충돌하거나 식별자가 비어 있으면 접수로 확정하지 않는다. 실제 전송 전 취소 필드와 번호 형식, 거부 코드는 연결 환경에서 재확인이 필요하다. 재시도 및 다른 환경으로의 자동 전환은 금지한다.

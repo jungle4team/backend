@@ -28,15 +28,16 @@ record LiveTradingRules(JdbcTemplate db, Clock clock) implements LiveOrderContro
     }
 
     public LiveOrderController.Limits limits(long user, BrokerAccount account, MarketKey key, long price) {
-        if (key.venue() != MarketKey.Venue.KRX || !today().equals(key.tradingDay()) || price < 0) return DENIED;
+        if (key.venue() == MarketKey.Venue.INTEGRATED || !today().equals(key.tradingDay()) || price < 0) return DENIED;
         var matches = db.queryForList("""
                 SELECT l.max_quantity
                 FROM live_symbol_limits l
                 JOIN stocks s ON s.symbol=l.symbol AND s.is_active AND s.currency='KRW'
                 WHERE l.symbol=? AND l.user_id=? AND l.account_id=? AND l.trading_day=?
+                  AND (? OR l.nxt_enabled)
                   AND s.stock_type IN ('COMMON','PREFERRED')
                   AND EXISTS (SELECT 1
-                """ + ACCESS + ")", Long.class, key.symbol(), user, account.id(), key.tradingDay(),
+                """ + ACCESS + ")", Long.class, key.symbol(), user, account.id(), key.tradingDay(), key.venue() == MarketKey.Venue.KRX,
                 user, account.id(), key.tradingDay());
         if (matches.size() != 1) return DENIED;
         return new LiveOrderController.Limits(true, tick(price), matches.getFirst());

@@ -66,8 +66,13 @@ public final class KisExecutions {
         public Action action() { return Action.UNKNOWN; }
     }
 
-    public record Snapshot(Order order, long filled, long remaining, long canceled, long rejected) {
+    public record Snapshot(Order order, long filled, long remaining, long canceled, long rejected, String exchange) {
+        public Snapshot(Order order, long filled, long remaining, long canceled, long rejected) {
+            this(order, filled, remaining, canceled, rejected, "KRX");
+        }
+
         public Snapshot {
+            Objects.requireNonNull(exchange);
             long total = order.quantity();
             require(filled >= 0 && filled <= total && remaining >= 0 && remaining <= total - filled
                     && canceled >= 0 && canceled <= total - filled - remaining
@@ -143,7 +148,9 @@ public final class KisExecutions {
                 var cancellation = cancellation(row);
                 long canceled = cancellation.quantity();
                 require(cancellation.flagged() == (canceled > 0));
-                var snapshot = new Snapshot(order, filled, remaining, canceled, rejected);
+                // Historical KRX fixtures omit this field. An NXT order always requires explicit NXT proof.
+                String exchange = row.has("excg_id_dvsn_cd") ? field(row, "excg_id_dvsn_cd") : "KRX";
+                var snapshot = new Snapshot(order, filled, remaining, canceled, rejected, exchange);
                 var previous = result.putIfAbsent(order.id(), snapshot);
                 require(previous == null || previous.equals(snapshot));
             }

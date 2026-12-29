@@ -192,7 +192,7 @@ public final class KisMarketProvider implements MarketDataProvider {
 
     synchronized ManualStatus manualLimit(MarketKey market) {
         if (closed || !market.tradingDay().equals(LocalDate.now(clock))
-                || market.venue() != MarketKey.Venue.KRX)
+                || market.venue() == MarketKey.Venue.INTEGRATED)
             return ManualStatus.WRONG_VIEW;
         var trades = slots.get(new KisFrames.Route(market.symbol(), market.venue(), Channel.TRADE));
         var books = slots.get(new KisFrames.Route(market.symbol(), market.venue(), Channel.BOOK));
@@ -321,7 +321,7 @@ public final class KisMarketProvider implements MarketDataProvider {
             this.route = route;
             this.key = key;
             series = candles != null && key.channel() == Channel.TRADE ? candles.new Series(key) : null;
-            recovery = new MarketRecovery(policy, millis, key.market().tradingDay(), key.channel(), clock);
+            recovery = new MarketRecovery(policy, millis, key.market().tradingDay(), key.channel(), clock, key.market().venue());
         }
 
         boolean current() {

@@ -100,6 +100,7 @@ public final class KisLiveActions {
         } else {
             var parent = journal.find(user, ((Change) command).original())
                     .orElseThrow(() -> new SecurityException("Unknown original"));
+            if (parent.command().venue() != command.venue()) throw new IllegalStateException("Wrong parent venue");
             symbol = parent.symbol();
             side = parent.side();
         }

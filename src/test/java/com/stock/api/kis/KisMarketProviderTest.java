@@ -723,6 +723,25 @@ class KisMarketProviderTest {
         }
     }
 
+    @Test void nxtAfterMarketNeedsItsOwnPrintAndDisablesAutomaticTrading() {
+        clock.advanceTo(OPEN.plusSeconds(8 * 3600 + 2));
+        var trades = key(Venue.NXT, Channel.TRADE);
+        feed.acquire(trades);
+        feed.acquire(key(Venue.NXT, Channel.BOOK));
+        feed.tick();
+        pair("005930", true);
+        sendBook(Venue.NXT, true, "170001");
+        assertEquals(LiveMarketHealth.ManualStatus.TRADE_UNSAFE, feed.manualLimit(trades.market()));
+        String print = frame("005930", true, 101).replace("090001", "170001")
+                .replace("H0STCNT0", "H0NXCNT0").replaceFirst("2$", "3");
+        receive(print);
+        assertEquals(LiveMarketHealth.ManualStatus.READY, feed.manualLimit(trades.market()));
+        assertFalse(feed.eligible(trades.market()));
+        assertEquals(LiveMarketHealth.ManualStatus.DISCONNECTED, feed.manualLimit(SAMSUNG));
+        receive(print.replace("^20^N^","^20^Y^"));
+        assertEquals(LiveMarketHealth.ManualStatus.TRADE_UNSAFE, feed.manualLimit(trades.market()));
+    }
+
     @Test void manualLimitCanUseFreshBookButCannotUseHaltRecoveryOrAnOldBook() {
         var chart = chart(5);
         var ready = LiveMarketHealth.ManualStatus.READY;

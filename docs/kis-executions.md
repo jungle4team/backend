@@ -4,6 +4,8 @@
 
 KisExecutionSession은 사용자와 내부 계좌 ID로 소유권을 다시 조회한다. 이미 복호화한 통보 한 건은 onNotice에 전달하고 재접속 또는 누락 점검 시 refresh를 호출한다. 당일 조회의 지점번호, 주문번호와 페이지 헤더를 모두 사용한다. 실시간 입력은 아래의 선택 기능으로 연결한다.
 
+[일별 주문체결 조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_daily_ccld/inquire_daily_ccld.py)는 `ALL`로 조회해 한 계좌의 KRX·NXT 주문을 함께 대조한다. 개인 통보만으로 거래소를 추정하지 않는다. 원장 거래소와 응답 행의 `excg_id_dvsn_cd`가 다르면 체결을 확정하지 않는다. 필드가 없는 기존 KRX 응답만 호환 처리한다. NXT 주문에는 명시적인 NXT 응답이 필요하다.
+
 ## 실전 개인 통보 수신
 
 - 기본값은 꺼짐이다. [공통 시세 연결 설정](market-websocket.md#live-서버-연결-조건)에 `market.executions.enabled=true`를 추가하면 인증된 시세 세션 또는 본인 계좌의 알림 SSE가 열려 있는 동안 동작한다. SSE는 연결 당시의 계좌에만 유효하다. 실전 주문 전송은 별도 설정이다.

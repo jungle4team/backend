@@ -37,7 +37,7 @@ public final class KisOrderCapacity implements AccountReader {
     }
 
     private void requireAccount(Long userId, Long accountId, MarketKey key) {
-        if (key.venue() != MarketKey.Venue.KRX || userId == null || userId <= 0 || accountId == null || accountId <= 0)
+        if (key.venue() == MarketKey.Venue.INTEGRATED || userId == null || userId <= 0 || accountId == null || accountId <= 0)
             throw new IllegalArgumentException("Expected a domestic cash account");
     }
 

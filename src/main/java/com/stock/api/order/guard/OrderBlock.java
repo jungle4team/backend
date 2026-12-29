@@ -3,6 +3,7 @@ package com.stock.api.order.guard;
 /** Stable, public validation detail. Never exposes broker messages or grants a retry. */
 public final class OrderBlock extends IllegalStateException {
     public enum Reason {
+        ROUTE_UNAVAILABLE("거래소와 주문 유형 또는 원주문을 확인하세요."),
         SYMBOL_NOT_ALLOWED("주문이 허용된 종목을 확인하세요."),
         INVALID_TICK("지정가가 호가 단위에 맞지 않아요."),
         QUANTITY_LIMIT("종목별 주문 수량 한도를 확인하세요."),

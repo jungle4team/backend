@@ -1,5 +1,6 @@
 package com.stock.api.order.guard;
 
+import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.order.kis.KisOrder;
 import com.stock.api.order.kis.KisOrder.*;
 import com.stock.api.order.kis.KisOrderAdapter;
@@ -73,7 +74,8 @@ public final class JdbcLiveActions {
         var limit = rs.getObject("limit_price", Long.class);
         Price price = limit == null ? Market.INSTANCE : new Limit(limit);
         KisOrder command = switch (rs.getString("action_kind")) {
-            case "LIMIT", "MARKET" -> new Cash(key, day, symbol, side, price, quantity);
+            case "LIMIT", "MARKET" -> new Cash(key, day, symbol, side, price, quantity,
+                    Venue.valueOf(rs.getString("venue")));
             case "REVISE" -> new Revise(key, day, original, price, quantity);
             case "CANCEL" -> new Cancel(key, day, original, quantity);
             default -> throw new IllegalStateException("Invalid action");
@@ -136,7 +138,7 @@ public final class JdbcLiveActions {
     private Balance parent(long userId, Change change, UUID exclude) {
         var parent = byKey(userId, change.original(), true).orElseThrow(() -> new SecurityException("Unknown parent"));
         Balance balance = balance(parent, exclude);
-        if (!parent.command().tradingDay().equals(change.tradingDay()) || balance.cap() < change.quantity())
+        if (parent.command().venue() != change.venue() || !parent.command().tradingDay().equals(change.tradingDay()) || balance.cap() < change.quantity())
             throw new IllegalStateException("Insufficient original order balance");
         return balance;
     }

@@ -81,7 +81,7 @@ public final class KisLiveOrders {
             throw new SecurityException("Broker account required");
         accounts.requireOwnedAccount(user, account.id());
         if (policy.tradingLocked(user, account)) throw new SecurityException("Trading locked");
-        var key = new MarketKey(order.symbol(), MarketKey.Venue.KRX, order.tradingDay());
+        var key = new MarketKey(order.symbol(), order.venue(), order.tradingDay());
         policy.draftLimits(user, account, key, order.limitPrice()).requireLimit(order);
         var preview = LiveOrderPreview.NONE;
         if (includePreview) {

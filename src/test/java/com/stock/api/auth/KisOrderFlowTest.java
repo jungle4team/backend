@@ -2018,4 +2018,136 @@ class KisOrderFlowTest {
                     && row.cumulative()==1).count());
         }
     }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(Side.class)
+    void nxtLimitBindsVenueFromReviewToRestAndOneFill(Side side) throws Exception {
+        allowInstrument();
+        var request = new MockHttpServletRequest("POST", "/");
+        var login = new AccountSession(owner, true);
+        request.getSession().setAttribute(AccountSession.ATTRIBUTE, login);
+        request.setAttribute(AccountSession.ATTRIBUTE, login);
+        var clock = Clock.fixed(Instant.parse("2026-12-24T08:00:00Z"), ZoneOffset.UTC);
+        var schedule = new KrxSessions(Map.of(DAY,
+                new KrxSessions.Hours(LocalTime.of(9, 0), LocalTime.of(15, 30))));
+        var health = new LiveMarketHealth() {
+            public boolean eligible(long user, MarketKey key) { return false; }
+            public ManualStatus manualLimit(long user, MarketKey key) {
+                assertEquals(owner, user);
+                assertEquals(new MarketKey(order.symbol(), MarketKey.Venue.NXT, DAY), key);
+                return ManualStatus.BOOK_STALE;
+            }
+        };
+        try (var channels = kis.channels(resolver, vault, tokens, json, clock)) {
+            var server = new LiveOrderController.Server(new LiveTradingRules(db, clock), clock, Duration.ofSeconds(3), channels);
+            var market = new KrxOrderMarket(new KisQuoteSource(quotes, schedule), schedule, Optional.of(health));
+            var controller = new LiveOrderController(server, market, resolver, journal, database, reads);
+            var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.LIMIT,
+                    order.symbol(), side, 1, 70000L, null, MarketKey.Venue.NXT);
+            var krx = new LiveOrderController.Terms(terms.clientOrderId(), DAY, terms.kind(), order.symbol(),
+                    side, 1, 70000L, null);
+            assertThrows(IllegalStateException.class, () -> controller.draft(request, account.id(), terms));
+            assertTrue(kis.requests.isEmpty());
+            db.update("UPDATE live_symbol_limits SET nxt_enabled=true WHERE user_id=?", owner);
+            openDayAndPrice();
+            kis.reply(PORTFOLIO);
+            var review = controller.draft(request, account.id(), terms).data().review();
+            assertEquals(terms, review.terms());
+            assertEquals(terms, json.readValue(json.writeValueAsBytes(review), LiveOrderController.Review.class).terms());
+            assertEquals(MarketKey.Venue.NXT, journal.find(owner, review.id()).orElseThrow().draft().order().venue());
+            assertTrue(kis.requests.stream().anyMatch(r -> r.contains("FID_COND_MRKT_DIV_CODE=NX")));
+            kis.reset();
+            var confirmation = new LiveOrderController.Confirmation(review, true);
+            var changed = new LiveOrderController.Review(review.id(), account.id(), krx, review.riskPrice(),
+                    review.expiresAt(), review.estimatedPrice(), review.expectedAmount(), review.projectedWeightPercent());
+            assertThrows(IllegalStateException.class, () -> controller.draft(request, account.id(), krx));
+            assertThrows(IllegalStateException.class, () -> controller.submit(request, account.id(), review.id(),
+                    new LiveOrderController.Confirmation(changed, true)));
+            request.addHeader("X-Order-Venue", "KRX");
+            assertThrows(IllegalStateException.class, () -> controller.submit(request, account.id(), review.id(), confirmation));
+            request.removeHeader("X-Order-Venue");
+            assertTrue(kis.requests.isEmpty());
+
+            quote("20", false, clock);
+            if (side == Side.BUY) {
+                for (int unit : new int[]{90000,70000}) {
+                    kis.reply("""
+                            {"rt_cd":"0","output":{"nrcvb_buy_amt":"80000","ord_psbl_cash":"80000",
+                            "nrcvb_buy_qty":"%d","psbl_qty_calc_unpr":"%d"}}
+                            """.formatted(unit == 90000 ? 0 : 1, unit));
+                }
+            } else sellingPower();
+            accepted(7);
+            assertEquals(State.OPEN, controller.submit(request, account.id(), review.id(), confirmation).data().state());
+            assertThrows(IllegalStateException.class, () -> controller.submit(request, account.id(), review.id(), confirmation));
+            var cancel = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.CANCEL,
+                    terms.symbol(), side, 1, null, terms.clientOrderId());
+            assertThrows(IllegalStateException.class, () -> controller.draft(request, account.id(), cancel));
+            var posts = kis.requests.stream().filter(r -> r.startsWith("POST")).toList();
+            assertEquals(1, posts.size());
+            assertTrue(posts.getFirst().contains(side == Side.BUY ? "TTTC0012U" : "TTTC0011U"));
+            assertTrue(posts.getFirst().contains("\"EXCG_ID_DVSN_CD\":\"NXT\""));
+            assertTrue(posts.getFirst().contains("\"ORD_DVSN\":\"00\""));
+
+            String row = """
+                    {"rt_cd":"0","ctx_area_fk100":"","ctx_area_nk100":"","output1":[
+                     {"ord_dt":"20261224","ord_gno_brno":"00012","odno":"0000000007","orgn_odno":"0000000000",
+                      "pdno":"0001A0","sll_buy_dvsn_cd":"%s","ord_qty":"1","tot_ccld_qty":"1",
+                      "rmn_qty":"0","rjct_qty":"0","cncl_cfrm_qty":"0","cncl_yn":"","excg_id_dvsn_cd":"NXT"}]}
+                    """.formatted(side == Side.BUY ? "02" : "01");
+            try (var session = session(owner)) {
+                for (var other : List.of(row.replace("NXT","KRX"), row.replace(",\"excg_id_dvsn_cd\":\"NXT\"",""))) {
+                    kis.reply(200, other, "D");
+                    assertThrows(IllegalStateException.class, session::refresh);
+                    assertEquals(State.OPEN, journal.find(owner, review.id()).orElseThrow().state());
+                    assertTrue(inbox.list(owner, account).isEmpty());
+                }
+                kis.reply(200, row, "D");
+                var fields = notice().split("\\^", -1);
+                fields[4] = side == Side.BUY ? "02" : "01";
+                fields[9] = fields[16] = "1";
+                fields[10] = "70000";
+                fields[11] = "170001";
+                assertTrue(session.onNotice(String.join("^", fields)).complete());
+                kis.reply(200, row, "D");
+                assertTrue(session.refresh().complete());
+            }
+            var result = controller.get(request, account.id(), review.id()).data();
+            assertEquals(MarketKey.Venue.NXT, result.review().terms().venue());
+            assertEquals(State.FILLED, result.state());
+            assertEquals(1, inbox.list(owner, account).size());
+            var http = new MockHttpSession();
+            http.setAttribute(AccountSession.ATTRIBUTE, login);
+            var stream = mvc.perform(get("/api/accounts/"+account.id()+"/live-notifications/stream")
+                    .session(http)).andExpect(request().asyncStarted()).andReturn();
+            try {
+                for (int i=0; i<100 && !stream.getResponse().getContentAsString().contains("\"venue\""); i++)
+                    Thread.sleep(50);
+                var data = stream.getResponse().getContentAsString();
+                assertTrue(data.contains("\"venue\":\"NXT\""));
+                assertTrue(data.contains(review.id().toString()));
+                assertEquals(1, data.lines().filter("event:live-notification"::equals).count());
+            } finally {
+                http.invalidate();
+                stream.getAsyncResult(5000);
+            }
+        }
+    }
+
+    @Test void unsupportedNxtActionsAndIntegratedOrdersNeverFallBackToKrx() throws Exception {
+        allowInstrument();
+        var member = new AccountSession(owner, true);
+        var http = new MockHttpSession();
+        http.setAttribute(AccountSession.ATTRIBUTE, member);
+        for (var kind : LiveOrderController.Kind.values()) {
+            var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, kind, order.symbol(),
+                    Side.BUY, 1, null, null, kind == LiveOrderController.Kind.LIMIT
+                    ? MarketKey.Venue.INTEGRATED : MarketKey.Venue.NXT);
+            mvc.perform(post("/api/accounts/"+account.id()+"/live-orders/drafts").session(http)
+                    .header("X-CSRF-TOKEN", member.csrfToken()).contentType("application/json")
+                    .content(json.writeValueAsBytes(terms))).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.reason").value("ROUTE_UNAVAILABLE"));
+        }
+        assertTrue(kis.requests.isEmpty());
+    }
 }

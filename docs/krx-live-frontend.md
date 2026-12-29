@@ -1,4 +1,4 @@
-# KRX 실전 주문과 개인 체결 알림 연동
+# KRX·NXT 실전 주문과 개인 체결 알림 연동
 
 이 문서의 경로는 로그인·필수 동의가 완료된 로컬 실전 연동 환경에서 사용한다. `prod`, `demo`, `mock-orders`에서는 실전 주문과 개인 SSE 경로가 비활성화된다. [활성화 조건](after27-integration.md)과 [시세 구독 규격](market-websocket.md)을 함께 확인한다. 아래 예시 값은 모두 테스트용이다.
 
@@ -10,6 +10,15 @@
 - `subscribed.data.latestTrade`가 있으면 `receivedAt`, `freshness`, `tick`을 초기 표시용으로 사용한다. 없으면 다음 `trade`를 기다린다. 초기값은 분봉 거래량에 더하지 않는다. 호가와 체결은 현재 `revision`, 종목, 거래소, 거래일이 일치할 때만 표시한다.
 - 시세의 `trade`는 시장 체결이다. 내 계좌의 체결은 아래 SSE와 주문 상세로 확인한다. 서버가 공통 시세 키와 회원별 개인 체결통보 연결을 분리한다. 다른 회원이 구독한 호가만으로 내 주문을 승인할 수 없다. 개인 통보 기능이 켜져 있으면 본인 계좌의 알림 SSE만으로도 한투 구독을 시작하고 유지한다. 인증된 시세 탭과 알림 SSE는 회원별 개인 연결 하나를 공유한다. SSE 연결 성공만으로 한투 구독 성공을 추정하지 않는다.
 - REST와 SSE는 `/api/accounts/{accountId}`를 공통 경로로 쓴다. `accountId`는 서비스 내부 계좌 ID다. 세션 쿠키를 전송하고 POST에는 `X-CSRF-TOKEN`을 포함한다. 계좌를 바꾸거나 로그아웃하면 기존 EventSource와 이전 계좌의 대기 중인 요청을 정리한다.
+
+## 주문 거래소 선택
+
+- KRX와 NXT 모두 기존 주문 경로를 쓴다. 시세 구독의 `venue`와 주문 초안 본문의 `venue`를 같은 값으로 명시한다. 기존 클라이언트가 주문 거래소를 생략하면 KRX로 처리한다. `INTEGRATED`는 시세 전용이다.
+- NXT는 [애프터마켓 접속매매 시간](https://www.nextrade.co.kr/transactionSys/content.do)인 한국 시간 15:40 이상 20:00 미만에 신규 현금 지정가 매수·매도만 지원한다. NXT 미체결 주문의 정정·취소는 한투에서 직접 처리한다. 시장가나 KRX로 자동 전환하지 않는다.
+- `orderEnabled`는 계좌 상태다. NXT는 [서버의 별도 종목 권한과 장 상태](live-order-guard.md#nxt-애프터마켓)도 확인한다. 시세 구독에서 받은 거래소 이름만으로 주문을 활성화하지 않는다.
+- 확인창에 `data.review.terms.venue`를 표시하고 선택한 거래소와 일치할 때만 제출한다. NXT를 선택했는데 거래소가 응답에 없다면 제출하지 않는다. 거래소를 변경할 때는 새 `clientOrderId`로 초안을 다시 만든다. 제출 시 원본 `review`를 그대로 유지한다.
+- `X-Order-Venue` 헤더는 필요 없다. 기존 연동이 보낼 경우 본문 및 원장과 일치해야 한다. 헤더만으로는 NXT를 선택할 수 없다.
+- 주문 상세는 `data.review.terms.venue`, 알림 목록과 SSE는 각 알림의 `venue`를 읽는다. 같은 종목의 다른 주문은 `orderId`로 구분한다.
 
 ## 주문 확인
 
@@ -29,6 +38,7 @@
   "clientOrderId": "b373d32b-11c1-4cc0-9080-a625eedfd003",
   "tradingDay": "2026-12-24",
   "kind": "LIMIT",
+  "venue": "NXT",
   "symbol": "005930",
   "side": "BUY",
   "quantity": 1,
@@ -38,7 +48,7 @@
 
 - `clientOrderId`는 요청별 UUID다. 주문 상세와 제출에 쓰는 `id`는 서버가 반환한 `review.id`이며 SSE의 `orderId`와 같다. 정정·취소의 `originalClientOrderId`에는 원주문을 생성한 클라이언트 UUID를 쓴다.
 - `review`에는 `id`, `accountId`, `terms`, `riskPrice`, `expiresAt`, `estimatedPrice`, `expectedAmount`, `projectedWeightPercent`가 있다. 예상 금액과 실제 체결 대금은 다를 수 있다. 미확인 값은 0으로 표시하지 않는다.
-- 빈 가격을 1원으로 채우지 않는다. 초안은 당일 가격 범위, 권한, 호가 단위를 확인한다. 제출 시 서버가 장 상태·시세·한도·잔고를 다시 확인한다. 수동 신규 지정가는 호가 지연이나 한쪽 호가 부재만으로 버튼을 잠그지 않는다. 자동으로 가격을 채우지 말고 사용자가 지정가를 직접 확인하도록 안내한다. 시세 채널 단절, 종목·시장 불일치, 체결 복구 중에는 차단한다. 이 기준을 시장가·정정·취소에 적용하지 않는다.
+- 빈 가격을 1원으로 채우지 않는다. 초안은 당일 가격 범위, 권한, 호가 단위를 확인한다. 제출 시 서버가 장 상태·시세·한도·잔고를 다시 확인한다. 수동 신규 지정가는 호가 지연이나 한쪽 호가 부재만으로 버튼을 잠그지 않는다. 유효한 최우선 호가로 최초 지정가를 채울 수 있다. 호가가 비거나 지연되면 임의의 가격을 넣지 않고 사용자가 수정한 가격은 이후 시세로 덮어쓰지 않는다. 시세 채널 단절, 종목·시장 불일치, 체결 복구 중에는 차단한다. 이 기준을 시장가·정정·취소에 적용하지 않는다.
 - 시장가 가능량이 0이면 원칙적으로 매수를 막는다. 직접 확인한 신규 지정가 1주만 상한가 기준의 0주인지, 두 응답의 현금과 미수 없는 금액이 충분한지, 지정가 산정 단가가 일치하고 가능량이 1주 이상인지 서버가 대조한다. 프론트는 시장가 수량만 보고 지정가 검토를 막거나 주문 수량을 자동 보정하지 않는다. 지정가 참고 수량이 1주라고 승인된 것으로 표시하지 않는다.
 
 ## SSE와 재연결
@@ -51,7 +61,7 @@
 ```text
 id: 42
 event: live-notification
-data: {"id":42,"orderId":"6c958edf-c5c2-4b20-a7fb-4279aaae9c08","symbol":"005930","kind":"FILL","cumulative":1,"createdAt":"2026-12-24T01:00:02Z","readAt":null}
+data: {"id":42,"orderId":"6c958edf-c5c2-4b20-a7fb-4279aaae9c08","symbol":"005930","venue":"NXT","kind":"FILL","cumulative":1,"createdAt":"2026-12-24T01:00:02Z","readAt":null}
 
 ```
 
@@ -66,6 +76,8 @@ data: {"id":42,"orderId":"6c958edf-c5c2-4b20-a7fb-4279aaae9c08","symbol":"005930
 | `OPEN`, `PARTIALLY_FILLED` | 접수·부분 체결로 표시한다. 재연결 시 미완료 주문을 다시 읽는다. |
 | `FILLED`, `CANCELED`, `REJECTED` | 해당 주문의 최종 상태를 반영한다. 취소와 접수는 별도 SSE 이벤트가 보장되지 않는다. |
 | 409 `ORDER_UNAVAILABLE` | 신규 지정가 초안에서 호가 단위가 맞지 않으면(예: 70,001원) 잔고 조회 전 `requireLimit()`에서 차단한다. 초안은 저장되지 않는다. 이 경우 선택 필드 `reason`은 `INVALID_TICK`이다. 가격을 수정하고 다시 검토한다. |
+| 409 `NXT_LIMIT`, `NXT_PRICE`, `NXT_CALENDAR`, `NXT_SESSION`, `NXT_TIME`, `NXT_STALE` | 가격·거래일·거래 시간과 NXT 시세를 확인한다. |
+| 409 `NXT_DISCONNECTED`, `NXT_WRONG_VIEW`, `NXT_TRADE_UNSAFE` | 해당 계좌의 NXT 차트 구독과 애프터마켓 체결 채널의 동기화를 확인한다. |
 | 409 `KRX_LIMIT`, `KRX_PRICE`, `KRX_CALENDAR`, `KRX_SESSION`, `KRX_TIME`, `KRX_STALE` | 전송 전 차단. 가격·거래일·장 상태와 데이터 시각을 확인한다. |
 | 409 `KRX_DISCONNECTED`, `KRX_WRONG_VIEW`, `KRX_TRADE_UNSAFE` | 본인 차트의 종목과 거래소를 확인하고 시세 복구를 기다린다. |
 | 409 `VI_ACTIVE`, `VI_UNCONFIRMED`, `ORDER_UNAVAILABLE` | 서버 메시지와 기존 주문 상태를 확인한다. 다른 주문 유형으로 자동 전환하지 않는다. |
@@ -87,6 +99,7 @@ data: {"id":42,"orderId":"6c958edf-c5c2-4b20-a7fb-4279aaae9c08","symbol":"005930
 | `INVALID_TICK`, `PRICE_RANGE` | 지정가 호가 단위, 일일 가격 범위 |
 | `SYMBOL_NOT_ALLOWED`, `QUANTITY_LIMIT`, `BUY_LIMIT` | 종목 허용 여부, 수량 및 매수 한도 |
 | `INSUFFICIENT_BUYING_POWER`, `INSUFFICIENT_SELLABLE`, `CAPACITY_STALE` | 최신 주문 가능 금액과 수량 |
+| `ROUTE_UNAVAILABLE` | 거래소 불일치, 지원하지 않는 주문 유형 또는 원주문 거래소 확인 |
 | `MARKET_UNAVAILABLE` | 거래 시간, 거래소, 시세 및 적용 정책 |
 | `REVIEW_MISMATCH`, `DRAFT_EXPIRED` | 확인한 조건과 초안 유효 시간 |
 | `ORDER_STATE_CHANGED` | 기존 주문 상태 우선 조회 |

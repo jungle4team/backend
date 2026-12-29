@@ -53,7 +53,25 @@ class KisOrderCapacityTest {
         when(client.executeRead(1L, 2L, new BuyableAmount("010140", 15160L)))
                 .thenReturn(new BuyingPower("010140", amount, 0, new LimitReference(15160, amount, 1)));
         assertEquals(0, accounts.requireOwnedCapacity(1L, 2L, key, 15160, Side.BUY).maxBuyQuantity());
-        var other = new MarketKey(key.symbol(), MarketKey.Venue.NXT, key.tradingDay());
+        var nxt = new MarketKey(key.symbol(), MarketKey.Venue.NXT, key.tradingDay());
+        assertEquals(0, accounts.requireOwnedCapacity(1L, 2L, nxt, 15160, Side.BUY).maxBuyQuantity());
+    }
+
+    @Test void nxtReviewedBuyRequiresBothCashCoverageAndExactLimit() {
+        var nxt = new MarketKey(key.symbol(), MarketKey.Venue.NXT, key.tradingDay());
+        var read = new ManualCashQuotes(key.symbol(), 15160);
+        when(client.executeRead(1L, 2L, read)).thenReturn(new CashQuotes(market, limit),
+                new CashQuotes(market, quote(19900, 1, 15159, 15160)),
+                new CashQuotes(market, quote(19900, 1, 20000, 15150)));
+        assertEquals(1, accounts.requireManualBuyCapacity(1L, 2L, nxt, 15160, 20600).maxBuyQuantity());
+        assertEquals(0, accounts.requireManualBuyCapacity(1L, 2L, nxt, 15160, 20600).maxBuyQuantity());
+        assertEquals(0, accounts.requireManualBuyCapacity(1L, 2L, nxt, 15160, 20600).maxBuyQuantity());
+    }
+
+    @Test void integratedQuoteIsNeverAnOrderVenue() {
+        var other = new MarketKey(key.symbol(), MarketKey.Venue.INTEGRATED, key.tradingDay());
         assertThrows(IllegalArgumentException.class, () -> accounts.requireManualBuyCapacity(1L, 2L, other, 15160, 20600));
+        assertThrows(IllegalArgumentException.class, () -> accounts.requireOwnedCapacity(1L, 2L, other, 15160, Side.SELL));
+        verifyNoInteractions(client);
     }
 }

@@ -1,5 +1,6 @@
 package com.stock.api.order.guard;
 
+import com.stock.api.market.model.NxtAfterMarket;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketPhase;
 import com.stock.api.order.guard.LiveOrderSender.Channel;
@@ -40,7 +41,7 @@ public final class LiveOrderGuard {
         }
     }
 
-    /** Local KRX instrument policy shared by draft creation and dispatch. */
+    /** Domestic instrument policy shared by draft creation and dispatch. */
     public interface InstrumentLimits {
         boolean allowed();
         long tickSize();
@@ -94,7 +95,7 @@ public final class LiveOrderGuard {
         this.sender = Objects.requireNonNull(sender);
     }
 
-    /** Only a reviewed KRX limit order can enter. Market orders, including during VI, have no route. */
+    /** Only a reviewed domestic limit order can enter. Market orders, including during VI, have no route. */
     public Decision submit(long userId, Draft draft, LimitOrder reviewed, boolean confirmed) {
         requireLive(userId);
         LimitOrder order = draft.order();
@@ -103,7 +104,9 @@ public final class LiveOrderGuard {
         if (!confirmed || !order.equals(reviewed)) throw new OrderBlock(Reason.REVIEW_MISMATCH, "Review the order");
         checkTime(draft, clock.instant());
         long amount = Math.multiplyExact(order.limitPrice(), order.quantity());
-        var key = new MarketKey(order.symbol(), MarketKey.Venue.KRX, order.tradingDay());
+        var key = new MarketKey(order.symbol(), order.venue(), order.tradingDay());
+        if (key.venue() == MarketKey.Venue.NXT && !checks.manualLimits())
+            throw new OrderBlock(Reason.ROUTE_UNAVAILABLE);
         checkAccess(userId, account);
         // The manual limit path has a shared 3/s REST budget. Keep one request-local
         // observation only. Its supplier rechecks transport, limits and age each time.
@@ -205,7 +208,12 @@ public final class LiveOrderGuard {
     }
 
     private void checkMarket(Market market, MarketKey key, LimitOrder order, Instant now) {
-        if (!key.equals(market.key()) || !market.tradingDay() || market.phase() != MarketPhase.REGULAR
+        boolean trading = switch (key.venue()) {
+            case KRX -> market.phase() == MarketPhase.REGULAR;
+            case NXT -> market.phase() == MarketPhase.AFTER_HOURS && NxtAfterMarket.active(now);
+            case INTEGRATED -> false;
+        };
+        if (!key.equals(market.key()) || !market.tradingDay() || !trading
                 || !now.isBefore(market.sessionEnd()) || !market.liveAndFresh()
                 || !fresh(market.quotedAt(), now) || market.lastPrice() <= 0)
             throw new OrderBlock(Reason.MARKET_UNAVAILABLE, "Live market unavailable");

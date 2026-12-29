@@ -1,5 +1,6 @@
 package com.stock.api.order.persistence;
 
+import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.order.execution.ExecutionRecovery.Kind;
 import com.stock.api.order.port.OrderGateway.BrokerAccount;
 import java.time.Instant;
@@ -12,17 +13,18 @@ import org.springframework.jdbc.core.RowMapper;
 /** Only use with the authenticated user and an account resolved on the server. */
 public final class JdbcLiveInbox {
     public record Notice(long id, UUID orderId, String symbol, Kind kind, long cumulative,
-                         Instant createdAt, Instant readAt) {}
+                         Instant createdAt, Instant readAt, Venue venue) {}
 
     private static final String SELECT = """
-            SELECT a.*, o.symbol FROM live_order_alerts a JOIN live_orders o ON o.id=a.order_id
+            SELECT a.*, o.symbol, o.venue FROM live_order_alerts a JOIN live_orders o ON o.id=a.order_id
             WHERE o.user_id=? AND o.account_id=?
             """;
     private static final RowMapper<Notice> NOTICE = (rs, i) -> {
         var read = rs.getTimestamp("read_at");
         return new Notice(rs.getLong("id"), rs.getObject("order_id", UUID.class), rs.getString("symbol"),
                 Kind.valueOf(rs.getString("kind")), rs.getLong("cumulative"),
-                rs.getTimestamp("created_at").toInstant(), read == null ? null : read.toInstant());
+                rs.getTimestamp("created_at").toInstant(), read == null ? null : read.toInstant(),
+                Venue.valueOf(rs.getString("venue")));
     };
 
     private final JdbcTemplate db;

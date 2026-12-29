@@ -21,7 +21,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** Durable KRX limit-order journal. No transaction spans a broker call. */
+/** Durable domestic limit-order journal. No transaction spans a broker call. */
 public final class JdbcLiveOrderJournal implements LiveOrderJournal {
     public record Entry(Draft draft, State state, String brokerBranch, String brokerOrderNo, String rejectionCode) {}
 
@@ -49,12 +49,12 @@ public final class JdbcLiveOrderJournal implements LiveOrderJournal {
         return tx.execute(status -> {
             int inserted = db.update("""
                     INSERT INTO live_orders(id,user_id,account_id,client_order_id,trading_day,symbol,
-                        side,quantity,limit_price,created_at,created_submicro,state,estimated_price,projected_weight_percent)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,'DRAFT',?,?) ON CONFLICT DO NOTHING
+                        side,quantity,limit_price,created_at,created_submicro,state,estimated_price,projected_weight_percent,venue)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,'DRAFT',?,?,?) ON CONFLICT DO NOTHING
                     """, draft.id(), authenticatedUserId, ownedAccount.id(), order.key().clientOrderId(),
                     order.tradingDay(), order.symbol(), order.side().name(), order.quantity(), order.limitPrice(),
                     Timestamp.from(draft.createdAt().truncatedTo(ChronoUnit.MICROS)), draft.createdAt().getNano() % 1000,
-                    preview.estimatedPrice(), preview.projectedWeightPercent());
+                    preview.estimatedPrice(), preview.projectedWeightPercent(), order.venue().name());
             if (inserted == 1) {
                 event(draft.id(), "DRAFT");
                 return draft;
@@ -83,7 +83,8 @@ public final class JdbcLiveOrderJournal implements LiveOrderJournal {
     private Entry entry(ResultSet row, int index) throws SQLException {
         var key = new Key(new BrokerAccount(row.getLong("account_id")), row.getObject("client_order_id", UUID.class));
         var order = new LimitOrder(key, row.getString("symbol"), row.getObject("trading_day", LocalDate.class),
-                Side.valueOf(row.getString("side")), row.getLong("limit_price"), row.getLong("quantity"));
+                Side.valueOf(row.getString("side")), row.getLong("limit_price"), row.getLong("quantity"),
+                MarketKey.Venue.valueOf(row.getString("venue")));
         var created = row.getTimestamp("created_at").toInstant().plusNanos(row.getInt("created_submicro"));
         var draft = new Draft(row.getObject("id", UUID.class), row.getLong("user_id"), order, created);
         return new Entry(draft, State.valueOf(row.getString("state")), row.getString("broker_branch"),
@@ -134,7 +135,7 @@ public final class JdbcLiveOrderJournal implements LiveOrderJournal {
     }
 
     public BuyLimits buyLimits(long userId, MarketKey key) {
-        if (key.venue() != MarketKey.Venue.KRX) throw new IllegalArgumentException("KRX only");
+        if (key.venue() == MarketKey.Venue.INTEGRATED) throw new IllegalArgumentException("Not an order venue");
         return tx.execute(status -> limits(userId, key.tradingDay(), key.symbol(), null));
     }
 

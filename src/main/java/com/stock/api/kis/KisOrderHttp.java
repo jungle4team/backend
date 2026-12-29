@@ -1,5 +1,6 @@
 package com.stock.api.kis;
 
+import com.stock.api.market.model.NxtAfterMarket;
 import com.stock.api.kis.ratelimit.KisRestExecutor.PermitUnavailable;
 import com.stock.api.kis.ratelimit.KisRestExecutor.Priority;
 import com.stock.api.kis.ratelimit.KisRestTransport;
@@ -81,7 +82,10 @@ final class KisOrderHttp implements KisOrderTransport {
                 case "TTTC0013U" -> "order-rvsecncl";
                 default -> throw unavailable();
             };
-            if (!(PATH + endpoint).equals(order.path()) || !"KRX".equals(order.fields().get("EXCG_ID_DVSN_CD"))
+            var venue = order.fields().get("EXCG_ID_DVSN_CD");
+            boolean nxtLimit = "NXT".equals(venue) && endpoint.equals("order-cash")
+                    && "00".equals(order.fields().get("ORD_DVSN")) && NxtAfterMarket.active(clock.instant());
+            if (!(PATH + endpoint).equals(order.path()) || !("KRX".equals(venue) || nxtLimit)
                     || Boolean.getBoolean("jdk.httpclient.enableAllMethodRetry")) throw unavailable();
             var body = new HashMap<>(order.fields());
             body.put("CANO", g.credentials.accountNumber());
