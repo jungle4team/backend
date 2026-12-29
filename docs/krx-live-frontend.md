@@ -2,6 +2,8 @@
 
 이 문서의 경로는 로그인·필수 동의가 완료된 로컬 실전 연동 환경에서 사용한다. `prod`, `demo`, `mock-orders`에서는 실전 주문과 개인 SSE 경로가 비활성화된다. [활성화 조건](after27-integration.md)과 [시세 구독 규격](market-websocket.md)을 함께 확인한다. 아래 예시 값은 모두 테스트용이다.
 
+검색·관심종목·차트·음성·계좌 연동 순서와 실전 화면의 예시 데이터 제거 기준은 [프론트 실전 연동 명세](frontend-integration.md)를 따른다.
+
 ## 연결과 계좌 범위
 
 먼저 [GET /api/trading/status](trading-status.md)로 주문 계좌와 검토 가능 여부를 확인한다. 주문 상세 API의 오류로 서버 모드를 추정하지 않는다.
