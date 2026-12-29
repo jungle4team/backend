@@ -22,6 +22,19 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class VirtualOrderControllerTest {
+    @ParameterizedTest
+    @ValueSource(strings = {"mock-orders", "local,mock-orders", "demo", "prod,demo,mock-orders", "demo,mock-orders"})
+    void virtualOrdersRequireTheRecordedDemo(String profiles) {
+        try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+            context.getEnvironment().setActiveProfiles(profiles.split(","));
+            context.registerBean(VirtualOrderService.class, () -> mock(VirtualOrderService.class));
+            context.register(VirtualOrderController.class);
+            context.refresh();
+            org.junit.jupiter.api.Assertions.assertEquals(profiles.equals("demo,mock-orders"),
+                    !context.getBeansOfType(VirtualOrderController.class).isEmpty());
+        }
+    }
+
     @Test void voicePortExposesOnlyDraftCreationAndEventHistoryIsScoped() throws Exception {
         var service = mock(VirtualOrderService.class);
         var voice = new VirtualOrderConfiguration().virtualVoiceDrafts(service);

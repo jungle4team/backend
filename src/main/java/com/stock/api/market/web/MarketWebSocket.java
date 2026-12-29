@@ -14,9 +14,13 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
 final class MarketWebSocket extends TextWebSocketHandler implements AutoCloseable {
     private final MarketAccess access;
     private boolean closed;
+    private final MarketFanout fanout = new MarketFanout();
+
     private final ConcurrentHashMap<String, ChartTab> tabs = new ConcurrentHashMap<>();
 
     MarketWebSocket(MarketAccess access) { this.access = access; }
+
+    int activeRoutes() { return fanout.routes(); }
 
     @Override public void afterConnectionEstablished(WebSocketSession session) throws IOException {
         var principal = session.getPrincipal();
@@ -40,7 +44,7 @@ final class MarketWebSocket extends TextWebSocketHandler implements AutoCloseabl
             var id = session.getId();
             synchronized (this) {
                 if (!closed && session.isOpen() && !tabs.containsKey(id)) {
-                    var tab = new ChartTab(session, scope, owner -> {
+                    var tab = new ChartTab(session, scope, fanout, owner -> {
                         tabs.remove(id, owner);
                         access.release(scope);
                     });
@@ -67,15 +71,15 @@ final class MarketWebSocket extends TextWebSocketHandler implements AutoCloseabl
 
     // Publishers hold the provider lock. Never call into the chart or write to a socket here.
     @EventListener public void quote(MarketEvent event) {
-        tabs.values().forEach(tab -> tab.offer(event.key(), event));
+        fanout.publish(event.key(), event);
     }
 
     @EventListener public void candle(MarketCandle event) {
-        tabs.values().forEach(tab -> tab.offer(event.key(), event));
+        fanout.publish(event.key(), event);
     }
 
     @EventListener public void gap(MarketGap gap) {
-        tabs.values().forEach(tab -> tab.offer(gap.trades(), gap));
+        fanout.publish(gap.trades(), gap);
     }
 
     @Override public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {

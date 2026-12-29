@@ -1,6 +1,8 @@
 package com.stock.api.auth;
 
 import com.stock.api.common.response.ApiResponse;
+import com.stock.api.kis.ExecutionSubscriptions;
+import java.util.Optional;
 import com.stock.api.order.persistence.JdbcLiveInbox;
 import com.stock.api.order.persistence.JdbcLiveInbox.Notice;
 import com.stock.api.order.port.OrderGateway.BrokerAccount;
@@ -27,10 +29,13 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 final class LiveNotificationController implements AutoCloseable {
     private final JdbcLiveInbox inbox;
     private final KisAccountResolver accounts;
+    private final Optional<ExecutionSubscriptions> subscriptions;
     private static final Logger log = LoggerFactory.getLogger(LiveNotificationController.class);
     private final SimpleAsyncTaskExecutor workers = new SimpleAsyncTaskExecutor("live-notifications-");
 
-    LiveNotificationController(JdbcLiveInbox inbox, KisAccountResolver accounts) {
+    LiveNotificationController(JdbcLiveInbox inbox, KisAccountResolver accounts,
+                               Optional<ExecutionSubscriptions> subscriptions) {
+        this.subscriptions = subscriptions;
         this.inbox = inbox;
         this.accounts = accounts;
         workers.setVirtualThreads(true);
@@ -93,7 +98,12 @@ final class LiveNotificationController implements AutoCloseable {
 
     private void deliver(HttpSession session, AccountSession login, BrokerAccount account,
                          long cursor, SseEmitter emitter) {
+        Runnable release = () -> {};
         try {
+            if (valid(session, login, account) && subscriptions.isPresent()) {
+                var member = new AccountMarketHandshake.Member(session, login, account.id());
+                release = subscriptions.get().subscribe(member);
+            }
             int idle = 0;
             polling: while (!Thread.currentThread().isInterrupted() && valid(session, login, account)) {
                 var page = inbox.after(login.userId(), account, cursor);
@@ -117,6 +127,8 @@ final class LiveNotificationController implements AutoCloseable {
             return;
         } catch (RuntimeException unavailable) {
             log.warn("실전 알림 전송 중단 ({})", unavailable.getClass().getSimpleName());
+        } finally {
+            release.run();
         }
         emitter.complete();
     }

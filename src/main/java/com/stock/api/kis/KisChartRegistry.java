@@ -17,6 +17,11 @@ final class KisChartRegistry {
     private final LongSupplier millis;
     private final Policy policy;
     private final Set<KisChartSubscription> charts = new HashSet<>();
+    private final Map<SubscriptionKey, Set<KisChartSubscription>> waiting = new HashMap<>();
+    // One send per shared live book. Queued and disconnected channels have no send time.
+    private record BookRegistration(long sentAt, boolean acknowledged) {}
+    private final Map<SubscriptionKey, BookRegistration> registrations = new HashMap<>();
+    private final Map<SubscriptionKey, MarketEvent.Trade> ticks = new HashMap<>();
     private record CachedBook(MarketEvent.Book event, long seenAt) {}
     private final Map<SubscriptionKey, CachedBook> latest = new HashMap<>();
 
@@ -34,23 +39,89 @@ final class KisChartRegistry {
     }
 
     void remove(KisChartSubscription chart) { charts.remove(chart); }
-    long deadline() { return millis.getAsLong() + policy.responseMs(); }
+    long now() { return millis.getAsLong(); }
+
+    void bookSent(SubscriptionKey key, long now) {
+        registrations.put(key, new BookRegistration(now, false));
+    }
+
+    void bookAcknowledged(SubscriptionKey key) {
+        registrations.computeIfPresent(key, (k, request) -> new BookRegistration(request.sentAt(), true));
+    }
+
+    void disconnected() { registrations.clear(); }
+
+    boolean timedOut(SubscriptionKey key, long selectedAt, long now) {
+        if (feed.source() == MarketDataProvider.Source.LIVE) {
+            var request = registrations.get(key);
+            if (request == null) return false;
+            // Joining cannot extend the shared ACK deadline. Once accepted, each tab waits for its first book.
+            selectedAt = request.acknowledged() ? Math.max(selectedAt, request.sentAt()) : request.sentAt();
+        }
+        return now - selectedAt >= policy.responseMs();
+    }
+
+    void awaitBook(SubscriptionKey key, KisChartSubscription chart) {
+        waiting.computeIfAbsent(key, unused -> new HashSet<>()).add(chart);
+    }
+
+    void cancelWait(SubscriptionKey key, KisChartSubscription chart) {
+        var group = waiting.get(key);
+        if (group == null) return;
+        group.remove(chart);
+        if (group.isEmpty()) waiting.remove(key);
+    }
+
+    // Promotion, rejection and timeout remove the waiting registration during callbacks.
+    private List<KisChartSubscription> candidates(SubscriptionKey key) {
+        var group = waiting.get(key);
+        return group == null ? List.of() : List.copyOf(group);
+    }
+
+    // Socket responses can arrive after a deadline but before the next scheduler tick.
+    void expireWaiters(SubscriptionKey key, long now) {
+        for (var chart : candidates(key)) chart.expire(now);
+    }
 
     void expire() {
+        if (waiting.isEmpty()) return;
         long now = millis.getAsLong();
         for (var chart : charts) chart.expire(now);
     }
 
     void rejected(SubscriptionKey key) {
-        for (var chart : charts) chart.rejected(key);
+        registrations.remove(key);
+        for (var chart : candidates(key)) chart.rejected(key);
     }
 
     void book(MarketEvent.Book event) {
         latest.put(event.key(), new CachedBook(event, millis.getAsLong()));
-        for (var chart : charts) chart.onBook(event.key());
+        for (var chart : candidates(event.key())) chart.onBook(event.key());
     }
 
-    void forget(SubscriptionKey key) { latest.remove(key); }
+    void trade(MarketEvent.Trade event) {
+        var key = event.key();
+        var old = ticks.get(key);
+        if (old != null && old.generation() > event.generation()) return;
+        if (event.status().freshness() != Freshness.FRESH) {
+            if (event.status().freshness() != Freshness.STALE) ticks.remove(key);
+            return;
+        }
+        if (old != null && old.generation() == event.generation()
+                && (event.tick().time().isBefore(old.tick().time())
+                    || event.tick().cumulativeVolume() <= old.tick().cumulativeVolume())) return;
+        ticks.put(key, event);
+    }
+
+    Optional<MarketEvent.Trade> latestTick(Lease lease) {
+        return Optional.ofNullable(ticks.get(lease.key())).filter(e -> lease.isCurrent(e.generation()));
+    }
+
+    void forget(SubscriptionKey key) {
+        registrations.remove(key);
+        latest.remove(key);
+        ticks.remove(key);
+    }
 
     Optional<MarketEvent.Book> latestBook(Lease lease) {
         var cached = latest.get(lease.key());
@@ -69,6 +140,8 @@ final class KisChartRegistry {
 
     void close() {
         List.copyOf(charts).forEach(KisChartSubscription::close);
+        registrations.clear();
         latest.clear();
+        ticks.clear();
     }
 }

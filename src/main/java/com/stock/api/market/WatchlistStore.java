@@ -1,0 +1,49 @@
+package com.stock.api.market;
+
+import java.time.Instant;
+import java.util.List;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+
+@Repository
+@Profile("!demo & (google | (local & !prod))")
+class WatchlistStore {
+    record WatchlistItem(long stockId, String symbol, String name, String market, String stockType,
+                         String currency, boolean active, Instant addedAt) {}
+
+    private final JdbcTemplate db;
+
+    WatchlistStore(JdbcTemplate db) {
+        this.db = db;
+    }
+
+    List<WatchlistItem> list(long userId) {
+        return db.query("""
+                SELECT w.stock_id, s.symbol, s.name, s.market, s.stock_type, s.currency, s.is_active, w.added_at
+                FROM watchlists w JOIN stocks s ON s.id = w.stock_id
+                WHERE w.user_id = ?
+                ORDER BY w.added_at DESC, w.stock_id DESC
+                """, (rs, row) -> new WatchlistItem(rs.getLong("stock_id"), rs.getString("symbol"),
+                rs.getString("name"), rs.getString("market"), rs.getString("stock_type"),
+                rs.getString("currency"), rs.getBoolean("is_active"), rs.getTimestamp("added_at").toInstant()),
+                userId);
+    }
+
+    @Transactional
+    public boolean add(long userId, long stockId) {
+        // Hold the listing's active state through insertion while the master can refresh concurrently.
+        if (db.queryForList("SELECT id FROM stocks WHERE id = ? AND is_active FOR SHARE",
+                Long.class, stockId).isEmpty()) return false;
+        db.update("""
+                INSERT INTO watchlists (user_id, stock_id) VALUES (?, ?)
+                ON CONFLICT (user_id, stock_id) DO NOTHING
+                """, userId, stockId);
+        return true;
+    }
+
+    void remove(long userId, long stockId) {
+        db.update("DELETE FROM watchlists WHERE user_id = ? AND stock_id = ?", userId, stockId);
+    }
+}

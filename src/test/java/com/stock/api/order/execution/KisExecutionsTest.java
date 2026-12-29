@@ -146,6 +146,19 @@ class KisExecutionsTest {
         assertEquals(Event.UNKNOWN, parse(FRAME.replace("091502^0^2^0", "091502^0^1^3")).event());
     }
 
+    @Test void nxtBlankFlagAndAlternateQuantityNeedExplicitConsistentCounts() {
+        String page = PAGE.formatted(10, 0, 0, 0, " ").replace("cnc_cfrm_qty", "cncl_cfrm_qty");
+        assertEquals(State.FILLED, daily(JSON, SCOPE, page).getFirst().state());
+        String both = page.replace("\"cncl_cfrm_qty\"", "\"cnc_cfrm_qty\":\"0\",\"cncl_cfrm_qty\"");
+        assertEquals(State.FILLED, daily(JSON, SCOPE, both).getFirst().state());
+        for (String bad : new String[]{both.replace("\"cnc_cfrm_qty\":\"0\"", "\"cnc_cfrm_qty\":\"1\""),
+                page.replace("\"cncl_cfrm_qty\":\"0\"", "\"cncl_cfrm_qty\":null"),
+                page.replace("\"cncl_yn\":\" \"", "\"cncl_yn\":null"),
+                PAGE.formatted(4, 0, 6, 0, "").replace("cnc_cfrm_qty", "cncl_cfrm_qty"),
+                PAGE.formatted(4, 0, 0, 0, "")})
+            assertThrows(IllegalArgumentException.class, () -> daily(JSON, SCOPE, bad));
+    }
+
     @Test void cancellationFlagCannotSupplyMissingQuantityOrOverrideConflicts() {
         var previous = row(4, 6, 0, 0);
         book.accept(previous);

@@ -1,5 +1,6 @@
 package com.stock.api.order.kis;
 
+import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.model.StockSymbol;
 import com.stock.api.order.port.OrderGateway.BrokerAccount;
 import com.stock.api.order.port.OrderGateway.Key;
@@ -8,11 +9,12 @@ import com.stock.api.order.port.OrderGateway.Side;
 import java.time.LocalDate;
 import java.util.Objects;
 
-/** Internal commands after D's authorization, confirmation and risk checks. KRX cash only. */
+/** Internal commands after D's authorization, confirmation and risk checks. Domestic cash orders. */
 public sealed interface KisOrder {
     Key key();
     LocalDate tradingDay();
     long quantity();
+    default Venue venue() { return Venue.KRX; }
 
     sealed interface Price {}
     record Limit(long won) implements Price {
@@ -22,9 +24,15 @@ public sealed interface KisOrder {
     }
     enum Market implements Price { INSTANCE }
 
-    record Cash(Key key, LocalDate tradingDay, String symbol, Side side, Price price, long quantity)
+    record Cash(Key key, LocalDate tradingDay, String symbol, Side side, Price price, long quantity, Venue venue)
             implements KisOrder {
+        public Cash(Key key, LocalDate tradingDay, String symbol, Side side, Price price, long quantity) {
+            this(key, tradingDay, symbol, side, price, quantity, Venue.KRX);
+        }
+
         public Cash {
+            if (venue != Venue.KRX && (venue != Venue.NXT || !(price instanceof Limit)))
+                throw new UnsupportedOrder("Unsupported cash route");
             validate(key, tradingDay, quantity);
             Objects.requireNonNull(side);
             Objects.requireNonNull(price);
@@ -33,7 +41,7 @@ public sealed interface KisOrder {
 
         public Cash(LimitOrder order) {
             this(order.key(), order.tradingDay(), order.symbol(), order.side(),
-                    new Limit(order.limitPrice()), order.quantity());
+                    new Limit(order.limitPrice()), order.quantity(), order.venue());
         }
     }
 

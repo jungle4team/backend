@@ -1,10 +1,20 @@
 # 한투 실전계좌 연결과 읽기 전용 조회
 
-[12월 26일 설계 변경](https://app.notion.com/p/441c061d385081d1a470f7933b9b00e1)에 따라 본인 실전계좌의 조회만 지원한다. 계좌 API, 인증 클라이언트와 갱신 작업은 `local`에서만 등록하며 `prod`가 함께 활성화되면 꺼진다.
+[12월 26일 설계 변경](https://app.notion.com/p/441c061d385081d1a470f7933b9b00e1)에 따라 본인 실전계좌의 조회만 지원한다. 계좌 API, 인증 클라이언트와 갱신 작업은 `local`에서만 등록하며 `prod` 또는 `demo`가 함께 활성화되면 꺼진다.
 
 - 환경은 `REAL`로 고정한다. 기존 `MOCK` 요청은 400으로 거부한다. V2의 `is_mock` 컬럼은 유지하고 기존 모의 행과 암호문은 변환하거나 삭제하지 않는다. 목록·중복 확인·조회·갱신·해제에는 활성 실전계좌만 사용한다.
 - 기존 DB 암호화 키 파일은 그대로 쓴다. 한투 실전 앱키와 시크릿은 실전계좌 연결 시 새로 제출한다. 모의투자 키를 재사용하거나 기존 행의 플래그만 바꾸지 않는다. 신규 Flyway 마이그레이션은 없다.
-- 실전 주문 제출·정정·취소와 실계좌 매매 시험은 지원하지 않는다. 팀 주문 Mock Server에는 가상 계좌와 가상 잔고만 사용한다. 이 클라이언트와 실제 키·토큰·계좌번호를 연결하지 않는다. 서버 장애 시에도 실전으로 우회하지 않는다.
+- 이 문서의 계좌 조회 API에는 주문 전송 기능이 없다. [실전 주문](krx-live-frontend.md)은 별도 설정과 당일 권한이 필요하다. 팀 주문 Mock Server에는 가상 계좌와 가상 잔고만 사용한다. 이 클라이언트와 실제 키·토큰·계좌번호를 연결하지 않는다. 서버 장애 시에도 실전으로 우회하지 않는다.
+
+## 프로필별 접근 범위
+
+| 실행 조건 | 계좌 연결·잔고·당일 주문·주문 가능 수량 | 실전 주문 전송 경로 |
+| --- | --- | --- |
+| `local` 또는 `local,google` | 등록 | `orders.live.enabled=true`일 때 등록 |
+| `local,mock-orders` | 실계좌 조회 경로 등록 | 미등록 |
+| `local` 누락 또는 `prod`·`demo` 포함 | 미등록 | 미등록 |
+
+`GET /api/trading/status`는 실전 주문 설정이 없는 환경에서도 등록된다. 접근이 허용된 요청에는 `DISABLED`를 반환하며 한투에 접속하지 않는다. `google`은 계좌 기능을 켜는 스위치가 아니다. 운영 활성화에는 인증, 계좌 자격 증명 처리, 한투 클라이언트, 개인 통보와 주문 설정을 함께 검토해야 한다.
 
 ## 로컬 설정
 
@@ -79,9 +89,12 @@ java scripts/SetupKisKeys.java
 `GET /api/accounts/42/orders/today`는 `Asia/Seoul`의 달력 날짜를 조회 시작 시 한 번 확정한다. 국내 전체 시장에서 매수·매도와 체결·미체결을 모두 조회한다. 휴장일에도 전 거래일로 바꾸지 않는다. 주문이 없으면 `orders`는 빈 배열이다. 주문번호는 앞자리 0을 유지한다. 원주문번호가 없으면 `originalOrderNo`는 `null`이다.
 
 ```json
-{"data":{"accountId":42,"environment":"REAL","history":{"date":"2026-12-24","fetchedAt":"2026-12-24T06:30:00Z","orders":[{"orderNo":"00007","originalOrderNo":null,"orderRole":"ORIGINAL","orderedAt":"2026-12-24T09:30:05+09:00","symbol":"005930","name":"삼성전자","side":"BUY","orderType":"지정가","status":"PARTIALLY_FILLED","orderPriceKrw":70000,"quantity":10,"filledQuantity":3,"remainingQuantity":7,"cancelledQuantity":0,"rejectedQuantity":0,"filledAmountKrw":210000,"unfilledAmountKrw":490000}]}}}
+{"data":{"accountId":42,"environment":"REAL","history":{"date":"2026-12-24","fetchedAt":"2026-12-24T06:30:00Z","orders":[{"orderNo":"00007","orderId":null,"clientOrderId":null,"cancelable":false,"originalOrderNo":null,"orderRole":"ORIGINAL","orderedAt":"2026-12-24T09:30:05+09:00","symbol":"005930","venue":"KRX","name":"삼성전자","side":"BUY","orderType":"지정가","status":"PARTIALLY_FILLED","orderPriceKrw":70000,"quantity":10,"filledQuantity":3,"remainingQuantity":7,"cancelledQuantity":0,"rejectedQuantity":0,"filledAmountKrw":210000,"unfilledAmountKrw":490000}]}}}
 ```
 
+- `data.history.orders[].venue`는 한투의 주문별 `excg_id_dvsn_cd`가 `KRX` 또는 `NXT`일 때 해당 값을 반환한다. 누락·공백·미지원 코드는 `null`로 표시한다. 이 경우 거래소를 추정하지 않는다.
+- 같은 회원·계좌·거래일의 원장과 지점·주문번호 및 주문 조건을 대조한 행에만 서버 `orderId`와 요청 `clientOrderId`를 제공한다. 외부 주문 등 식별 불가 시 둘 다 `null`이다.
+- `cancelable`은 잔량을 대조할 수 있고 진행 중인 변경 요청이 없는 KRX 원주문에 대한 취소 후보 표시다. 실제 권한과 장 상태는 요청 시 재검증한다. [취소 초안](krx-live-frontend.md)에는 같은 행의 `clientOrderId`와 **`orderNo`**를 사용한다. 행의 `originalOrderNo`는 원주문 자체에서는 비어 있다.
 - `orderRole`은 주문 상태와 별개다. 원주문번호가 비었거나 0으로만 이루어지면 `ORIGINAL`, 값이 있으면 `AMEND_OR_CANCEL`이다. 예를 들어 주문 `00008`의 `originalOrderNo`가 `00007`이면 `00007`의 정정·취소 요청으로 표시한다. 두 행의 상태가 모두 취소여도 원주문 수는 한 건이다. 두 행은 모두 보존하며 번호만으로 정정과 취소를 세분하지 않는다.
 - 종목명 `name`과 주문구분명 `orderType`은 없거나 공백이면 `null`이다. 종목 코드, 주문번호, 날짜, 수량 등 필수 값은 계속 검증한다.
 - `unfilledAmountKrw`는 주문단가 × 미체결 잔량이다. 잔량이 없으면 0원, 잔량이 있지만 시장가 등으로 주문단가가 0원이면 `null`이다. 실제 예약 금액과 다를 수 있다. 한투에서 조회한 주문 가능 금액에서 다시 빼지 않는다.
@@ -171,7 +184,7 @@ KRX·NXT·통합 현재가 모두 한투 응답의 `output.stck_shrn_iscd`가 �
 
 가격은 원, 거래량은 주, 비율은 부호가 있는 백분율이다. 영업일과 52주 필드는 미제공 시 null이다. 52주 가격 0과 날짜 `00000000`은 null로 처리하고 변동률 0%는 유지한다. 빈 시세 객체나 현재가 0은 404로, 요청 종목 불일치·잘못된 값·미완료 연속 조회는 502로 처리한다.
 
-이 조회는 서버 내부용이다. 시세 REST 연동 시 세션과 필수 동의를 검증한 다음 서버에서 선정한 소유 계좌로 호출하고, 반환된 필드를 시세 응답에 매핑한다. 한투 원문이나 인증 정보는 전달하지 않는다.
+계좌 ID를 받는 기존 내부 시세 요청은 계좌 소유권을 확인한 뒤 `KisServerQuotes`로 조회한다. 시세 REST는 세션과 필수 동의를 검증한 뒤 계좌 연결 없이 서버 시세 인증을 사용한다. 한투 원문이나 인증 정보는 전달하지 않는다.
 
 ### 매수·매도 가능량 조회
 
@@ -235,7 +248,7 @@ var seed = mockOrderAccount.initialSnapshot("005930", 70000L);
 
 ```mermaid
 sequenceDiagram
-    participant C as 잔고·시세 서비스
+    participant C as 잔고·매매 가능량 서비스
     participant A as KisAuthenticatedClient
     participant R as KisAccountResolver
     participant V as KisVault
@@ -266,8 +279,9 @@ sequenceDiagram
 
 1. [날짜별 KRX 정규장 시간표](../src/main/resources/krx-regular-sessions.properties)에 한국 날짜가 있고 한투 개장일 조회에서도 당일 개장이 확인돼야 한다. 시간표는 확인된 날짜를 계속 추가해야 한다. 미등록일과 휴장일에는 저장하지 않는다.
 2. 마감 5분 후부터 30분이 되기 전까지 한국 시각 5분 단위로 실행한다. 15시 30분 마감일이면 15시 35분부터 15시 55분까지 최대 5회다. 서버가 꺼져 있던 날은 다음 날 잔고로 채우지 않는다.
-3. 가입을 마친 회원(`ACTIVE`)의 연결된 한투 실전계좌 중 인증 정보가 있고 당일 기록이 없는 계좌만 조회한다. 가상 체결과 가상 잔고는 사용하지 않는다. 조회가 허용 시간을 넘기거나 계좌 연결이 해제되면 저장하지 않는다.
-4. 조회 완료 후 [계좌 요약과 종목 내역](database.md#일별-실전계좌-잔고)을 계좌별 한 트랜잭션으로 저장한다. 종목코드를 활성 종목 하나로 확정할 수 없거나 저장에 실패하면 해당 계좌만 취소한다. 다음 실행 때 미저장 계좌를 다시 시도한다. 동시 실행 시 먼저 커밋된 기록을 보존한다.
+3. 가입을 마친 회원(`ACTIVE`)의 연결된 한투 실전계좌 중 인증 정보가 있고 당일 기록이 없는 계좌가 있으면 [서버 시세 인증](../README.md#한투-서버-시세)으로 개장일을 한 번 확인한다. 서버 시세 설정이 없거나 개장일 확인에 실패하면 개인 키로 대체하지 않고 이번 실행을 건너뛴다.
+4. 개장일이 확인되면 각 회원의 계좌 인증으로 잔고를 조회한다. 가상 체결과 가상 잔고는 사용하지 않는다. 조회가 허용 시간을 넘기거나 계좌 연결이 해제되면 저장하지 않는다.
+5. 조회 완료 후 [계좌 요약과 종목 내역](database.md#일별-실전계좌-잔고)을 계좌별 한 트랜잭션으로 저장한다. 종목코드를 활성 종목 하나로 확정할 수 없거나 저장에 실패하면 해당 계좌만 취소한다. 다음 실행 때 미저장 계좌를 다시 시도한다. 동시 실행 시 먼저 커밋된 기록을 보존한다.
 
 보유 종목의 매입금액·평가금액·평가손익 합계를 한투 계좌 요약의 세 값과 각각 대조한다. 일치하면 `CONFIRMED`, 다르면 `MISMATCH`로 원본을 보존하고 스냅샷 ID와 불일치 항목을 로그에 남긴다. 이 상태는 같은 응답 안의 합계 검증만 나타낸다. 전일 대비 체결·입출금 검증은 포함하지 않는다.
 
@@ -279,7 +293,8 @@ sequenceDiagram
 
 - AES-256-GCM으로 앱키·시크릿·계좌번호·상품코드·HTS ID를 함께 암호화한다. 매번 12바이트 nonce를 생성하고 128비트 인증 태그를 암호문과 함께 저장한다. 회원 ID, 증권사, 환경, 계좌 UUID, 키 버전을 추가 인증 데이터로 사용한다. [Java Cipher 규격](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/javax/crypto/Cipher.html)과 [OWASP 키 관리 지침](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html)을 참고한다.
 - 중복 확인은 별도 키로 회원·증권사·환경·계좌번호·상품코드의 HMAC-SHA-256을 계산한다. 외부 검증 후 회원 행을 잠가 동시 등록을 직렬화한다. 연결 해제는 내부 서비스에서 인증 정보 삭제와 캐시 무효화까지 처리한다. 공개 해제 API와 예약·감시 중단은 후속 연동 대상이다.
-- 접근 토큰은 단일 서버 메모리에만 둔다. 회원·환경·계좌번호·상품코드·앱키·시크릿으로 만든 HMAC 참조를 캐시 키로 사용한다. 같은 계좌의 잔고·시세·매매 가능량 조회는 토큰과 갱신 잠금을 공유한다. [한투 인증 응답](https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/kis_auth.py)의 만료 시각을 한국 시간으로 읽는다. 재시작 후 첫 조회에서 다시 발급한다. 30초 간격으로 캐시를 검사해 만료 5분 전부터 갱신한다. 갱신 중 일시 장애가 발생하면 아직 유효한 토큰만 재사용한다.
+- 시세와 개장일 조회는 `KisServerQuotes`가 별도로 관리하는 서버 토큰을 사용한다.
+- 개인 계좌 접근 토큰은 단일 서버 메모리에만 둔다. 회원·환경·계좌번호·상품코드·앱키·시크릿으로 만든 HMAC 참조를 캐시 키로 사용한다. 같은 계좌의 잔고·매매 가능량 조회는 토큰과 갱신 잠금을 공유한다. [한투 인증 응답](https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/kis_auth.py)의 만료 시각을 한국 시간으로 읽는다. 재시작 후 첫 조회에서 다시 발급한다. 30초 간격으로 캐시를 검사해 만료 5분 전부터 갱신한다. 갱신 중 일시 장애가 발생하면 아직 유효한 토큰만 재사용한다.
 - 한투 조회가 무효 토큰(`EGW00121`) 또는 만료 토큰(`EGW00123`)을 반환하면 해당 토큰을 제거하고 한 번만 재시도한다. 공통 조회는 소유권 확인부터, 연속 조회는 첫 페이지부터 다시 시작한다. 두 코드가 번갈아 와도 총 재시도 횟수는 한 번이며 두 번째 거부는 502다. 발급 요청 자체의 거부, 시간 초과, 일반 인증 실패는 자동 재시도하지 않는다. 호출 제한은 503으로 전달한다.
 - 한투 오류 응답은 거래 식별자 `tr_id`와 형식을 확인한 `msg_cd`만 기록한다. 토큰 발급은 `tr_id=TOKEN`이며 발급 오류의 `error_code`도 같은 방식으로 처리한다. 오류 코드를 확인할 수 없으면 `UNKNOWN`으로 남긴다. `msg1`, 헤더, 요청 URL, 본문, JDBC 바인딩 값은 기록하지 않는다.
 - 전체 검증은 분리된 PostgreSQL을 지정하고 `./gradlew build`로 실행한다. `BrokerAccountTests`는 테스트 전용 세션과 루프백 HTTP 서버를 사용한다. 실제 한투 키와 구글 계정은 필요 없다.

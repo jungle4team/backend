@@ -1,5 +1,8 @@
 package com.stock.api.auth;
 
+import com.stock.api.market.model.MarketKey.Venue;
+import com.stock.api.order.guard.OrderBlock;
+import com.stock.api.order.guard.OrderBlock.Reason;
 import com.stock.api.common.response.ApiError;
 import com.stock.api.common.response.ApiResponse;
 import com.stock.api.kis.*;
@@ -34,6 +37,7 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/accounts/{accountId}/live-orders")
 public final class LiveOrderController {
     public interface Rules {
+        default boolean manualLimits() { return false; }
         default Mode mode() { return Mode.DISABLED; }
         boolean locked(long userId, BrokerAccount account);
         Limits limits(long userId, BrokerAccount account, MarketKey key, long limitOrZero);
@@ -44,7 +48,25 @@ public final class LiveOrderController {
     public enum Kind { LIMIT, MARKET, REVISE_LIMIT, REVISE_MARKET, CANCEL }
     public record Terms(@NotNull UUID clientOrderId, @NotNull LocalDate tradingDay, @NotNull Kind kind,
                         @NotNull @Pattern(regexp="[0-9A-Z]{6}") String symbol, @NotNull Side side,
-                        @Positive long quantity, @Positive Long limitPrice, UUID originalClientOrderId) {}
+                        @Positive long quantity, @Positive Long limitPrice, UUID originalClientOrderId,
+                        Venue venue,
+                        @Schema(description = "KRX 취소 시 선택한 당일 내역의 orderNo 원문. 앞자리 0 유지")
+                        String originalOrderNo) {
+        public Terms(UUID clientOrderId, LocalDate tradingDay, Kind kind, String symbol, Side side,
+                     long quantity, Long limitPrice, UUID originalClientOrderId, Venue venue) {
+            this(clientOrderId, tradingDay, kind, symbol, side, quantity, limitPrice, originalClientOrderId, venue, null);
+        }
+
+        public Terms {
+            // Existing clients that omit the venue use the original KRX contract.
+            if (venue == null) venue = Venue.KRX;
+        }
+
+        public Terms(UUID clientOrderId, LocalDate tradingDay, Kind kind, String symbol, Side side,
+                     long quantity, Long limitPrice, UUID originalClientOrderId) {
+            this(clientOrderId, tradingDay, kind, symbol, side, quantity, limitPrice, originalClientOrderId, Venue.KRX);
+        }
+    }
     public record Review(UUID id, long accountId, Terms terms, long riskPrice, Instant expiresAt,
                          Long estimatedPrice, Long expectedAmount, BigDecimal projectedWeightPercent) {
         public Review {
@@ -101,6 +123,7 @@ public final class LiveOrderController {
                     || session.getAttribute(AccountSession.ATTRIBUTE) != login) throw new SecurityException();
             return login.userId();
         }
+        public boolean manualLimits() { return server.rules().manualLimits(); }
         public Mode mode() { return server.rules().mode(); }
         public boolean tradingLocked(long userId, BrokerAccount target) {
             return login.ordersLocked() || !account.equals(target) || server.rules().locked(userId, target);
@@ -113,6 +136,10 @@ public final class LiveOrderController {
             return prepareMarket(userId, target, key, price).get();
         }
         public Supplier<Market> prepareMarket(long userId, BrokerAccount target, MarketKey key, long price) {
+            if (!account.equals(target) || userId != currentUserId()) throw new SecurityException();
+            return marketData.prepareChange(userId, target, key, price, server);
+        }
+        public Supplier<Market> prepareNewLimit(long userId, BrokerAccount target, MarketKey key, long price) {
             if (!account.equals(target) || userId != currentUserId()) throw new SecurityException();
             return marketData.prepare(userId, target, key, price, server);
         }
@@ -131,18 +158,30 @@ public final class LiveOrderController {
 
     private static final String ORDER_ACCESS = "주문 활동이 30분 이상 없으면 ORDER_LOCKED. 다시 인증해 주세요. "
             + "주문 권한이 없으면 FORBIDDEN, CSRF 검증에 실패하면 CSRF_INVALID입니다.";
+    private static final String LIMIT_CONFLICT = "venue 생략 시 KRX. NXT는 애프터마켓 신규 수동 지정가만 지원하며 동일한 사유에 NXT_ 접두어를 사용합니다. 지정가 전송 전 차단 사유는 KRX_LIMIT, KRX_CALENDAR, KRX_TIME, "
+            + "KRX_PRICE, KRX_SESSION, KRX_STALE, KRX_DISCONNECTED, KRX_WRONG_VIEW, "
+            + "KRX_TRADE_UNSAFE입니다. 수동 지정가의 호가 지연·한쪽 잔량 부재는 경고만 표시합니다. ORDER_UNAVAILABLE의 선택 필드 reason은 조건별 사유입니다. 재전송 허가는 아닙니다. ";
     private static final String VI_CONFLICT = "시장가 신규·정정 시 VI 발동 중이면 VI_ACTIVE, "
             + "당일 이력이 없는 빈 배열(output=[])이거나 조회 실패 등으로 해제를 확인할 수 없으면 VI_UNCONFIRMED. "
             + "두 경우 모두 주문을 전송하지 않습니다.";
+
+    private void requireRoute(HttpServletRequest http, Terms terms) {
+        var headers = http.getHeaders("X-Order-Venue");
+        if ((headers.hasMoreElements() && (!terms.venue().name().equals(headers.nextElement()) || headers.hasMoreElements()))
+                || terms.venue() == Venue.INTEGRATED
+                || terms.venue() == Venue.NXT && (terms.kind() != Kind.LIMIT || !server.rules().manualLimits()))
+            throw new OrderBlock(Reason.ROUTE_UNAVAILABLE);
+    }
 
     @PostMapping("/drafts")
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = ORDER_ACCESS,
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class)))
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409",
-            description = VI_CONFLICT + " 주문 조건 충돌 시 ORDER_UNAVAILABLE.",
+            description = LIMIT_CONFLICT + VI_CONFLICT + " 주문 조건 충돌 시 ORDER_UNAVAILABLE.",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class)))
     ApiResponse<Status> draft(HttpServletRequest http, @PathVariable long accountId, @Valid @RequestBody Terms terms) {
         var request = new Request(http, accountId);
+        requireRoute(http, terms);
         var key = new Key(request.account, terms.clientOrderId());
         var day = terms.tradingDay();
         long qty = terms.quantity();
@@ -150,22 +189,36 @@ public final class LiveOrderController {
         boolean change = terms.kind() != Kind.LIMIT && terms.kind() != Kind.MARKET;
         if (limit != (terms.limitPrice() != null) || change != (terms.originalClientOrderId() != null))
             throw new IllegalArgumentException();
+        if ((terms.kind() == Kind.CANCEL) != (terms.originalOrderNo() != null))
+            throw new OrderBlock(Reason.REVIEW_MISMATCH);
         long user = request.currentUserId();
         if (request.tradingLocked(user, request.account)) throw new SecurityException();
+        if (limit && terms.limitPrice() <= 1)
+            throw new KrxOrderMarket.ManualBlocked(terms.venue() + "_LIMIT", "지정가를 다시 입력하세요.");
         var existing = actions.find(user, key);
         if (existing.isPresent()) {
             var result = response(request.load(existing.get().id()));
-            if (!terms.equals(result.data().review().terms())) throw new IllegalStateException();
+            if (!terms.equals(result.data().review().terms())) throw new OrderBlock(Reason.REVIEW_MISMATCH);
             return result;
         }
         if (terms.kind() == Kind.LIMIT) {
-            var order = new LimitOrder(key, terms.symbol(), day, terms.side(), terms.limitPrice(), qty);
+            var order = new LimitOrder(key, terms.symbol(), day, terms.side(), terms.limitPrice(), qty, terms.venue());
+            if (request.manualLimits()) {
+                var market = new MarketKey(terms.symbol(), terms.venue(), day);
+                request.draftLimits(user, request.account, market, order.limitPrice()).requireLimit(order);
+                marketData.validateManualDraft(market, order.limitPrice(), server.clock());
+            }
             return response(request.load(request.orders.draftForReview(order).id()));
         }
         if (!change) return response(request.changes.draftForReview(new KisOrder.Cash(key, day, terms.symbol(),
                 terms.side(), KisOrder.Market.INSTANCE, qty)));
         var original = new Key(request.account, terms.originalClientOrderId());
         var parent = actions.find(request.currentUserId(), original).orElseThrow(SecurityException::new);
+        if (parent.command().venue() != terms.venue()) throw new OrderBlock(Reason.ROUTE_UNAVAILABLE);
+        // The selected KIS row must independently identify the same target as the local client ID.
+        if (terms.kind() == Kind.CANCEL && (parent.reference() == null
+                || !terms.originalOrderNo().equals(parent.reference().orderNumber())))
+            throw new OrderBlock(Reason.REVIEW_MISMATCH);
         if (!terms.symbol().equals(parent.symbol()) || terms.side() != parent.side()) throw new IllegalArgumentException();
         return response(request.changes.draftForReview(terms.kind() == Kind.CANCEL
                 ? new KisOrder.Cancel(key, day, original, qty)
@@ -182,19 +235,21 @@ public final class LiveOrderController {
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = ORDER_ACCESS,
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class)))
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409",
-            description = VI_CONFLICT + " 확인값이나 주문 상태 불일치 시 ORDER_UNAVAILABLE. 접수 여부가 불명확한 OUTCOME_UNKNOWN은 재전송하지 마세요.",
+            description = LIMIT_CONFLICT + VI_CONFLICT + " 확인값이나 주문 상태 불일치 시 ORDER_UNAVAILABLE. 접수 여부가 불명확한 OUTCOME_UNKNOWN은 재전송하지 마세요.",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class)))
     ApiResponse<Status> submit(HttpServletRequest http, @PathVariable long accountId,
                                @PathVariable UUID id, @Valid @RequestBody Confirmation input) {
         var request = new Request(http, accountId);
         var saved = request.load(id);
         var reviewed = response(saved).data().review();
-        if (!input.confirmed() || saved.state() != State.DRAFT || !reviewed.equals(input.review())
+        if (saved.state() != State.DRAFT) throw new OrderBlock(Reason.ORDER_STATE_CHANGED);
+        requireRoute(http, reviewed.terms());
+        if (!input.confirmed() || !reviewed.equals(input.review())
                 || (reviewed.terms().kind() != Kind.CANCEL && reviewed.estimatedPrice() == null))
-            throw new IllegalStateException();
+            throw new OrderBlock(Reason.REVIEW_MISMATCH);
         if (saved.review().command() instanceof KisOrder.Cash cash && cash.price() instanceof KisOrder.Limit price) {
             request.orders.submit(id, new LimitOrder(cash.key(), cash.symbol(), cash.tradingDay(), cash.side(),
-                    price.won(), cash.quantity()), true);
+                    price.won(), cash.quantity(), cash.venue()), true);
             return response(request.load(id));
         }
         return response(request.changes.submit(saved.review(), true));
@@ -211,7 +266,8 @@ public final class LiveOrderController {
                 limit == null ? Kind.MARKET : Kind.LIMIT;
         var terms = new Terms(command.key().clientOrderId(), command.tradingDay(), kind, review.symbol(),
                 review.side(), command.quantity(), limit,
-                command instanceof KisOrder.Change change ? change.original().clientOrderId() : null);
+                command instanceof KisOrder.Change change ? change.original().clientOrderId() : null, command.venue(),
+                kind == Kind.CANCEL ? view.originalOrderNo() : null);
         long account = ((BrokerAccount) command.key().account()).id();
         Long estimatedPrice = view.preview().estimatedPrice();
         Long expectedAmount = estimatedPrice == null ? null : Math.multiplyExact(estimatedPrice, terms.quantity());
@@ -233,6 +289,12 @@ public final class LiveOrderController {
     @ResponseStatus(HttpStatus.FORBIDDEN)
     ApiError denied() { return new ApiError(403, "FORBIDDEN", "주문 권한을 확인해 주세요."); }
 
+    @ExceptionHandler(KrxOrderMarket.ManualBlocked.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    ApiError manualBlocked(KrxOrderMarket.ManualBlocked failure) {
+        return new ApiError(409, failure.code, failure.getMessage() + " 주문을 전송하지 않았어요.");
+    }
+
     @ExceptionHandler(KrxOrderMarket.InterruptedMarket.class)
     @ResponseStatus(HttpStatus.CONFLICT)
     ApiError interrupted(KrxOrderMarket.InterruptedMarket violation) {
@@ -242,6 +304,14 @@ public final class LiveOrderController {
                     "오늘 조회된 VI 이력이 없어 시장가 주문을 중단했습니다. 지정가 주문을 검토해 주세요.");
             case UNCONFIRMED -> new ApiError(409, "VI_UNCONFIRMED", "VI 상태를 확인할 수 없어 시장가 주문을 중단했습니다.");
         };
+    }
+
+    @ExceptionHandler(OrderBlock.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    ApiError blocked(OrderBlock failure) {
+        var reason = failure.reason();
+        org.slf4j.LoggerFactory.getLogger(LiveOrderController.class).warn("Live order blocked reason={}", reason);
+        return new ApiError(409, "ORDER_UNAVAILABLE", reason.message(), reason.name());
     }
 
     @ExceptionHandler(IllegalStateException.class)

@@ -33,7 +33,8 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.ObjectMapper;
 
-@SpringBootTest
+@SpringBootTest(properties = {"market.server.sharing-enabled=true", "market.server.app-key=market-key",
+        "market.server.app-secret=market-secret"})
 @ActiveProfiles("local")
 @Import(MockKisConfig.class)
 @AutoConfigureMockMvc
@@ -54,6 +55,7 @@ class BrokerAccountTests {
             """;
     @Autowired MockMvc mvc;
     @Autowired Stub kis;
+    @Autowired com.stock.api.kis.KisServerQuotes quotes;
     @Autowired SocialUserService users;
     @Autowired BrokerAccountService accounts;
     @Autowired KisAccountResolver resolver;
@@ -71,7 +73,7 @@ class BrokerAccountTests {
     }
 
     @BeforeEach void setup() {
-        kis.reset();
+        MockKisConfig.prepareQuotes(quotes, kis);
         member = member(true);
     }
 
@@ -152,11 +154,10 @@ class BrokerAccountTests {
         }
     }
 
-    @Test void authenticatedQuoteRoutesUseTheOwnersKisAccountAndReuseOnlyExchangeDates() throws Exception {
+    @Test void consentedUsersWithoutAccountsReadServerQuotesAndShareExchangeDates() throws Exception {
         var url = "/api/stocks/0001A0/market-calendar?venue=KRX";
         mvc.perform(get(url)).andExpect(status().isUnauthorized());
         mvc.perform(get(url).session(session(member(false)))).andExpect(status().isForbidden());
-        link();
         kis.reset();
         var today = LocalDate.now(ZoneId.of("Asia/Seoul"));
         kis.reply("""
@@ -167,7 +168,7 @@ class BrokerAccountTests {
                     .andExpect(header().string("Cache-Control","no-store"))
                     .andExpect(jsonPath("$.data.date").value(today.toString()))
                     .andExpect(jsonPath("$.data.openDay").value(false));
-        mvc.perform(get(url).session(session(member(true)))).andExpect(status().isNotFound());
+        mvc.perform(get(url).session(session(member(true)))).andExpect(status().isOk());
         assertEquals(1,kis.requests.size());
         assertTrue(kis.requests.getFirst().contains("chk-holiday"));
         kis.reply("""
@@ -177,7 +178,7 @@ class BrokerAccountTests {
         mvc.perform(get("/api/stocks/0001A0/market-status?venue=KRX").session(session(member)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.phase").value("CLOSING"));
         assertTrue(kis.requests.getLast().contains("FID_INPUT_ISCD=0001A0"));
-        assertTrue(kis.requests.getLast().contains("Bearer sample-token"));
+        assertTrue(kis.requests.getLast().contains("Bearer market-token"));
     }
 
     @Test void sessionConsentCsrfAndInputAreRequiredBeforeKis() throws Exception {
@@ -370,11 +371,27 @@ class BrokerAccountTests {
                 """.formatted(today, number);
     }
 
+    @Test void todayOrdersReadNxtBlankFlagAndRejectDisagreeingCancelCounts() throws Exception {
+        String path = API + "/" + link() + "/orders/today";
+        kis.reset();
+        String page = orderPage("00007").replace("cnc_cfrm_qty", "cncl_cfrm_qty")
+                .replace("\"cncl_yn\":\"N\"", "\"cncl_yn\":\"\"")
+                .replace("\"tot_ccld_qty\":\"3\"", "\"tot_ccld_qty\":\"10\"")
+                .replace("\"rmn_qty\":\"7\"", "\"rmn_qty\":\"0\"");
+        kis.reply(200, page, "E");
+        mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.history.orders[0].status").value("FILLED"))
+                .andExpect(jsonPath("$.data.history.orders[0].cancelledQuantity").value(0));
+        kis.reply(200, page.replace("\"cncl_cfrm_qty\"", "\"cnc_cfrm_qty\":\"1\",\"cncl_cfrm_qty\""), "E");
+        mvc.perform(get(path).session(session(member))).andExpect(status().isBadGateway());
+    }
+
     @Test void todayOrdersUseKoreanDateAllMarketsAndReadAcrossPages() throws Exception {
         String path = API + "/" + link() + "/orders/today";
         kis.reset();
-        String first = orderPage("00007");
-        String second = orderPage("00006").replace("\"02\"", "\"01\"").replace("\"rmn_qty\":\"7\"", "\"rmn_qty\":\"0\"")
+        String first = orderPage("00007").replace("\"pdno\"", "\"excg_id_dvsn_cd\":\" KRX \",\"pdno\"");
+        String second = orderPage("00006").replace("\"pdno\"", "\"excg_id_dvsn_cd\":\"NXT\",\"pdno\"")
+                .replace("\"02\"", "\"01\"").replace("\"rmn_qty\":\"7\"", "\"rmn_qty\":\"0\"")
                 .replace("\"cncl_yn\":\"N\"", "\"cncl_yn\":\"Y\"")
                 .replace("\"cnc_cfrm_qty\":\"0\"", "\"cnc_cfrm_qty\":\"7\"");
         kis.reply(200, first, "F");
@@ -385,6 +402,8 @@ class BrokerAccountTests {
                 .andExpect(jsonPath("$.data.environment").value("REAL"))
                 .andExpect(jsonPath("$.data.history.date").value(date.toString()))
                 .andExpect(jsonPath("$.data.history.orders.length()").value(2))
+                .andExpect(jsonPath("$.data.history.orders[0].venue").value("KRX"))
+                .andExpect(jsonPath("$.data.history.orders[1].venue").value("NXT"))
                 .andExpect(jsonPath("$.data.history.orders[0].orderNo").value("00007"))
                 .andExpect(jsonPath("$.data.history.orders[0].orderedAt").value(date + "T09:30:05+09:00"))
                 .andExpect(jsonPath("$.data.history.orders[0].status").value("PARTIALLY_FILLED"))
@@ -412,12 +431,15 @@ class BrokerAccountTests {
         String original = orderPage("00007").replace("\"rmn_qty\":\"7\"", "\"rmn_qty\":\"0\"")
                 .replace("\"cncl_yn\":\"N\"", "\"cncl_yn\":\"Y\"")
                 .replace("\"prdt_name\":\"삼성전자\",", "").replace("\"지정가\"", "\" \"");
-        String followUp = original.replace("\"odno\":\"00007\"", "\"odno\":\"00008\"")
+        String followUp = original.replace("\"pdno\"", "\"excg_id_dvsn_cd\":\"UNKNOWN\",\"pdno\"")
+                .replace("\"odno\":\"00007\"", "\"odno\":\"00008\"")
                 .replace("\"orgn_odno\":\"0000000000\"", "\"orgn_odno\":\"00007\"")
                 .replace("\"ord_dvsn_name\":\" \"", "\"ord_dvsn_name\":null");
         kis.reply(200, original, "F");
         kis.reply(200, followUp, "E");
         mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.history.orders[0].venue").value(nullValue()))
+                .andExpect(jsonPath("$.data.history.orders[1].venue").value(nullValue()))
                 .andExpect(jsonPath("$.data.history.orders[0].orderRole").value("ORIGINAL"))
                 .andExpect(jsonPath("$.data.history.orders[0].status").value("CANCELLED"))
                 .andExpect(jsonPath("$.data.history.orders[0].name").value(nullValue()))
@@ -462,6 +484,61 @@ class BrokerAccountTests {
                 .andExpect(jsonPath("$.data.history.orders[0].orderNo").value("00004"));
         assertTrue(kis.requests.get(3).contains("CTX_AREA_FK100=&CTX_AREA_NK100="));
         assertTrue(kis.requests.get(3).contains("Bearer renewed"));
+    }
+
+    @Test void historyLinksIdenticalOrdersOnlyByVerifiedReceipt() throws Exception {
+        long account = link();
+        String path = API + "/" + account + "/orders/today";
+        var day = LocalDate.now(ZoneId.of("Asia/Seoul"));
+        var first = UUID.randomUUID();
+        var second = UUID.randomUUID();
+        var client = UUID.randomUUID();
+        var client2 = UUID.randomUUID();
+        String insert = """
+                INSERT INTO live_orders(id,user_id,account_id,client_order_id,trading_day,symbol,side,
+                        quantity,limit_price,created_at,created_submicro,state,broker_branch,broker_order_no)
+                VALUES (?,?,?,?,?,'005930','BUY',10,70000,now(),0,'OPEN','00012',?)
+                """;
+        try {
+            db.update(insert, first, member.userId(), account, client, day, "0000000007");
+            db.update(insert, second, member.userId(), account, client2, day, "0000000008");
+            String a = orderPage("0000000007")
+                    .replace("\"pdno\"", "\"ord_gno_brno\":\"00012\",\"excg_id_dvsn_cd\":\"KRX\",\"pdno\"")
+                    .replace("\"tot_ccld_qty\":\"3\"", "\"tot_ccld_qty\":\"0\"")
+                    .replace("\"rmn_qty\":\"7\"", "\"rmn_qty\":\"10\"")
+                    .replace("\"210000\"", "\"0\"");
+            String b = a.replace("0000000007", "0000000008");
+            String row = "$.data.history.orders[0]";
+            kis.reply(200, b, "F");
+            kis.reply(200, a, "E");
+            mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                    .andExpect(jsonPath(row+".orderId").value(second.toString()))
+                    .andExpect(jsonPath(row+".clientOrderId").value(client2.toString()))
+                    .andExpect(jsonPath(row+".cancelable").value(true))
+                    .andExpect(jsonPath(row+".branch").doesNotExist())
+                    .andExpect(jsonPath("$.data.history.orders[1].orderId").value(first.toString()))
+                    .andExpect(jsonPath("$.data.history.orders[1].clientOrderId").value(client.toString()));
+            for (String external : List.of(a.replace("00012", "00013"), a.replace("ord_gno_brno", "missing"),
+                    a.replace("0000000007", "0000000009"), a.replace("KRX", "NXT"),
+                    a.replace("KRX", ""), a.replace("005930", "010140"), a.replace("70000", "71000"))) {
+                kis.reply(200, external, "E");
+                mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                        .andExpect(jsonPath(row+".orderId").doesNotExist())
+                        .andExpect(jsonPath(row+".clientOrderId").doesNotExist())
+                        .andExpect(jsonPath(row+".cancelable").value(false));
+            }
+            db.update("UPDATE live_orders SET venue='NXT' WHERE id=?", first);
+            kis.reply(200, a.replace("KRX","NXT"), "E");
+            mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                    .andExpect(jsonPath(row+".orderId").value(first.toString()))
+                    .andExpect(jsonPath(row+".cancelable").value(false));
+            db.update("UPDATE live_orders SET state='FILLED' WHERE id=?", second);
+            kis.reply(200, b, "E");
+            mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                    .andExpect(jsonPath(row+".cancelable").value(false));
+        } finally {
+            db.update("DELETE FROM live_orders WHERE id IN (?,?)", first, second);
+        }
     }
 
     @Test void historySupportsEmptyAndRejectsIncompleteOrWrongDayResponses() throws Exception {
@@ -548,7 +625,7 @@ class BrokerAccountTests {
                 .andExpect(jsonPath("$.data").doesNotExist());
     }
 
-    @Test void balanceAndPriceShareAuthAndOnlyUseApprovedReads() throws Exception {
+    @Test void accountBoundLegacyPriceReadsUseOnlyTheServerGrant() throws Exception {
         long id = link();
         kis.reset();
         var codes = Map.of(Market.KRX, "J", Market.NXT, "NX", Market.INTEGRATED, "UN");
@@ -560,7 +637,7 @@ class BrokerAccountTests {
             assertTrue(request.startsWith("GET /uapi/domestic-stock/v1/quotations/inquire-price?"
                     + "FID_COND_MRKT_DIV_CODE=" + codes.get(market) + "&FID_INPUT_ISCD=005930 "));
             assertTrue(request.contains("FHKST01010100"));
-            assertTrue(request.contains("Bearer sample-token"));
+            assertTrue(request.contains("Bearer market-token"));
             assertFalse(request.contains("00123456"));
         }
         assertEquals(3, kis.requests.size());
@@ -590,13 +667,13 @@ class BrokerAccountTests {
         assertEquals(2, kis.requests.size());
     }
 
-    @Test void detailedQuoteUsesReconnectedAccountWithoutReusingOldToken() throws Exception {
+    @Test void reconnectingPersonalAccountCannotReplaceTheServerQuoteToken() throws Exception {
         long id = link();
         var request = new DetailedQuote(Market.INTEGRATED, "0001A0");
         String reply = QUOTE.replace("005930", "0001A0");
         kis.reply(reply);
         client.executeRead(member.userId(), id, request);
-        assertTrue(kis.requests.getLast().contains("Bearer sample-token"));
+        assertTrue(kis.requests.getLast().contains("Bearer market-token"));
 
         kis.reset();
         kis.reply(TOKEN.replace("sample-token", "next-token"));
@@ -608,7 +685,7 @@ class BrokerAccountTests {
         assertEquals(Market.INTEGRATED, quote.market());
         assertEquals("0001A0", quote.symbol());
         assertEquals(3, kis.requests.size());
-        assertTrue(kis.requests.getLast().contains("Bearer next-token"));
+        assertTrue(kis.requests.getLast().contains("Bearer market-token"));
     }
 
     @Test void detailedQuoteUsesOneAuthenticatedPriceRequestPerMarket() throws Exception {
@@ -626,7 +703,7 @@ class BrokerAccountTests {
             assertTrue(request.startsWith("GET /uapi/domestic-stock/v1/quotations/inquire-price?"
                     + "FID_COND_MRKT_DIV_CODE=" + codes.get(market) + "&FID_INPUT_ISCD=005930 "));
             assertTrue(request.contains("FHKST01010100"));
-            assertTrue(request.contains("Bearer sample-token"));
+            assertTrue(request.contains("Bearer market-token"));
             assertFalse(json.writeValueAsString(quote).contains("private-details"));
         }
         assertEquals(3, kis.requests.size());
@@ -706,7 +783,7 @@ class BrokerAccountTests {
             assertEquals(HttpStatus.BAD_GATEWAY, error.getStatusCode());
             assertEquals(1, kis.requests.size());
             assertTrue(kis.requests.getFirst().contains("FID_INPUT_ISCD=005930"));
-            assertTrue(kis.requests.getFirst().contains("Bearer sample-token"));
+            assertTrue(kis.requests.getFirst().contains("Bearer market-token"));
         }
     }
 
@@ -806,7 +883,7 @@ class BrokerAccountTests {
         assertEquals(HttpStatus.BAD_GATEWAY, partial.getStatusCode());
     }
 
-    @Test void priceRenewalIsReusedByBalanceAndDoesNotRetryTimeouts() throws Exception {
+    @Test void marketRenewalDoesNotAffectBalanceAndDoesNotRetryTimeouts() throws Exception {
         long id = link();
         kis.reset();
         var request = new CurrentPrice(Market.KRX, "005930");
@@ -820,7 +897,7 @@ class BrokerAccountTests {
         assertTrue(kis.requests.get(1).startsWith("POST /oauth2/tokenP "));
         assertTrue(kis.requests.get(2).contains("Bearer new-token"));
         assertTrue(kis.requests.get(3).contains("TTTC8434R"));
-        assertTrue(kis.requests.get(3).contains("Bearer new-token"));
+        assertTrue(kis.requests.get(3).contains("Bearer sample-token"));
         kis.reply(504, "", "");
         var error = assertThrows(ResponseStatusException.class,
                 () -> client.executeRead(member.userId(), id, request));

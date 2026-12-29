@@ -223,7 +223,9 @@ public final class ReplayMarketProvider implements MarketDataProvider {
             if (!tradingDay.equals(tick.date()) || tick.price() <= 0 || tick.quantity() <= 0
                     || tick.cumulativeVolume() < tick.quantity()) throw new IllegalArgumentException("Invalid tick");
             var status = state.trade(tick);
-            publisher.publishEvent(new MarketEvent.Trade(key, generation, row.at(), status, tick));
+            var event = new MarketEvent.Trade(key, generation, row.at(), status, tick);
+            charts.trade(event);
+            publisher.publishEvent(event);
         } else {
             var book = quote.book(row.venue());
             state.book(book);

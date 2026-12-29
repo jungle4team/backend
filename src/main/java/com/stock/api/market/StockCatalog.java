@@ -10,10 +10,12 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
+@Profile("!demo")
 public class StockCatalog {
     public record Sector(String code, String name, String sourceSymbol, String basis,
                          boolean needsReview, LocalDate asOf) {}

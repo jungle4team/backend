@@ -27,7 +27,7 @@ class AssetSnapshotMigrationTest {
     @Test void upgradePreservesAccountsAndIsolatesDailyPositions() {
         db.execute("CREATE SCHEMA " + schema);
         try {
-            migration("16").migrate();
+            migration("20").migrate();
             long user = db.queryForObject("INSERT INTO " + schema + ".users DEFAULT VALUES RETURNING id", Long.class);
             long live = account(user, false);
             long other = account(user, false);
@@ -37,7 +37,7 @@ class AssetSnapshotMigrationTest {
                     VALUES ('KOSPI', '005930', 'KR7005930003', '삼성전자', 'COMMON') RETURNING id
                     """.formatted(schema), Long.class);
 
-            var upgrade = migration("20");
+            var upgrade = migration("21");
             upgrade.migrate();
             upgrade.validate();
             assertEquals(0, upgrade.migrate().migrationsExecuted);

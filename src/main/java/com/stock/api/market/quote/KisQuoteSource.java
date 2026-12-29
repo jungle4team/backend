@@ -1,6 +1,6 @@
 package com.stock.api.market.quote;
 
-import com.stock.api.kis.KisAuthenticatedClient;
+import tools.jackson.databind.JsonNode;
 import com.stock.api.kis.KisReadRequest;
 import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.model.StockSymbol;
@@ -14,33 +14,31 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.context.annotation.PropertySource;
 import org.springframework.stereotype.Component;
 
-/** Share only exchange dates. All instrument reads retain the requesting owner's account. */
+/** Bind public market requests to the server grant, independent of the ordering account. */
 @Component
 @Profile("local & !prod & !demo")
 @EnableConfigurationProperties(KrxSessions.class)
 @PropertySource("classpath:krx-regular-sessions.properties")
 public final class KisQuoteSource {
-    private final KisAuthenticatedClient reads;
+    @FunctionalInterface public interface Reads {
+        JsonNode quote(KisReadRequest.QuotePage page);
+    }
+    private final KisQuotes.Transport transport;
     private final KrxCalendar calendar;
 
-    public KisQuoteSource(KisAuthenticatedClient reads, KrxSessions sessions) {
-        this.reads = reads;
+    public KisQuoteSource(Reads reads, KrxSessions sessions) {
+        this.transport = (endpoint, query) -> reads.quote(new KisReadRequest.QuotePage(endpoint, query));
         this.calendar = new KrxCalendar(sessions.sessions().entrySet().stream()
                 .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().open())));
     }
 
-    public QuoteClientProvider.Client bind(long user, long account, String symbol, Venue venue, Clock clock) {
+    public QuoteClientProvider.Client bind(String symbol, Venue venue, Clock clock) {
         if (!StockSymbol.valid(symbol)) throw new IllegalArgumentException();
-        return new KisQuotes(transport(user, account), symbol, venue, calendar, clock);
+        return new KisQuotes(transport, symbol, venue, calendar, clock);
     }
 
-    public QuoteController.MarketCalendar krxCalendar(long user, long account, Clock clock) {
-        return KisQuotes.calendar(transport(user, account), calendar,
+    public QuoteController.MarketCalendar krxCalendar(Clock clock) {
+        return KisQuotes.calendar(transport, calendar,
                 OffsetDateTime.ofInstant(clock.instant(), ZoneId.of("Asia/Seoul")));
-    }
-
-    private KisQuotes.Transport transport(long user, long account) {
-        if (user <= 0 || account <= 0) throw new IllegalArgumentException();
-        return (endpoint, query) -> reads.executeRead(user, account, new KisReadRequest.QuotePage(endpoint, query));
     }
 }

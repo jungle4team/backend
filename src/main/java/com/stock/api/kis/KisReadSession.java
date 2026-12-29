@@ -9,7 +9,6 @@ import com.stock.api.kis.KisReadRequest.Market;
 import com.stock.api.kis.KisReadRequest.Price;
 import com.stock.api.kis.KisReadRequest.Quote;
 import com.stock.api.kis.KisReadRequest.SellingPower;
-import com.stock.api.market.quote.KisQuotes.Endpoint;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
@@ -23,14 +22,6 @@ import tools.jackson.databind.JsonNode;
 
 /** 한 번의 인증된 조회에만 사용한다. 페이지 상태는 재시도 때 처음부터 다시 만든다. */
 final class KisReadSession {
-    JsonNode quote(KisReadRequest.QuotePage request) {
-        var page = gateway.quote(input, token, request);
-        // An incomplete VI page cannot establish which event was last.
-        if (request.endpoint() == Endpoint.VI && !Set.of("", "D", "E").contains(page.continuation()))
-            throw invalid();
-        return page.body();
-    }
-
     private record Cursor(String fk, String nk) {}
     private final KisGateway gateway;
     private final KisCredentials input;
@@ -42,14 +33,14 @@ final class KisReadSession {
         this.token = token;
     }
 
-    Price currentPrice(Market market, String symbol) {
-        var output = gateway.currentPrice(input, token, market, symbol).body().path("output");
+    static Price currentPrice(Page page, Market market, String symbol) {
+        var output = page.body().path("output");
         if (!symbol.equals(required(output, "stck_shrn_iscd"))) throw invalid();
         return new Price(market, symbol, decimal(output, "stck_prpr"));
     }
 
-    Quote detailedQuote(Market market, String symbol) {
-        var row = singleOutput(gateway.currentPrice(input, token, market, symbol));
+    static Quote detailedQuote(Page page, Market market, String symbol) {
+        var row = singleOutput(page);
         if (row.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         if (!symbol.equals(required(row, "stck_shrn_iscd"))) throw invalid();
         long price = quoteNumber(row, "stck_prpr");
@@ -116,6 +107,12 @@ final class KisReadSession {
         return new BuyingPower(symbol, amount, quantity, reference);
     }
 
+    KisReadRequest.CashQuote cashQuote(String symbol, Long limit) {
+        var row = singleOutput(gateway.buyableAmount(input, token, symbol, limit));
+        return new KisReadRequest.CashQuote(buyableCash(row), availableQuantity(row, "nrcvb_buy_qty"),
+                decimal(row, "ord_psbl_cash"), availableQuantity(row, "psbl_qty_calc_unpr"));
+    }
+
     private BigDecimal buyableCash(JsonNode output) {
         BigDecimal amount = decimal(output, "nrcvb_buy_amt");
         if (amount.signum() < 0) throw invalid();
@@ -129,7 +126,7 @@ final class KisReadSession {
     }
 
     // 단일 종목 결과만 허용한다. 불완전한 응답을 주문 가능량 0으로 해석하지 않는다.
-    private JsonNode singleOutput(Page page) {
+    private static JsonNode singleOutput(Page page) {
         switch (page.continuation()) {
             case "", "D", "E" -> {}
             default -> throw invalid();
@@ -213,6 +210,26 @@ final class KisReadSession {
 
     Page executionPage(LocalDate day, String fk, String nk, boolean next) {
         return gateway.dailyOrders(input, token, day, fk, nk, next);
+    }
+
+    KisTradeProfit tradeProfit(LocalDate date, String symbol) {
+        var cursors = new HashSet<Cursor>();
+        var trades = new ArrayList<KisTradeProfit.Row>();
+        Cursor cursor = new Cursor("", "");
+        for (int page = 0; page < 100; page++) {
+            var result = gateway.tradeProfit(input, token, date, symbol, cursor.fk(), cursor.nk(), page > 0);
+            var rows = result.body().path("output1");
+            if (!rows.isArray() || (page > 0 && rows.isEmpty())) throw invalid();
+            for (var row : rows) trades.add(KisTradeProfit.parse(row, date, symbol));
+            cursor = nextCursor(result, cursors);
+            if (cursor == null) {
+                var totals = page == 0 && trades.size() == 1
+                        ? KisTradeProfit.totals(result.body().path("output2"), trades.getFirst()) : null;
+                return new KisTradeProfit(date, symbol, trades, totals);
+            }
+            if (rows.isEmpty() || cursor.fk().length() > 100 || cursor.nk().length() > 100) throw invalid();
+        }
+        throw invalid();
     }
 
     KisOrderHistory dailyOrders(LocalDate date) {

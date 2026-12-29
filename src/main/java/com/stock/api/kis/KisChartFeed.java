@@ -20,7 +20,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
-/** Owned by one live provider. The login layer supplies both account and per-session revocation checks. */
+/** One shared live feed. Provider lifetime and each viewer’s login are checked independently. */
 public final class KisChartFeed {
     private final KisMarketProvider provider;
     private final BooleanSupplier active;
@@ -49,7 +49,7 @@ public final class KisChartFeed {
         return !worker.isShutdown() && day.equals(LocalDate.now(provider.clock())) && active.getAsBoolean();
     }
 
-    /** Call only after resolving the authenticated principal's own account on the server. */
+    /** The legacy verifiedAccountId argument identifies the server feed, never a viewer’s account. */
     public Optional<MarketAccess.Scope> scope(long verifiedAccountId, BooleanSupplier sessionValid) {
         if (provider.accountId() != verifiedAccountId) return Optional.empty();
         BooleanSupplier allowed = () -> available() && sessionValid.getAsBoolean();

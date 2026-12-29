@@ -6,6 +6,7 @@ import com.stock.api.kis.KisAuthenticatedClient;
 import com.stock.api.kis.KisBalanceClient.Balance;
 import com.stock.api.kis.KisBalanceClient.Holding;
 import com.stock.api.kis.KisReadRequest;
+import com.stock.api.kis.KisServerQuotes;
 import com.stock.api.kis.MockKisConfig;
 import com.stock.api.market.quote.KisQuotes.Endpoint;
 import com.stock.api.market.quote.KrxSessions;
@@ -40,6 +41,7 @@ class AssetSnapshotJobTest {
     @Autowired ObjectMapper json;
     @MockitoBean KisAccountResolver accounts;
     @MockitoBean KisAuthenticatedClient reads;
+    @MockitoBean KisServerQuotes serverQuotes;
     @MockitoBean KrxSessions sessions;
 
     private static final KisReadRequest.Balance BALANCE = new KisReadRequest.Balance();
@@ -83,7 +85,7 @@ class AssetSnapshotJobTest {
         String key = day.format(BASIC_ISO_DATE);
         var request = new KisReadRequest.QuotePage(Endpoint.HOLIDAY,
                 Map.of("BASS_DT", key, "CTX_AREA_FK", "", "CTX_AREA_NK", ""));
-        when(reads.executeRead(user, account, request)).thenReturn(json.readTree("""
+        when(serverQuotes.quote(request)).thenReturn(json.readTree("""
                 {"rt_cd":"0","output":[{"bass_dt":"%s","opnd_yn":"%s"}]}
                 """.formatted(key, flag)));
     }
@@ -155,7 +157,7 @@ class AssetSnapshotJobTest {
         job.capture(Clock.offset(clock, Duration.ofMinutes(-1)));
         job.capture(Clock.offset(clock, Duration.ofMinutes(25)));
         job.capture(Clock.offset(clock, Duration.ofDays(1)));
-        verifyNoInteractions(reads, accounts);
+        verifyNoInteractions(reads, accounts, serverQuotes);
     }
 
     @Test void skipsHolidayAndUnknownCalendar() {
@@ -163,7 +165,18 @@ class AssetSnapshotJobTest {
         job.capture(clock);
         session(6, "");
         job.capture(clock);
-        verify(reads, never()).executeRead(anyLong(), anyLong(), eq(BALANCE));
+        verify(serverQuotes, times(2)).quote(any());
+        verifyNoInteractions(reads);
+    }
+
+    @Test void unavailableServerCalendarDoesNotFallBackToPersonalAccounts() {
+        session(9, "Y");
+        when(accounts.activeBindings()).thenReturn(List.of(new Binding(user, account), new Binding(user, newAccount())));
+        doThrow(new IllegalStateException()).when(serverQuotes).quote(any());
+        job.capture(clock);
+        verify(serverQuotes).quote(any());
+        verifyNoInteractions(reads);
+        assertFalse(store.capturedAccounts(day).contains(account));
     }
 
     @Test void disconnectDuringReadPreventsSnapshot() {

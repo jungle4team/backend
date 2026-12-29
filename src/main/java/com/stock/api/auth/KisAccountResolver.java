@@ -35,13 +35,18 @@ public class KisAccountResolver {
 
     /** Ambiguous ownership is rejected until a server-side default account is configured. */
     public long requireSingleActive(long userId) {
-        var ids = jdbc.queryForList("""
+        var ids = activeCandidates(userId);
+        if (ids.size() != 1) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return ids.getFirst();
+    }
+
+    // Two rows suffice to distinguish a single account from an ambiguous selection.
+    List<Long> activeCandidates(long userId) {
+        return jdbc.queryForList("""
                 SELECT id FROM broker_accounts
                 WHERE user_id = ? AND broker = 'KIS' AND NOT is_mock AND disconnected_at IS NULL
                 ORDER BY id LIMIT 2
                 """, Long.class, userId);
-        if (ids.size() != 1) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        return ids.getFirst();
     }
 
     /** Streaming inbox reads need only the active binding, never the credential payload. */

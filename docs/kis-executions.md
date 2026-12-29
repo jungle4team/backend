@@ -4,11 +4,14 @@
 
 KisExecutionSession은 사용자와 내부 계좌 ID로 소유권을 다시 조회한다. 이미 복호화한 통보 한 건은 onNotice에 전달하고 재접속 또는 누락 점검 시 refresh를 호출한다. 당일 조회의 지점번호, 주문번호와 페이지 헤더를 모두 사용한다. 실시간 입력은 아래의 선택 기능으로 연결한다.
 
+[일별 주문체결 조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_daily_ccld/inquire_daily_ccld.py)는 `ALL`로 조회해 한 계좌의 KRX·NXT 주문을 함께 대조한다. 개인 통보만으로 거래소를 추정하지 않는다. 원장 거래소와 응답 행의 `excg_id_dvsn_cd`가 다르면 체결을 확정하지 않는다. 필드가 없는 기존 KRX 응답만 호환 처리한다. NXT 주문에는 명시적인 NXT 응답이 필요하다.
+
 ## 실전 개인 통보 수신
 
-- 기본값은 꺼짐이다. local 프로필에서 prod와 demo를 제외하고 `market.websocket.enabled=true`와 `market.executions.enabled=true`를 함께 설정하면 인증된 시세 세션이 열려 있는 동안만 동작한다. 실전 주문 전송은 별도 설정이다.
-- 서버가 소유권과 저장된 실전 인증 정보를 확인한다. [한투 구독 예제](https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/domestic_stock/domestic_stock_examples_ws.py)에 따라 HTS ID로 H0STCNI0 한 건을 기존 시세 소켓에 추가한다. 이 기능을 켜면 기본 41개 중 시세용은 40개다.
-- [한투 수신 예제](https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/kis_auth.py)를 참고해 성공 응답의 key와 IV로 Base64 데이터를 AES-256-CBC 방식으로 복호화한다. 구독 응답의 HTS ID와 암호화 표시를 검증하고 26개 필드 단위로 분리한다. 재접속하면 이전 키와 대기 중이던 암호문을 폐기한다. 모의투자 TR과 평문 통보는 처리하지 않는다.
+- 기본값은 꺼짐이다. [공통 시세 연결 설정](market-websocket.md#live-서버-연결-조건)에 `market.executions.enabled=true`를 추가하면 인증된 시세 세션 또는 본인 계좌의 알림 SSE가 열려 있는 동안 동작한다. SSE는 연결 당시의 계좌에만 유효하다. 실전 주문 전송은 별도 설정이다.
+- 서버가 소유권과 저장된 실전 인증 정보를 확인한다. [한투 구독 예제](https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/domestic_stock/domestic_stock_examples_ws.py)에 따라 HTS ID로 H0STCNI0 한 건을 개인 전용 소켓에 등록한다. 활성 실계좌가 정확히 하나인 회원의 여러 탭은 이 연결을 공유한다. 계좌 변경 시 기존 개인 연결을 종료하고 5초 주기로 다시 확인한다. 공통 시세 구독 용량에는 포함하지 않는다.
+- [개인 통보 서비스](../src/main/java/com/stock/api/kis/KisPrivateExecutions.java)는 점검 대상 목록을 복사한 뒤 공통 잠금을 해제하고 회원별 계좌를 순서대로 조회한다. 한 회원의 조회가 늦어져도 다른 회원은 차트에 진입하거나 통보 연결을 해제할 수 있다. 조회나 연결 준비 중 계좌가 바뀌거나 마지막 탭이 닫히면 이전 작업의 결과를 폐기한다.
+- [한투 수신 예제](https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/kis_auth.py)를 참고해 성공 응답의 key와 IV로 Base64 데이터를 AES-256-CBC 방식으로 복호화한다. 구독 승인 JSON의 `encrypt`는 `N`과 `Y`를 허용한다. 요청 HTS ID 일치, 성공 코드 `0`과 `OPSP0000`, 키 32바이트와 IV 16바이트를 모두 요구한다. 개인 통보 데이터는 `1|H0STCNI0`으로 시작하는 암호문만 처리하며 복호화 후 26개 필드 단위로 분리한다. 재접속하면 이전 키와 대기 중이던 암호문을 폐기한다. 모의투자 TR과 평문 통보는 처리하지 않는다.
 - 계좌당 작업 스레드 하나가 최대 64개 작업을 순서대로 처리한다. 큐가 가득 차면 넘친 통보를 버리고 다음 가능한 시점에 당일 주문 내역을 대조한다. 시작 시와 구독 성공 직후, 이후 30초마다 대조하며 수신 실패 중에도 조회를 계속한다. 통보 중복 여부와 최종 체결 수량은 기존 원장의 주문별 누계로 판정한다. 한국 거래일 변경이나 계좌 권한 만료 시 수신을 멈춘다.
 - 현재 한투 실전 시세 연결은 `ws://`를 사용해 구독 응답의 키와 IV가 전송 중 노출될 수 있다. 신뢰할 수 없는 네트워크에서는 켜지 않는다. 가짜 소켓과 합성 메시지로 검증했다. 실제 장중에는 성공 응답의 HTS ID·암호화 표시 유무, 계좌번호 형식, 재접속 전후의 당일 누계 일치를 별도로 확인한다. 원문과 키는 로그나 캡처로 남기지 않는다.
 
@@ -50,3 +53,10 @@ OrderGateway의 BrokerAccount, Side, State를 재사용한다. 조회 합계로 
 ```sh
 ./gradlew --offline --max-workers=1 test --tests 'com.stock.api.order.execution.*' --no-daemon
 ```
+
+## 개인 통보 장애와 당일 주문 복구
+
+- `orders.live.enabled=true`인 로컬 실전 서버는 4초 간격으로 한국 시간 당일 활성 계좌의 미완료 주문을 확인한다. 시세 화면과 SSE가 모두 닫혀 있어도 실행된다. 개인 통보가 끊긴 계좌의 `OPEN`, `PARTIALLY_FILLED` 주문은 계좌별로 묶어 REST로 대조한다. 같은 프로세스에서 이 작업은 계좌별 한 번만 진행하며, 연결이 정상이면 기존 통보 처리와 주기적 대조를 유지한다.
+- `SUBMITTING`은 초안 생성 후 360초를 기다린다. `UNKNOWN`과 전송 대기 주문은 확인된 한투 참조가 있는 경우만 기존 복구 절차로 대조한다. 참조가 없으면 자동 매칭과 재주문을 하지 않는다. 원주문을 확인해야 한다.
+- 누락, 이전 누계, 충돌, REST보다 앞선 통보는 완료로 판정하지 않는다. 체결은 기존 원장과 알림함으로만 반영하고, 서버의 조회 성공을 체결 완료로 해석하지 않는다.
+- `KIS private WS stage`에서 승인키 발급, 연결, 구독 전송, 응답 시간 초과, 구독 거절, ID 불일치 및 키 형식 오류를 구분한다. 구독 거절은 허용 형식의 한투 응답 코드만 남긴다. 응답 원문, HTS ID, 계좌, 승인키, 복호화 정보는 기록하지 않는다.

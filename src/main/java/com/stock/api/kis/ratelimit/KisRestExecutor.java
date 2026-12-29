@@ -39,8 +39,12 @@ public final class KisRestExecutor implements AutoCloseable {
     public static final class RateLimited extends RuntimeException {
         public RateLimited() { super("KIS REST rate limited"); }
 
+        public static boolean throughputExceeded(String code) {
+            return "EGW00201".equals(code) || "EGW00215".equals(code);
+        }
+
         public static void check(int status, String messageCode) {
-            if (status == 429 || "EGW00201".equals(messageCode)) throw new RateLimited();
+            if (status == 429 || throughputExceeded(messageCode)) throw new RateLimited();
         }
     }
 

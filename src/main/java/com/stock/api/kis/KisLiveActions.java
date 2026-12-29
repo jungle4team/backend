@@ -20,7 +20,7 @@ import java.util.function.LongConsumer;
 /** Server composition for KRX market and change orders. Policy and market data never come from the request. */
 public final class KisLiveActions {
     public record Review(UUID id, KisOrder command, String symbol, Side side, long riskPrice, Instant expiresAt) {}
-    public record View(Review review, State state, LiveOrderPreview preview) {}
+    public record View(Review review, State state, LiveOrderPreview preview, String originalOrderNo) {}
 
     private final KisLiveOrders.Policy policy;
     private final KisAccountResolver accounts;
@@ -59,7 +59,8 @@ public final class KisLiveActions {
 
     private static View view(Entry entry) {
         return new View(new Review(entry.id(), entry.command(), entry.symbol(), entry.side(), entry.riskPrice(),
-                entry.createdAt().plus(Duration.ofMinutes(5))), entry.state(), entry.preview());
+                entry.createdAt().plus(Duration.ofMinutes(5))), entry.state(), entry.preview(),
+                entry.originalReference() == null ? null : entry.originalReference().orderNumber());
     }
 
     public View find(UUID id) {
@@ -100,6 +101,7 @@ public final class KisLiveActions {
         } else {
             var parent = journal.find(user, ((Change) command).original())
                     .orElseThrow(() -> new SecurityException("Unknown original"));
+            if (parent.command().venue() != command.venue()) throw new IllegalStateException("Wrong parent venue");
             symbol = parent.symbol();
             side = parent.side();
         }

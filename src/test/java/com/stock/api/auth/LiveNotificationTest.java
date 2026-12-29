@@ -79,6 +79,20 @@ class LiveNotificationTest {
         db.update("DELETE FROM users WHERE id=?", owner);
     }
 
+    @Test void disabledTradingNeverFallsBackToVirtualOrders() throws Exception {
+        mvc.perform(get("/api/trading/status").session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.mode").value("DISABLED"))
+                .andExpect(jsonPath("$.data.reason").value("LIVE_DISABLED"))
+                .andExpect(jsonPath("$.data.orderEnabled").value(false))
+                .andExpect(jsonPath("$.data.accountId").doesNotExist());
+        mvc.perform(get("/api/trading/status?symbol=010140&venue=NXT").session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reason").value("LIVE_DISABLED"))
+                .andExpect(jsonPath("$.data.instrument.permitted").value(false))
+                .andExpect(jsonPath("$.data.instrument.maxQuantity").value(0));
+        mvc.perform(post("/api/virtual-orders/drafts").session(session)).andExpect(status().isNotFound());
+        assertTrue(kis.requests.isEmpty());
+    }
+
     private LimitOrder submit() {
         var order = new LimitOrder(new Key(account, UUID.randomUUID()), "0001A0", DAY, Side.SELL, 70000, 10);
         var draft = journal.saveDraft(owner, account, new Draft(UUID.randomUUID(), owner, order, NOW));

@@ -4,14 +4,14 @@
 
 | 구분 | SQL에 정의된 범위 | 확인 기준 |
 | --- | --- | --- |
-| [Flyway V1~V16, V20](../src/main/resources/db/migration) | 기본 스키마에 테이블 25개, 외래키 25개 | 이 브랜치의 애플리케이션 테이블만 집계한다. V17~V19는 [별도 PR](https://github.com/jungle4team/backend/pull/45)에 있다. |
+| [Flyway V1~V21](../src/main/resources/db/migration) | 기본 스키마에 테이블 26개, 외래키 28개 | 애플리케이션 테이블만 집계한다. V19에서 회원별 관심종목을, V21에서 일별 자산과 보유 종목을 추가한다. |
 | [가상 주문 SQL](../src/main/resources/db/order/virtual_orders.sql) | 가상 주문·체결·이벤트 테이블 3개, 외래키 2개 | 녹화용 스키마에 별도로 적용하며 기본 스키마 집계에서 제외한다. |
 
 특정 DB에 적용된 버전은 해당 DB의 `flyway_schema_history`에서 확인한다. 앞의 두 물리 ERD에서 연결선은 SQL 외래키를 나타낸다. [팀 논리 설계](#팀-논리-설계와-구현-후보)에는 구현 후보와 업무상 연결도 포함된다.
 
 ## 회원·계좌·분봉과 가상 주문의 물리 ERD
 
-아래 그림은 기본 스키마에서 회원·소셜 로그인·가입 정보·계좌(V1~V2, V13~V14), 분봉(V4), 일별 잔고(V20)의 주요 열을 발췌하고, 녹화용 스키마의 가상 주문 테이블 3개를 함께 표시한다.
+아래 그림은 기본 스키마에서 회원·소셜 로그인·가입 정보·계좌(V1~V2, V13~V14), 분봉(V4), 일별 잔고(V21)의 주요 열을 발췌하고, 녹화용 스키마의 가상 주문 테이블 3개를 함께 표시한다.
 
 ```mermaid
 erDiagram
@@ -123,13 +123,13 @@ erDiagram
 
 ### 일별 실전계좌 잔고
 
-- [V20](../src/main/resources/db/migration/V20__create_asset_snapshots.sql) 적용 후 [장마감 자동 저장](accounts.md#장마감-자동-저장)을 켜면 일별 기록을 생성한다. 일반 잔고 조회는 기록을 생성하지 않는다. 가상 체결·잔고는 수집 대상에서 제외한다.
+- [V21](../src/main/resources/db/migration/V21__create_asset_snapshots.sql) 적용 후 [장마감 자동 저장](accounts.md#장마감-자동-저장)을 켜면 일별 기록을 생성한다. 일반 잔고 조회는 기록을 생성하지 않는다. 가상 체결·잔고는 수집 대상에서 제외한다.
 - 계좌 요약을 추가하거나 수정할 때 연결 중인 한투 실전계좌인지 확인한다. 해제 이후 기존 이력은 남는다. 저장 서비스는 같은 거래일의 요약과 종목 내역을 한 트랜잭션으로 처리하고, 보유 종목이 없으면 요약만 남긴다.
 - `trading_date`는 한국 거래일, `fetched_at`은 조회 완료 시각이다. 평가 시점을 확인할 수 없으면 `valuation_at`은 NULL로 둔다. 확인한 시각은 조회 완료 시각보다 늦을 수 없다. 요약 수정 시 트리거가 `updated_at`을 갱신한다.
 - 금액은 원 단위 NUMERIC(24,4), 두 단가는 NUMERIC(24,8)이다. 총자산은 한투 총평가금액을 그대로 저장한다. 순자산 미확인은 NULL이며, 예수금·D+2 추정 예수금과 평가손익은 음수를 허용한다. 요약의 매입금액은 계좌 합계, 상세의 매입금액은 종목별 금액이다.
 - 기본 상태는 `PENDING`이다. 대조 결과가 일치하면 `CONFIRMED`, 불일치하면 `MISMATCH`로 구분한다. 상태 판정은 저장 서비스가 담당한다. 종목코드는 입력 시 종목 ID와 대조하고 이후 종목 마스터가 바뀌어도 기록된 값을 유지한다. 평가단가를 공식 종가로 간주하지 않는다.
 
-## 기본 스키마의 물리 ERD
+## V1~V21 기본 스키마의 물리 ERD
 
 아래 그림은 기본 스키마의 전체 테이블과 외래키를 표시한다. 열은 일부만 표시하며 복합 외래키는 연결선 하나로 그린다.
 
@@ -144,7 +144,10 @@ erDiagram
 | [V14](../src/main/resources/db/migration/V14__signup_profile_and_consent.sql) | 회원 프로필과 약관 버전·항목별 동의 기록 |
 | [V15](../src/main/resources/db/migration/V15__live_change_baseline.sql) | 정정·취소 전 원주문 취소 누계 기준값 |
 | [V16](../src/main/resources/db/migration/V16__pending_execution_notices.sql) | 접수번호 확인 전 주문 후보별 통보 보관 |
-| [V20](../src/main/resources/db/migration/V20__create_asset_snapshots.sql) | 일별 실전계좌 자산과 보유 종목. 공유 DB는 [V17~V19 적용 순서](../README.md#flyway-마이그레이션-순서)를 확인한다. |
+| V17~V18 | 실전 주문의 거래소와 원주문 거래소 일치 제약, 종목별 NXT 권한 |
+| [V19](../src/main/resources/db/migration/V19__member_watchlists.sql) | [회원별 관심종목](watchlists.md). 회원을 물리 삭제하면 함께 삭제한다. 종목 비활성화 시 기존 참조를 유지한다. |
+| [V20](../src/main/resources/db/migration/V20__execution_fill_amount.sql) | `live_executions.filled_amount_krw`에 해당 시점 누적 체결 대금을 저장한다. 과거·미확인 값은 NULL이다. |
+| [V21](../src/main/resources/db/migration/V21__create_asset_snapshots.sql) | 일별 실전계좌 자산과 보유 종목. 공유 DB는 [V17~V20 적용 순서](../README.md#flyway-마이그레이션-순서)를 확인한다. |
 
 ```mermaid
 erDiagram
@@ -156,6 +159,13 @@ erDiagram
     broker_accounts ||--o{ asset_snapshots : closes
     asset_snapshots ||--o{ asset_snapshot_positions : contains
     stocks ||--o{ asset_snapshot_positions : identifies
+    users ||--o{ watchlists : saves
+    stocks ||--o{ watchlists : appears_in
+    watchlists {
+        bigint user_id PK,FK
+        bigint stock_id PK,FK
+        timestamptz added_at
+    }
     sectors |o--o{ stocks : classifies
     stocks ||--o| etf_profiles : describes
     sectors |o--o{ etf_profiles : classifies
@@ -184,6 +194,7 @@ erDiagram
         bigint parent_canceled_before
     }
     live_orders |o--o{ live_orders : changes
+    live_orders |o--o{ live_orders : same_venue
     live_orders ||--o{ live_order_events : records
     live_orders ||--o{ live_order_alerts : notifies
     live_orders ||--o{ live_execution_notices : observes
@@ -291,7 +302,7 @@ erDiagram
 | etf_profiles | 동연 | stock_id, isin, listing_name, index_name?, multiplier?, asset_type, region, strategy, sector_id?, basis, needs_review, as_of? | [V9](../src/main/resources/db/migration/V9__create_etf_profiles.sql). stock_id는 stocks.id를 참조하는 PK 겸 FK다. sector_id는 sectors.id를 참조한다. |
 | stocks | 동연 | market, symbol, isin, name, stock_type, currency, sector_id?, sector_source_symbol?, sector_basis?, sector_needs_review, sector_as_of?, is_active, updated_at | UNIQUE(market, symbol). 상장시장과 6자리 코드를 키로 갱신하며 사라진 종목은 비활성화한다. sector_id는 sectors.id 참조 |
 | stock_master_syncs | 동연 | market, source_date, synced_at | market이 PK다. 두 시장의 ZIP 기준일과 마지막 성공 시각을 함께 기록한다 |
-| watchlists | 동연 | user_id, stock_id | 관심 종목 한 건당 한 행. UNIQUE(user_id, stock_id) |
+| watchlists | 동연 | user_id, stock_id | 관심 종목 한 건당 한 행. PRIMARY KEY(user_id, stock_id) |
 | orders | 민희 | broker_account_id, stock_id, client_order_id, side, order_type, quantity, limit_price?, status, broker_order_no?, draft_id?, conditional_order_id?, source, fee?, tax? | UNIQUE(broker_account_id, client_order_id). 계좌와 생성 시각으로 조회 |
 | executions | 민희 | order_id, broker_execution_id, quantity, price, executed_at, fee?, tax? | UNIQUE(order_id, broker_execution_id). 부분 체결마다 한 행. 증권사 체결 식별자 범위는 연동 시 검증 |
 | price_alerts | 민희 | user_id, stock_id?, scope, direction, target_price?, drop_percent?, enabled | 가격 또는 하락률 중 하나를 지정. 보유 전체 조건은 stock_id 없이 신규 매수도 포함한다. 활성 조건은 stock_id로 조회 |
@@ -311,7 +322,7 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 
 마스터 갱신 시 활성 ETF의 프로필을 같은 트랜잭션에서 갱신한다. 분류표와 불일치하면 `UNMAPPED`로 덮어써서 이전 매핑을 제거한다. 같은 시장·코드가 다른 유형의 활성 종목에 재사용되면 마스터 갱신과 ETF 단독 동기화 모두 기존 프로필을 삭제한다. 비활성 ETF의 프로필은 유지하고 검색에서 제외한다.
 
-배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 이 브랜치의 마이그레이션을 순서대로 적용한다.
+배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 V1~V21을 순서대로 적용한다.
 
 ## 추가 설계 대상
 

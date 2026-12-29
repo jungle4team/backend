@@ -17,7 +17,7 @@ import org.springframework.web.bind.annotation.*;
 
 /** Requires an authenticated Access implementation and CSRF protection in the hosting application. */
 @RestController
-@Profile("mock-orders & !prod")
+@Profile(ReplayConfiguration.PROFILE)
 @RequestMapping("/api/virtual-orders")
 public final class VirtualOrderController {
     public record Approval(Terms terms, boolean confirmed) {}

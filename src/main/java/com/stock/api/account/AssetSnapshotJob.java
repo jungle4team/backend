@@ -72,20 +72,25 @@ class AssetSnapshotJob {
         if (now.isBefore(start) || !now.isBefore(end)) return;
 
         var captured = snapshots.capturedAccounts(day);
-        boolean openDay = false;
-        for (var binding : accounts.activeBindings()) {
-            if (captured.contains(binding.accountId())) continue;
-            if (!clock.instant().isBefore(end)) break;
+        var pending = accounts.activeBindings().stream()
+                .filter(binding -> !captured.contains(binding.accountId())).toList();
+        if (pending.isEmpty() || !clock.instant().isBefore(end)) return;
+
+        // 거래일은 서버 시세 인증으로 한 번만 확인한다. 실패하면 다음 예약 시점까지 잔고 조회를 보류한다.
+        try {
+            var calendar = quotes.krxCalendar(clock);
+            if (!day.equals(calendar.date()) || calendar.openDay() == null) {
+                log.warn("장마감 거래일 미확인 day={}", day);
+                return;
+            }
+            if (!calendar.openDay()) return;
+        } catch (RuntimeException e) {
+            log.warn("장마감 거래일 조회 실패 day={} ({})", day, e.getClass().getSimpleName());
+            return;
+        }
+
+        for (var binding : pending) {
             try {
-                if (!openDay) {
-                    var calendar = quotes.krxCalendar(binding.userId(), binding.accountId(), clock);
-                    if (!day.equals(calendar.date()) || calendar.openDay() == null) {
-                        log.warn("장마감 거래일 미확인 day={}", day);
-                        return;
-                    }
-                    if (!calendar.openDay()) return;
-                    openDay = true;
-                }
                 var requested = clock.instant();
                 if (!requested.isBefore(end)) break;
                 var balance = balances.get(binding.userId(), binding.accountId());

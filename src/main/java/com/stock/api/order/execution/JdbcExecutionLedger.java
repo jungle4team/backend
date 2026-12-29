@@ -25,7 +25,7 @@ import java.util.*;
 
 /** The live journal owns order identity. Neither WebSocket notices nor lookups can create orders. */
 final class JdbcExecutionLedger {
-    private record Mapping(UUID key, Order order, Long limit, boolean cancel, State state) {}
+    private record Mapping(UUID key, Order order, Long limit, boolean cancel, State state, String venue) {}
     private record Pending(UUID order, long sequence) {}
 
     private final JdbcTemplate db;
@@ -33,7 +33,7 @@ final class JdbcExecutionLedger {
     private final Scope scope;
     private final JdbcLiveActions journal;
     private static final String MAPPINGS = """
-            SELECT id, symbol, side, quantity, limit_price, broker_branch, broker_order_no, state, action_kind,
+            SELECT id, symbol, side, quantity, limit_price, venue, broker_branch, broker_order_no, state, action_kind,
                    (SELECT p.broker_order_no FROM live_orders p WHERE p.id=live_orders.original_id) AS original_no
               FROM live_orders WHERE account_id = ? AND trading_day = ?
                AND broker_branch IS NOT NULL AND broker_order_no IS NOT NULL
@@ -54,7 +54,7 @@ final class JdbcExecutionLedger {
         var order = new Order(id, Optional.ofNullable(rs.getString("original_no")), rs.getString("symbol"),
                 Side.valueOf(rs.getString("side")), rs.getLong("quantity"));
         return new Mapping(rs.getObject("id", UUID.class), order, rs.getObject("limit_price", Long.class),
-                "CANCEL".equals(rs.getString("action_kind")), State.valueOf(rs.getString("state")));
+                "CANCEL".equals(rs.getString("action_kind")), State.valueOf(rs.getString("state")), rs.getString("venue"));
     }
 
     static final class Unmapped extends IllegalArgumentException {
@@ -188,9 +188,9 @@ final class JdbcExecutionLedger {
             var order = new Order(id, Optional.ofNullable(entry.originalReference()).map(r -> r.orderNumber()),
                     entry.symbol(), entry.side(), entry.command().quantity());
             var row = rows.get(id);
-            if (row == null || !row.order().equals(order)) return unresolved(entry);
+            if (row == null || !row.order().equals(order) || !entry.command().venue().name().equals(row.exchange())) return unresolved(entry);
             // Check the locked order's notices first. confirmParent can advance the parent and publish an alert.
-            var mapped = new Mapping(entry.id(), order, null, entry.command() instanceof KisOrder.Cancel, entry.state());
+            var mapped = new Mapping(entry.id(), order, null, entry.command() instanceof KisOrder.Cancel, entry.state(), entry.command().venue().name());
             var history = read(mapped);
             var result = ExecutionReconciler.restore(history).accept(row);
             if (result.change() != ExecutionReconciler.Change.FIRST || !supportsRecovery(result, history))
@@ -231,7 +231,8 @@ final class JdbcExecutionLedger {
         if (parent == null || parent.rejected() > 0 || child.order().id().number().equals(ref.orderNumber())) return false;
         var mapped = require(parent.order());
         var local = journal.find(entry.userId(), change.original()).orElseThrow();
-        if (mapped.cancel() || !mapped.key().equals(local.id()) || !ref.equals(local.reference())) return false;
+        if (!mapped.venue().equals(parent.exchange()) || !mapped.venue().equals(child.exchange())
+                || mapped.cancel() || !mapped.key().equals(local.id()) || !ref.equals(local.reference())) return false;
         if (child.rejected() == 0) {
             // The parent may have advanced independently after dispatch. Never infer the baseline at recovery.
             Long before = db.queryForObject("""
@@ -263,7 +264,7 @@ final class JdbcExecutionLedger {
                 index.put(id, item);
                 var row = rows.get(id);
                 if (row == null) missing.add(id);
-                else if (!item.order().equals(row.order()) || item.cancel() && row.filled() > 0)
+                else if (!item.venue().equals(row.exchange()) || !item.order().equals(row.order()) || item.cancel() && row.filled() > 0)
                     throw new IllegalStateException("Conflicting daily lookup");
             }
             if (!missing.isEmpty()) return new Report(Map.of(), Set.copyOf(missing));
@@ -290,10 +291,10 @@ final class JdbcExecutionLedger {
 
     private ExecutionReconciler.History read(Mapping item) {
         var latest = db.query("""
-                SELECT filled, remaining, canceled, rejected FROM live_executions
+                SELECT filled, remaining, canceled, rejected, filled_amount_krw FROM live_executions
                 WHERE order_id = ? ORDER BY sequence_no DESC LIMIT 1
                 """, (rs, i) -> new Snapshot(item.order(), rs.getLong("filled"), rs.getLong("remaining"),
-                rs.getLong("canceled"), rs.getLong("rejected")), item.key());
+                rs.getLong("canceled"), rs.getLong("rejected"), item.venue(), rs.getObject("filled_amount_krw", Long.class)), item.key());
         var confirmed = latest.isEmpty() ? null : latest.getFirst();
         boolean consistent = switch (item.state()) {
             case SUBMITTING, UNKNOWN -> confirmed == null;
@@ -311,10 +312,10 @@ final class JdbcExecutionLedger {
 
     private void append(Mapping item, Snapshot row, Alert alert) {
         db.update("""
-                INSERT INTO live_executions(order_id, filled, remaining, canceled, rejected, state, alert_kind)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO live_executions(order_id, filled, remaining, canceled, rejected, state, alert_kind, filled_amount_krw)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, item.key(), row.filled(), row.remaining(), row.canceled(), row.rejected(),
-                row.state().name(), alert == null ? null : alert.key().kind().name());
+                row.state().name(), alert == null ? null : alert.key().kind().name(), row.filledAmountKrw());
         if (db.update("UPDATE live_orders SET state = ? WHERE id = ? AND state = ?",
                 row.state().name(), item.key(), item.state().name()) != 1)
             throw new IllegalStateException("Live order changed during reconciliation");

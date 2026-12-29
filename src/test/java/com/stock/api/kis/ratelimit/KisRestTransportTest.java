@@ -129,6 +129,11 @@ class KisRestTransportTest {
         checkCooldown();
     }
 
+    @Test void ledgerThroughputLimitAlsoCoolsDownWithoutResubmitting() {
+        respond(200, "{\"rt_cd\":\"1\",\"msg_cd\":\"EGW00215\"}");
+        checkCooldown();
+    }
+
     private void checkCooldown() {
         var failed = transport.send(http, json, order, ORDER, WAIT);
         assertInstanceOf(RateLimited.class, failure(failed));

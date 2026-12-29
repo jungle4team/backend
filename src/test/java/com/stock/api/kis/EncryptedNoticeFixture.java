@@ -16,6 +16,10 @@ public final class EncryptedNoticeFixture {
     private EncryptedNoticeFixture() {}
 
     public static void deliver(KisExecutionSession session, Clock clock, String row) throws Exception {
+        deliver(session, clock, row, "Y");
+    }
+
+    public static void deliver(KisExecutionSession session, Clock clock, String row, String ackFlag) throws Exception {
         var done = new CompletableFuture<Void>();
         var observed = spy(session);
         doAnswer(call -> {
@@ -32,9 +36,9 @@ public final class EncryptedNoticeFixture {
         try (var feed = new KisExecutionFeed("demo-user", observed, () -> true, clock)) {
             feed.subscription("test", 0);
             feed.ack(new ObjectMapper().readTree("""
-                    {"header":{"tr_id":"H0STCNI0","tr_key":"demo-user","encrypt":"Y"},
+                    {"header":{"tr_id":"H0STCNI0","tr_key":"demo-user","encrypt":"%s"},
                      "body":{"rt_cd":"0","msg_cd":"OPSP0000","output":{"key":"%s","iv":"%s"}}}
-                    """.formatted(key,iv)));
+                    """.formatted(ackFlag,key,iv)));
             var cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
             cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8),"AES"),
                     new IvParameterSpec(iv.getBytes(StandardCharsets.UTF_8)));

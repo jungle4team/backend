@@ -46,7 +46,19 @@ public final class ExecutionRecovery implements AutoCloseable {
     public record Alert(EventKey key, String symbol, State state, long remaining) {}
 
     /** Missing tracked orders defer this entire batch. Retry from page one, never infer cancellation. */
-    public record Report(Map<Id, ExecutionReconciler.Result> results, Set<Id> missing) {}
+    public record Report(Map<Id, ExecutionReconciler.Result> results, Set<Id> missing) {
+        /** Missing private notices are expected during fallback. Missing daily rows are not. */
+        public boolean complete() {
+            return missing.isEmpty() && results.values().stream().allMatch(result ->
+                    result.confirmed().isPresent() && switch (result.change()) {
+                        case FIRST, ADVANCED, DUPLICATE -> true;
+                        default -> false;
+                    } && switch (result.coverage()) {
+                        case MATCHED, POSSIBLE_MISSING_NOTICE -> true;
+                        default -> false;
+                    });
+        }
+    }
 
     private static final int MAX_PAGES = 100;
     private final Scope scope;

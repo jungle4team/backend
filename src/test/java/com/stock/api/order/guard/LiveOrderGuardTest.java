@@ -52,6 +52,28 @@ class LiveOrderGuardTest implements Checks, LiveOrderJournal, LiveOrderSender {
     private final AtomicInteger reservations = new AtomicInteger();
     private final LiveOrderGuard guard = guard(this);
 
+    private boolean manual;
+    @Override public boolean manualLimits() { return manual; }
+    private int snapshots, evaluations;
+    @Override public java.util.function.Supplier<Market> prepareMarket(long user, BrokerAccount account, MarketKey key, long price) {
+        snapshots++;
+        return () -> { evaluations++; return market(user, account, key, price); };
+    }
+
+    @ParameterizedTest @ValueSource(booleans={true,false})
+    void manualUsesOneSnapshotAndRechecksAtDispatch(boolean expires) {
+        manual = true;
+        var buy = new LimitOrder(key, "005930", DAY, Side.BUY, 100, 1);
+        var draft = draft(buy);
+        if (expires) {
+            duringRead = () -> now = now.plusSeconds(3);
+            assertThrows(IllegalStateException.class, () -> guard.submit(1,draft,buy,true));
+        } else assertInstanceOf(Accepted.class, guard.submit(1,draft,buy,true));
+        assertEquals(1,snapshots);
+        assertEquals(2,evaluations);
+        assertEquals(expires ? 0 : 1,sends.get());
+    }
+
     private LiveOrderGuard guard(Checks source) {
         return new LiveOrderGuard(clock, Duration.ofSeconds(3), source, (user, account, market, price) -> {
             reads.incrementAndGet();
