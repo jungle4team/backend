@@ -74,6 +74,10 @@ class KisOrderFlowTest {
                 public ManualStatus manualLimit(long user, MarketKey key) {
                     return eligible(user, key) ? ManualStatus.READY : ManualStatus.WRONG_VIEW;
                 }
+                public Optional<com.stock.api.market.stream.MarketEvent.Book> selectedBook(AccountSession login, MarketKey key) {
+                    return eligible(login.userId(), key)
+                            ? Optional.of(LimitReferenceControllerTest.book(key, NOW, 70100, 70000)) : Optional.empty();
+                }
             };
         }
 
@@ -1861,6 +1865,78 @@ class KisOrderFlowTest {
                 .andExpect(jsonPath("$.data.instrument.permitted").value(false))
                 .andExpect(jsonPath("$.data.instrument.maxQuantity").value(0));
         assertTrue(kis.requests.isEmpty());
+    }
+
+    @Test void referenceReadsOnlyLocalPermissionsAndSelectedBookWithoutOrderOrIdleRefresh() throws Exception {
+        allowInstrument();
+        var timer = new java.util.concurrent.atomic.AtomicLong();
+        var session = new MockHttpSession();
+        session.setAttribute(AccountSession.ATTRIBUTE, new AccountSession(owner, true, timer::get));
+        timer.set(Duration.ofMinutes(29).toNanos());
+        String path = "/api/accounts/" + account.id() + "/limit-reference?symbol=0001A0&quantity=1";
+        String query = path + "&side=BUY&venue=SESSION";
+        mvc.perform(get(query)).andExpect(status().isUnauthorized());
+        mvc.perform(get(query).session(session))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.data.reason").value("READY"))
+                .andExpect(jsonPath("$.data.accountId").value(account.id()))
+                .andExpect(jsonPath("$.data.venue").value("KRX"))
+                .andExpect(jsonPath("$.data.limitPriceKrw").value(70100))
+                .andExpect(jsonPath("$.data.quotedAt").value(NOW.toString()))
+                .andExpect(jsonPath("$.data.expiresAt").value(NOW.plusSeconds(3).toString()));
+        mvc.perform(get(path + "&side=SELL&venue=KRX").session(session))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.limitPriceKrw").value(70000));
+        mvc.perform(get(path + "&side=BUY&venue=NXT").session(session))
+                .andExpect(jsonPath("$.data.reason").value("OUTSIDE_SESSION"))
+                .andExpect(jsonPath("$.data.limitPriceKrw").doesNotExist());
+        mvc.perform(get(query.replace("0001A0","010140")).session(session))
+                .andExpect(jsonPath("$.data.reason").value("NOT_PERMITTED"))
+                .andExpect(jsonPath("$.data.limitPriceKrw").doesNotExist());
+        mvc.perform(get(query.replace("quantity=1","quantity=101")).session(session))
+                .andExpect(jsonPath("$.data.reason").value("QUANTITY_LIMIT"));
+        mvc.perform(get(query.replace("/" + account.id() + "/", "/999999999/")).session(session))
+                .andExpect(status().isNotFound());
+        for (var invalid : List.of(query + "&quantity=2", query + "&side=SELL", query + "&venue=KRX",
+                query.replace("SESSION","SOR"), query.replace("SESSION","INTEGRATED"),
+                query.replace("quantity=1","quantity=0"), query.replace("0001A0",""), path)) {
+            mvc.perform(get(invalid).session(session)).andExpect(status().isBadRequest());
+        }
+        timer.set(Duration.ofMinutes(30).toNanos());
+        mvc.perform(get(query).session(session)).andExpect(jsonPath("$.data.reason").value("NOT_PERMITTED"))
+                .andExpect(jsonPath("$.data.limitPriceKrw").doesNotExist());
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM live_orders WHERE user_id=?", Integer.class, owner));
+        assertTrue(kis.requests.isEmpty());
+    }
+
+    @Test
+    @org.springframework.test.annotation.DirtiesContext
+    void suggestedPriceCanOnlyCreateAReviewedLimitThroughExistingDraftChecks() throws Exception {
+        allowInstrument();
+        var login = new AccountSession(owner, true);
+        var session = new MockHttpSession();
+        session.setAttribute(AccountSession.ATTRIBUTE, login);
+        String base = "/api/accounts/" + account.id();
+        String query = base + "/limit-reference?symbol=0001A0&quantity=1&side=BUY&venue=KRX";
+        var result = mvc.perform(get(query).session(session)).andExpect(status().isOk()).andReturn();
+        var value = json.readTree(result.getResponse().getContentAsString()).get("data");
+        assertTrue(kis.requests.isEmpty());
+        var draft = new LiveOrderController.Terms(UUID.randomUUID(), LocalDate.parse(value.get("tradingDay").asString()),
+                LiveOrderController.Kind.LIMIT, value.get("symbol").asString(), Side.valueOf(value.get("side").asString()),
+                value.get("quantity").asLong(), value.get("limitPriceKrw").asLong(), null,
+                MarketKey.Venue.valueOf(value.get("venue").asString()));
+        var request = post(base + "/live-orders/drafts").session(session).header("X-CSRF-TOKEN",login.csrfToken())
+                .contentType("application/json").content(json.writeValueAsString(draft));
+        db.update("UPDATE live_trading_permissions SET locked=true WHERE user_id=?",owner);
+        mvc.perform(request).andExpect(status().isForbidden());
+        assertTrue(kis.requests.isEmpty());
+        db.update("UPDATE live_trading_permissions SET locked=false WHERE user_id=?",owner);
+        openDayAndPrice();
+        kis.reply(PORTFOLIO);
+        mvc.perform(request).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.state").value("DRAFT"))
+                .andExpect(jsonPath("$.data.review.terms.venue").value("KRX"))
+                .andExpect(jsonPath("$.data.review.terms.limitPrice").value(70100));
+        assertFalse(kis.requests.stream().anyMatch(call -> call.startsWith("POST ")));
     }
 
     @Test void instrumentStatusRejectsPartialInvalidAndAmbiguousSelections() throws Exception {

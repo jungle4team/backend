@@ -21,6 +21,12 @@ class AccountOpenApi {
                 protectedOperation(trading.getGet());
                 error(trading.getGet(), "400", "종목 코드와 거래소는 올바른 형식으로 함께 지정해야 함");
             }
+            var reference = api.getPaths().get("/api/accounts/{accountId}/limit-reference");
+            if (reference != null && reference.getGet() != null) {
+                protectedOperation(reference.getGet());
+                error(reference.getGet(), "400", "계좌, 종목, 매매 방향, 거래소 선택 또는 수량 오류");
+                error(reference.getGet(), "404", "본인의 단일 활성 계좌와 일치하지 않음");
+            }
             var accounts = api.getPaths().get("/api/accounts");
             if (accounts != null && accounts.getGet() != null) {
                 protectedOperation(accounts.getGet());

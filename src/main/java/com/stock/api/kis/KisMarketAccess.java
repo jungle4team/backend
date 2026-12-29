@@ -1,9 +1,11 @@
 package com.stock.api.kis;
 
 import com.stock.api.auth.AccountMarketHandshake.Member;
+import com.stock.api.auth.AccountSession;
 import com.stock.api.market.candle.JdbcCandleStore;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.recovery.MarketRecovery;
+import com.stock.api.market.stream.MarketEvent;
 import com.stock.api.market.web.MarketAccess;
 import java.security.Principal;
 import java.time.LocalDate;
@@ -44,10 +46,11 @@ final class KisMarketAccess implements MarketAccess, LiveMarketHealth, AutoClose
 
     /** Account ownership is checked by the order service. Another viewer's selection is not sufficient.
      * Keep the selected lease and the health check under the same provider lock. */
-    private KisChartSubscription selectedChart(long userId, MarketKey key) {
+    private KisChartSubscription selectedChart(long userId, MarketKey key, AccountSession login) {
         for (var viewer : viewers.values()) {
             var chart = viewer.chart;
             if (viewer.feed == feed && viewer.member.userId() == userId && viewer.valid()
+                    && (login == null || viewer.member.belongsTo(login))
                     && chart != null && chart.holdsSelectedBook(key)) return chart;
         }
         return null;
@@ -56,7 +59,7 @@ final class KisMarketAccess implements MarketAccess, LiveMarketHealth, AutoClose
     @Override public synchronized boolean eligible(long userId, MarketKey key) {
         if (closed || feed == null || !feed.active()) return false;
         synchronized (feed.provider) {
-            var chart = selectedChart(userId, key);
+            var chart = selectedChart(userId, key, null);
             return chart != null && chart.displays(key) && feed.provider.eligible(key)
                     && chart.freshTick(key, feed.provider.clock().instant(), 3000).isPresent();
         }
@@ -65,12 +68,21 @@ final class KisMarketAccess implements MarketAccess, LiveMarketHealth, AutoClose
     @Override public synchronized ManualStatus manualLimit(long userId, MarketKey key) {
         if (closed || feed == null || !feed.active()) return ManualStatus.DISCONNECTED;
         synchronized (feed.provider) {
-            var chart = selectedChart(userId, key);
+            var chart = selectedChart(userId, key, null);
             if (chart == null) return ManualStatus.WRONG_VIEW;
             var status = feed.provider.manualLimit(key);
             if (status != ManualStatus.READY) return status;
             // The slot can be healthy while the tab's cached event is stale or from a prior generation.
             return chart.displays(key) ? ManualStatus.READY : ManualStatus.BOOK_STALE;
+        }
+    }
+
+    @Override public synchronized Optional<MarketEvent.Book> selectedBook(AccountSession login, MarketKey key) {
+        if (closed || feed == null || !feed.active()) return Optional.empty();
+        synchronized (feed.provider) {
+            var chart = selectedChart(login.userId(), key, login);
+            if (chart == null || feed.provider.manualLimit(key) != ManualStatus.READY) return Optional.empty();
+            return chart.view().book();
         }
     }
 

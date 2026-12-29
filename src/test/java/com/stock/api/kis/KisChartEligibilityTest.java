@@ -1,6 +1,7 @@
 package com.stock.api.kis;
 
 import com.stock.api.auth.AccountMarketHandshake.Member;
+import com.stock.api.auth.AccountSession;
 import com.stock.api.kis.KisChartSubscription.BookState;
 import com.stock.api.market.candle.JdbcCandleStore;
 import com.stock.api.market.model.MarketKey;
@@ -30,7 +31,13 @@ class KisChartEligibilityTest {
         when(candles.source()).thenReturn(MarketDataProvider.Source.LIVE);
         try (var access = new KisMarketAccess(grant, client, candles, event -> {}, Optional.empty())) {
             var a = access.authorize(member(11)).orElseThrow();
-            var b = access.authorize(member(12)).orElseThrow();
+            var principal = member(12);
+            var login = mock(AccountSession.class);
+            when(login.userId()).thenReturn(12L);
+            when(principal.belongsTo(login)).thenReturn(true);
+            var otherLogin = mock(AccountSession.class);
+            when(otherLogin.userId()).thenReturn(12L);
+            var b = access.authorize(principal).orElseThrow();
             var market = new MarketKey("000660", MarketKey.Venue.KRX, a.tradingDay());
             try (var rejected = a.openChart().apply(market)) {
                 uplink.acknowledgeHynix(true);
@@ -42,6 +49,9 @@ class KisChartEligibilityTest {
                     uplink.book();
                     assertEquals(BookState.READY, accepted.view().state());
                     assertTrue(access.eligible(12, market));
+                    assertEquals(101, access.selectedBook(login, market).orElseThrow().book().asks().getFirst().price());
+                    assertTrue(access.selectedBook(otherLogin, market).isEmpty());
+                    assertTrue(access.selectedBook(login, new MarketKey("000660", MarketKey.Venue.NXT, a.tradingDay())).isEmpty());
                     assertEquals(LiveMarketHealth.ManualStatus.READY, access.manualLimit(12, market));
                     assertEquals(LiveMarketHealth.ManualStatus.WRONG_VIEW, access.manualLimit(11, market));
                     assertEquals(BookState.REJECTED, rejected.view().state());
@@ -49,6 +59,7 @@ class KisChartEligibilityTest {
                     assertFalse(access.eligible(11, market), "B's shared book cannot authorize A");
 
                     uplink.book(0);
+                    assertTrue(access.selectedBook(login, market).isEmpty());
                     assertEquals(LiveMarketHealth.ManualStatus.BOOK_EMPTY, access.manualLimit(12, market));
                     assertEquals(LiveMarketHealth.ManualStatus.WRONG_VIEW, access.manualLimit(11, market));
                     assertFalse(access.eligible(12, market));
@@ -60,6 +71,7 @@ class KisChartEligibilityTest {
                 }
                 assertTrue(access.eligible(11, market));
                 assertFalse(access.eligible(12, market));
+                assertTrue(access.selectedBook(login, market).isEmpty());
                 assertEquals(LiveMarketHealth.ManualStatus.WRONG_VIEW, access.manualLimit(12, market));
             }
             assertFalse(access.eligible(11, market));

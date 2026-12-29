@@ -24,6 +24,7 @@
 
 | 메서드와 상대 경로 | 동작 |
 | --- | --- |
+| [`GET /limit-reference?symbol=005930&side=BUY&quantity=1&venue=KRX`](voice-limit-reference.md) | 현재 로그인 세션의 차트에서 지정가 후보를 읽는다. 주문 초안 생성과 제출은 별도다. |
 | `GET /order-capacity?symbol=005930&limitPriceKrw=70000` | `buyableAmountKrw`와 `buyableQuantity`는 시장가 기준이다. 지정가를 주면 `limitReference`에 해당 가격의 금액과 수량도 온다. `sellableQuantity`는 매도 가능 수량이다. |
 | `POST /live-orders/drafts` | 주문 조건을 보내고 `data.review` 전체와 `data.state`를 받는다. |
 | `POST /live-orders/{id}/submit` | 사용자의 최종 확인 후 원본 `data.review`를 `review`에 그대로 담고 `confirmed`를 true로 보낸다. |

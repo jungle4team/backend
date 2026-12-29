@@ -32,6 +32,7 @@ public final class AccountMarketHandshake extends DefaultHandshakeHandler implem
 
         @Override public String getName() { return "market-member"; }
         public long userId() { return login.userId(); }
+        public boolean belongsTo(AccountSession current) { return login == current && valid(); }
 
         public boolean permits(long accountId) { return account == null || account == accountId; }
 

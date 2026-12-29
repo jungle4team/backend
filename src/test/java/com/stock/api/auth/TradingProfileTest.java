@@ -15,6 +15,7 @@ class TradingProfileTest {
     @ParameterizedTest
     @CsvSource({
             "local,              true,  true,  true",
+            "local+google,       true,  true,  true",
             "local+google,       false, true,  false",
             "local+mock-orders,  true,  true,  false",
             "google,             true,  false, false",
@@ -37,6 +38,7 @@ class TradingProfileTest {
         assertEquals(accounts, controllers.contains("com.stock.api.account.OrderCapacityController"));
         assertEquals(accounts, controllers.contains("com.stock.api.order.OrderHistoryController"));
         assertEquals(dispatch, controllers.contains(LiveOrderController.class.getName()));
+        assertEquals(dispatch, controllers.contains(LimitReferenceController.class.getName()));
         assertEquals(dispatch, controllers.contains(LiveRecoveryController.class.getName()));
     }
 }
