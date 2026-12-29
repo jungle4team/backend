@@ -107,6 +107,12 @@ final class KisReadSession {
         return new BuyingPower(symbol, amount, quantity, reference);
     }
 
+    KisReadRequest.CashQuote cashQuote(String symbol, Long limit) {
+        var row = singleOutput(gateway.buyableAmount(input, token, symbol, limit));
+        return new KisReadRequest.CashQuote(buyableCash(row), availableQuantity(row, "nrcvb_buy_qty"),
+                decimal(row, "ord_psbl_cash"), availableQuantity(row, "psbl_qty_calc_unpr"));
+    }
+
     private BigDecimal buyableCash(JsonNode output) {
         BigDecimal amount = decimal(output, "nrcvb_buy_amt");
         if (amount.signum() < 0) throw invalid();

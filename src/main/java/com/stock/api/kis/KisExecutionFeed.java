@@ -59,7 +59,9 @@ final class KisExecutionFeed implements AutoCloseable {
     void ack(JsonNode message) {
         if (!pending || !current() || !htsId.equals(message.at("/header/tr_key").asString(""))) return;
         pending = false;
-        if (!"Y".equals(message.at("/header/encrypt").asString(""))
+        // Only the subscription response may be plain JSON. KisFrames requires encrypted private data.
+        String flag = message.at("/header/encrypt").asString("");
+        if (!("N".equals(flag) || "Y".equals(flag))
                 || !"0".equals(message.at("/body/rt_cd").asString(""))
                 || !"OPSP0000".equals(message.at("/body/msg_cd").asString(""))) return;
         var key = message.at("/body/output/key").asString("").getBytes(StandardCharsets.UTF_8);

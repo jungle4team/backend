@@ -1,0 +1,72 @@
+# KRX 실전 주문과 개인 체결 알림 연동
+
+이 문서의 경로는 로그인·필수 동의가 완료된 로컬 실전 연동 환경에서 사용한다. `prod`, `demo`, `mock-orders`에서는 실전 주문과 개인 SSE 경로가 비활성화된다. [활성화 조건](after27-integration.md)과 [시세 구독 규격](market-websocket.md)을 함께 확인한다. 아래 예시 값은 모두 테스트용이다.
+
+## 연결과 계좌 범위
+
+- 탭에서 같은 출처의 `/ws/market`에 연결해 `{"type":"subscribe","symbol":"005930","venue":"KRX"}`를 보낸다. 계좌 ID나 한투 키를 이 요청에 담지 않는다.
+- `subscribed.data.latestTrade`가 있으면 `receivedAt`, `freshness`, `tick`을 초기 표시용으로 사용한다. 없으면 다음 `trade`를 기다린다. 초기값은 분봉 거래량에 더하지 않는다. 호가와 체결은 현재 `revision`, 종목, 거래소, 거래일이 일치할 때만 표시한다.
+- 시세의 `trade`는 시장 체결이다. 내 계좌의 체결은 아래 SSE와 주문 상세로 확인한다. 서버가 공통 시세 키와 회원별 개인 체결통보 연결을 분리한다. 다른 회원이 구독한 호가만으로 내 주문을 승인할 수 없다. SSE만 연결하면 한투 구독이 시작되지 않는다. 마지막 인증 시세 연결이 닫히면 개인 통보 수신도 종료될 수 있다.
+- REST와 SSE는 `/api/accounts/{accountId}`를 공통 경로로 쓴다. `accountId`는 서비스 내부 계좌 ID다. 세션 쿠키를 전송하고 POST에는 `X-CSRF-TOKEN`을 포함한다. 계좌를 바꾸거나 로그아웃하면 기존 EventSource와 이전 계좌의 대기 중인 요청을 정리한다.
+
+## 주문 확인
+
+| 메서드와 상대 경로 | 동작 |
+| --- | --- |
+| `GET /order-capacity?symbol=005930&limitPriceKrw=70000` | `buyableAmountKrw`와 `buyableQuantity`는 시장가 기준이다. 지정가를 주면 `limitReference`에 해당 가격의 금액과 수량도 온다. `sellableQuantity`는 매도 가능 수량이다. |
+| `POST /live-orders/drafts` | 주문 조건을 보내고 `data.review` 전체와 `data.state`를 받는다. |
+| `POST /live-orders/{id}/submit` | 사용자의 최종 확인 후 원본 `data.review`를 `review`에 그대로 담고 `confirmed`를 true로 보낸다. |
+| `GET /live-orders/{id}` | 저장된 `data.review`와 `data.state`를 읽는다. 한투로 주문을 보내지 않는다. |
+| `POST /live-orders/{id}/recover` | 접수 불명 주문을 본문 없이 대조한다. [접수 복구 조건](live-receipt-recovery.md)을 따른다. |
+| `GET /orders/today`, `GET /balance` | 당일 주문 내역 및 잔고를 갱신한다. 한투 조회를 유발하므로 같은 계좌의 연속 알림은 묶어서 처리한다. |
+
+신규 지정가 초안 예시
+
+```json
+{
+  "clientOrderId": "b373d32b-11c1-4cc0-9080-a625eedfd003",
+  "tradingDay": "2026-12-24",
+  "kind": "LIMIT",
+  "symbol": "005930",
+  "side": "BUY",
+  "quantity": 1,
+  "limitPrice": 70000
+}
+```
+
+- `clientOrderId`는 요청별 UUID다. 주문 상세와 제출에 쓰는 `id`는 서버가 반환한 `review.id`이며 SSE의 `orderId`와 같다. 정정·취소의 `originalClientOrderId`에는 원주문을 생성한 클라이언트 UUID를 쓴다.
+- `review`에는 `id`, `accountId`, `terms`, `riskPrice`, `expiresAt`, `estimatedPrice`, `expectedAmount`, `projectedWeightPercent`가 있다. 예상 금액과 실제 체결 대금은 다를 수 있다. 미확인 값은 0으로 표시하지 않는다.
+- 빈 가격을 1원으로 채우지 않는다. 초안은 당일 가격 범위, 권한, 호가 단위를 확인한다. 제출 시 서버가 장 상태·시세·한도·잔고를 다시 확인한다. 수동 신규 지정가는 최근 체결이 뜸해도 체결 채널이 동기화되고 유효한 양방향 호가가 3초 이내라면 검증을 계속할 수 있다. 이 기준을 시장가·정정·취소에 적용하지 않는다.
+- 시장가 가능량이 0이면 원칙적으로 매수를 막는다. 직접 확인한 신규 지정가 1주만 상한가 기준의 0주인지, 두 응답의 현금과 미수 없는 금액이 충분한지, 지정가 산정 단가가 일치하고 가능량이 1주 이상인지 서버가 대조한다. 프론트는 시장가 수량만 보고 지정가 검토를 막거나 주문 수량을 자동 보정하지 않는다. 지정가 참고 수량이 1주라고 승인된 것으로 표시하지 않는다.
+
+## SSE와 재연결
+
+1. `GET /live-notifications`로 최근 100건을 읽는다. `data`는 최신순 배열이다. 이전 페이지는 `?before={최소 id}`로 받는다.
+2. `GET /live-notifications/stream?after={최대 id}`에 EventSource를 연결하고 `live-notification` 이벤트를 구독한다. 최초 목록이 비면 0을 쓴다. 연결이 잠시 끊기면 브라우저가 보낸 `Last-Event-ID`가 쿼리보다 우선한다. 새 객체를 만들 때는 해당 계좌에서 처리한 마지막 ID를 쓴다.
+3. 아래 이벤트의 `data`는 알림 객체 하나다. REST 응답의 `data` 래퍼가 없다. 계좌별로 SSE ID를 중복 제거하고 `orderId`로 주문 상세를 다시 읽는다. 동시 요청이 있다면 완료 후 최신 상태를 한 번 더 확인한다. 늦게 도착한 응답으로 완료 상태를 되돌리지 않는다.
+4. 읽음 처리는 `POST /live-notifications/{id}/read`로 요청한다. 성공 시 204다. 세션이 만료되면 재로그인하고 계좌 권한을 다시 확인한다.
+
+```text
+id: 42
+event: live-notification
+data: {"id":42,"orderId":"6c958edf-c5c2-4b20-a7fb-4279aaae9c08","symbol":"005930","kind":"FILL","cumulative":1,"createdAt":"2026-12-24T01:00:02Z","readAt":null}
+
+```
+
+`FILL`은 누적 체결 수량, `REJECTION`은 누적 거부 수량이다. 전송 전 차단은 거부 수량이 0일 수 있다. 누계는 합산하지 않는다. 체결가·세금·수수료는 이 이벤트에 없다. `createdAt`은 알림 기록 시각이다. SSE는 약 1초마다 서버 DB에 커밋된 알림을 읽는다. 한투 REST를 매초 호출하지 않는다.
+
+## 상태와 오류
+
+| 결과 | 화면 처리 |
+| --- | --- |
+| `DRAFT` | 검토 단계. 조건을 바꾸면 새 초안을 요청한다. |
+| `SUBMITTING`, `UNKNOWN`, 409 `OUTCOME_UNKNOWN`, 전송 중 연결 유실 | 재전송을 막고 기존 주문 ID로 조회한다. 대조 결과의 `manualReviewRequired`가 true면 별도 확인이 필요하다. |
+| `OPEN`, `PARTIALLY_FILLED` | 접수·부분 체결로 표시한다. 재연결 시 미완료 주문을 다시 읽는다. |
+| `FILLED`, `CANCELED`, `REJECTED` | 해당 주문의 최종 상태를 반영한다. 취소와 접수는 별도 SSE 이벤트가 보장되지 않는다. |
+| 409 `KRX_LIMIT`, `KRX_PRICE`, `KRX_CALENDAR`, `KRX_SESSION`, `KRX_BOOK_TIME`, `KRX_TIME`, `KRX_STALE` | 전송 전 차단. 가격·거래일·장 상태와 데이터 시각을 확인한다. |
+| 409 `KRX_DISCONNECTED`, `KRX_WRONG_VIEW`, `KRX_TRADE_UNSAFE`, `KRX_BOOK_STALE`, `KRX_BOOK_EMPTY` | 본인 차트의 종목과 거래소를 확인하고 시세 복구를 기다린다. |
+| 409 `VI_ACTIVE`, `VI_UNCONFIRMED`, `ORDER_UNAVAILABLE` | 서버 메시지와 기존 주문 상태를 확인한다. 다른 주문 유형으로 자동 전환하지 않는다. |
+| 403 `ORDER_LOCKED` | 다시 인증한다. |
+| 503 또는 시간 초과 | 조회는 간격을 늘려 재시도한다. 제출 결과가 불명확하면 기존 주문을 확인한다. |
+
+일반 오류 본문은 `status`, `code`, `message`로 구성된다. 서버가 주문을 자동 재전송하지 않으므로 프론트에서도 제출 요청에 자동 재시도를 설정하지 않는다.

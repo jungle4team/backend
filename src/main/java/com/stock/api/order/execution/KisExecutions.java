@@ -140,10 +140,9 @@ public final class KisExecutions {
                 long filled = amount(field(row, "tot_ccld_qty"));
                 long remaining = amount(field(row, "rmn_qty"));
                 long rejected = amount(field(row, "rjct_qty"));
-                long canceled = amount(field(row, "cnc_cfrm_qty"));
-                String flag = field(row, "cncl_yn");
-                // Ambiguous rows cannot supply a safe executable balance.
-                require(flag.equals(canceled > 0 ? "Y" : "N"));
+                var cancellation = cancellation(row);
+                long canceled = cancellation.quantity();
+                require(cancellation.flagged() == (canceled > 0));
                 var snapshot = new Snapshot(order, filled, remaining, canceled, rejected);
                 var previous = result.putIfAbsent(order.id(), snapshot);
                 require(previous == null || previous.equals(snapshot));
@@ -153,6 +152,24 @@ public final class KisExecutions {
             // JSON/date/number exceptions can include the original response.
             throw invalid();
         }
+    }
+
+    public record Cancellation(long quantity, boolean flagged) {}
+
+    /** TTTC0081R has two spellings. A blank flag is only safe with an explicit zero count. */
+    public static Cancellation cancellation(JsonNode row) {
+        String current = "cncl_cfrm_qty", legacy = "cnc_cfrm_qty";
+        long count = amount(field(row, row.has(current) ? current : legacy));
+        if (row.has(current) && row.has(legacy)) require(count == amount(field(row, legacy)));
+        String flag = field(row, "cncl_yn");
+        return switch (flag) {
+            case "Y" -> new Cancellation(count, true);
+            case "", "N" -> {
+                require(count == 0);
+                yield new Cancellation(0, false);
+            }
+            default -> throw invalid();
+        };
     }
 
     private static Order order(Scope scope, String branch, String number, String original,

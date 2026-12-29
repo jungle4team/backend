@@ -20,6 +20,7 @@ final class KisChartRegistry {
     private final Map<SubscriptionKey, Set<KisChartSubscription>> waiting = new HashMap<>();
     // One send per shared live book. Queued and disconnected channels have no send time.
     private final Map<SubscriptionKey, Long> bookSentAt = new HashMap<>();
+    private final Map<SubscriptionKey, MarketEvent.Trade> ticks = new HashMap<>();
     private record CachedBook(MarketEvent.Book event, long seenAt) {}
     private final Map<SubscriptionKey, CachedBook> latest = new HashMap<>();
 
@@ -86,9 +87,28 @@ final class KisChartRegistry {
         for (var chart : candidates(event.key())) chart.onBook(event.key());
     }
 
+    void trade(MarketEvent.Trade event) {
+        var key = event.key();
+        var old = ticks.get(key);
+        if (old != null && old.generation() > event.generation()) return;
+        if (event.status().freshness() != Freshness.FRESH) {
+            if (event.status().freshness() != Freshness.STALE) ticks.remove(key);
+            return;
+        }
+        if (old != null && old.generation() == event.generation()
+                && (event.tick().time().isBefore(old.tick().time())
+                    || event.tick().cumulativeVolume() <= old.tick().cumulativeVolume())) return;
+        ticks.put(key, event);
+    }
+
+    Optional<MarketEvent.Trade> latestTick(Lease lease) {
+        return Optional.ofNullable(ticks.get(lease.key())).filter(e -> lease.isCurrent(e.generation()));
+    }
+
     void forget(SubscriptionKey key) {
         bookSentAt.remove(key);
         latest.remove(key);
+        ticks.remove(key);
     }
 
     Optional<MarketEvent.Book> latestBook(Lease lease) {
@@ -110,5 +130,6 @@ final class KisChartRegistry {
         List.copyOf(charts).forEach(KisChartSubscription::close);
         bookSentAt.clear();
         latest.clear();
+        ticks.clear();
     }
 }

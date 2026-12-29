@@ -402,12 +402,16 @@ class KisMarketProviderTest {
     }
 
     private void sendTrade(Venue venue, long volume) {
+        sendTrade(venue, volume, "090001");
+    }
+
+    private void sendTrade(Venue venue, long volume, String time) {
         String tr = switch (venue) {
             case KRX -> "H0STCNT0";
             case NXT -> "H0NXCNT0";
             case INTEGRATED -> "H0UNCNT0";
         };
-        peers.getLast().onText(sockets.getLast(), frame("005930", true, volume).replace("H0STCNT0", tr), true);
+        peers.getLast().onText(sockets.getLast(), frame("005930", true, volume).replace("090001", time).replace("H0STCNT0", tr), true);
     }
 
     @Test void pairsOnlyMatchingSymbolAndVenueEvenBeforeBookAck() {
@@ -690,6 +694,59 @@ class KisMarketProviderTest {
             assertEquals(BookState.READY, chart.view().state());
         }
         return chart;
+    }
+
+    @Test void manualLimitCanUseFreshBookButCannotUseHaltRecoveryOrAnOldBook() {
+        var chart = chart(5);
+        var ready = LiveMarketHealth.ManualStatus.READY;
+        // Baseline complete, no first print yet. The automatic route stays locked.
+        assertEquals(ready,feed.manualLimit(SAMSUNG));
+        assertFalse(feed.eligible(SAMSUNG));
+        assertNotEquals(ready,feed.manualLimit(key(Venue.INTEGRATED,Channel.TRADE).market()));
+        assertNotEquals(ready,feed.manualLimit(second.market()));
+        currentFrame(true,101);
+        currentFrame(false,0);
+        assertTrue(feed.eligible(SAMSUNG));
+        advance(3000);
+        assertEquals(LiveMarketHealth.ManualStatus.BOOK_STALE,feed.manualLimit(SAMSUNG));
+        advance(8000);
+        currentFrame(false,0);
+        assertEquals(ready,feed.manualLimit(SAMSUNG));
+        assertFalse(feed.eligible(SAMSUNG));
+        sendBook(Venue.KRX,false,"090013");
+        assertEquals(LiveMarketHealth.ManualStatus.BOOK_EMPTY,feed.manualLimit(SAMSUNG));
+        currentFrame(false,0);
+        receive(frame("005930",true,102).replace("090001","090013").replace("^20^N^","^20^Y^"));
+        assertEquals(LiveMarketHealth.ManualStatus.TRADE_UNSAFE,feed.manualLimit(SAMSUNG));
+        chart.close();
+        assertEquals(LiveMarketHealth.ManualStatus.DISCONNECTED,feed.manualLimit(SAMSUNG));
+    }
+
+    @Test void latestTickIsVenueScopedAndLatePrintsNeverRefreshIt() {
+        var chart = chart(5);
+        com.stock.api.market.stream.LatestTickSource ticks = chart;
+        for (var venue : Venue.values()) {
+            sendTrade(venue, 101, "090002");
+            var market = key(venue, Channel.TRADE).market();
+            assertEquals(market, ticks.latestTick(market).orElseThrow().key().market());
+        }
+        var nxt = key(Venue.NXT, Channel.TRADE).market();
+        var unified = key(Venue.INTEGRATED, Channel.TRADE).market();
+        chart.select(Venue.NXT);
+        assertTrue(ticks.freshTick(nxt,clock.instant(),3000).isPresent());
+        assertTrue(ticks.latestTick(second.market()).isEmpty());
+        assertTrue(ticks.latestTick(new MarketKey(nxt.symbol(), Venue.NXT, DAY.minusDays(1))).isEmpty());
+        advance(2500);
+        sendTrade(Venue.NXT, 102, "090001");
+        sendTrade(Venue.KRX, 102, "090004");
+        assertEquals(101,ticks.latestTick(nxt).orElseThrow().tick().cumulativeVolume());
+        advance(500);
+        assertTrue(ticks.freshTick(nxt,clock.instant(),3000).isEmpty());
+        assertTrue(ticks.freshTick(SAMSUNG,clock.instant(),3000).isPresent());
+        sendTrade(Venue.INTEGRATED, 105, "090005");
+        assertTrue(ticks.latestTick(unified).isEmpty());
+        chart.close();
+        assertTrue(ticks.latestTick(nxt).isEmpty());
     }
 
     @Test void switchesOnlyAfterAValidBookWithoutRestartingAnyTrades() {
@@ -1206,7 +1263,9 @@ class KisMarketProviderTest {
                 Base64.getEncoder().encodeToString(cipher.doFinal(text.getBytes(StandardCharsets.UTF_8)));
     }
 
-    @Test void noticesShareOneSocketAndOneSlotAndOnlyDecryptedRowsReachSession() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"N", "Y"})
+    void noticesShareOneSocketAndOneSlotAndOnlyDecryptedRowsReachSession(String flag) throws Exception {
         var session = session(42);
         feed.bindExecutions(CREDENTIALS, session, () -> true);
         feed.acquire(TRADES);
@@ -1225,7 +1284,7 @@ class KisMarketProviderTest {
         receive(batch);
         receive(noticeAck("wrong", KEY));
         receive(batch);
-        receive(noticeAck("testHts", KEY));
+        receive(noticeAck("testHts", KEY).replace("\"Y\"", "\"" + flag + "\""));
         receive("1|H0STCNI0|001|invalid!");
         receive("0|H0STCNI0|001|" + one);
         receive(batch.replace("CNI0", "CNI9"));
@@ -1240,6 +1299,30 @@ class KisMarketProviderTest {
         assertEquals(1, peers.size());
         feed.close();
         verify(session, timeout(2000)).close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"unknown", "missing", "failed", "rejected", "identity", "key", "iv"})
+    void privateAckStillRequiresIdentitySuccessAndValidKeyMaterial(String fault) throws Exception {
+        var session = session(42);
+        feed.bindExecutions(CREDENTIALS, session, () -> true);
+        feed.acquire(TRADES);
+        feed.tick();
+        feed.tick();
+        assertTrue(sent.remove().contains("H0STCNI0"));
+        var ack = noticeAck("testHts", KEY).replace("\"Y\"", "\"N\"");
+        receive(switch (fault) {
+            case "unknown" -> ack.replace("\"N\"", "\"X\"");
+            case "missing" -> ack.replace(",\"encrypt\":\"N\"", "");
+            case "failed" -> ack.replace("\"0\"", "\"1\"");
+            case "rejected" -> ack.replace("OPSP0000", "OPSP0017");
+            case "identity" -> ack.replace("testHts", "wrong");
+            case "key" -> ack.replace(KEY, "short");
+            case "iv" -> ack.replace(IV, "short");
+            default -> throw new AssertionError(fault);
+        });
+        receive(encrypted(KEY, "001", "ignored" + "^0".repeat(25)));
+        verify(session, after(120).never()).onNotice(any());
     }
 
     @Test void rejectedPrivateAckDoesNotBlockQuotesOrRecoveryAndLateKeysCannotCrossConnections() throws Exception {

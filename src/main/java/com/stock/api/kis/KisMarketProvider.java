@@ -4,6 +4,7 @@ import com.stock.api.market.candle.CandleStore;
 import com.stock.api.market.candle.CandleTimeline;
 import com.stock.api.market.candle.MinuteCandle;
 import com.stock.api.market.model.*;
+import com.stock.api.kis.LiveMarketHealth.ManualStatus;
 import com.stock.api.market.recovery.MarketRecovery;
 import com.stock.api.market.recovery.MarketRecovery.*;
 import com.stock.api.market.stream.*;
@@ -184,6 +185,21 @@ public final class KisMarketProvider implements MarketDataProvider {
         };
     }
 
+    synchronized ManualStatus manualLimit(MarketKey market) {
+        if (closed || !market.tradingDay().equals(LocalDate.now(clock))
+                || market.venue() != MarketKey.Venue.KRX)
+            return ManualStatus.WRONG_VIEW;
+        var trades = slots.get(new KisFrames.Route(market.symbol(), market.venue(), Channel.TRADE));
+        var books = slots.get(new KisFrames.Route(market.symbol(), market.venue(), Channel.BOOK));
+        if (trades == null || books == null || !trades.current() || !books.current()
+                || !trades.key.market().equals(market) || !books.key.market().equals(market))
+            return ManualStatus.DISCONNECTED;
+        if (trades.gapReported || !trades.recovery.synchronizedForLimit()) return ManualStatus.TRADE_UNSAFE;
+        if (!books.recovery.freshLimitBook(3000)) return ManualStatus.BOOK_STALE;
+        if (!books.twoSided) return ManualStatus.BOOK_EMPTY;
+        return ManualStatus.READY;
+    }
+
     synchronized boolean eligible(MarketKey market) {
         if (closed || market.venue() != MarketKey.Venue.KRX || !market.tradingDay().equals(LocalDate.now(clock))) return false;
         var trades = slots.get(new KisFrames.Route(market.symbol(), market.venue(), Channel.TRADE));
@@ -314,6 +330,7 @@ public final class KisMarketProvider implements MarketDataProvider {
         void gap() {
             if (generation == 0 || gapReported || key.channel() != Channel.TRADE) return;
             gapReported = true;
+            charts.forget(key);
             var gap = new MarketGap(key, generation, clock.instant());
             if (series != null) series.gap(gap.detectedAt());
             publisher.publishEvent(gap);
@@ -417,9 +434,12 @@ public final class KisMarketProvider implements MarketDataProvider {
         public void trade(TradeTick tick) {
             if (!current()) return;
             var before = recovery.state();
-            if (recovery.trade(local, tick)) {
+            boolean accepted = recovery.trade(local, tick);
+            if (recovery.state() == State.OBSERVING) charts.forget(key);
+            if (accepted) {
                 gapReported = false;
                 var event = new MarketEvent.Trade(key, generation, clock.instant(), status(), tick);
+                charts.trade(event);
                 if (series != null) series.trade(event);
                 publisher.publishEvent(event);
             } else if ((before == State.LIVE || before == State.STALE) && recovery.state() == State.RECOVERING)

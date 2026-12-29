@@ -84,6 +84,20 @@ public sealed interface KisReadRequest<T> {
         }
     }
 
+    record CashQuote(BigDecimal noCreditAmount, long quantity, BigDecimal cash, long unitPrice) {}
+    record CashQuotes(CashQuote market, CashQuote limit) {}
+
+    record ManualCashQuotes(String symbol, long price) implements KisReadRequest<CashQuotes> {
+        public ManualCashQuotes {
+            requireSymbol(symbol);
+            if (price <= 1) throw new IllegalArgumentException("Invalid limit price");
+        }
+
+        @Override public CashQuotes execute(KisReadSession session) {
+            return new CashQuotes(session.cashQuote(symbol, null), session.cashQuote(symbol, price));
+        }
+    }
+
     record SellableQuantity(String symbol) implements KisReadRequest<SellingPower> {
         public SellableQuantity {
             requireSymbol(symbol);

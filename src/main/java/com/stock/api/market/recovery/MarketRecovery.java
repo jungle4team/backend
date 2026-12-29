@@ -264,6 +264,26 @@ public final class MarketRecovery {
         needsSnapshot = channels.contains(Channel.TRADE);
     }
 
+    /** No new prints is acceptable only on a synchronized, active trade channel.
+     * An initial REST baseline can precede the first print. After a gap or
+     * halt the provider additionally requires a new valid print. */
+    public synchronized boolean synchronizedForLimit() {
+        expire(clock.getAsLong());
+        if (channels.size() != 1 || !channels.contains(Channel.TRADE) || connection != Connection.CONNECTED
+                || needsSnapshot || fetching || volume < 0) return false;
+        if (state == State.RECOVERING) return phase == MarketPhase.UNKNOWN && lastTradeTime == null;
+        return (state == State.LIVE || state == State.STALE) && hasTrade
+                && phase == MarketPhase.REGULAR;
+    }
+
+    public synchronized boolean freshLimitBook(long limitMs) {
+        long now = clock.getAsLong();
+        expire(now);
+        return channels.size() == 1 && channels.contains(Channel.BOOK) && connection == Connection.CONNECTED
+                && state == State.LIVE && hasBook && now >= bookAt && now - bookAt < limitMs
+                && phase == MarketPhase.REGULAR;
+    }
+
     private boolean regular() {
         phase = MarketPhase.REGULAR;
         // Silence alone is not a volume gap. The next independent tick still checks its volume fence.

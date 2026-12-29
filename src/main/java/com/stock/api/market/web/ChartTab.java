@@ -4,6 +4,7 @@ import com.stock.api.kis.KisChartSubscription;
 import com.stock.api.market.candle.MinuteCandle;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.recovery.MarketRecovery.Freshness;
+import com.stock.api.market.stream.LatestTickSource;
 import com.stock.api.market.stream.MarketCandle;
 import com.stock.api.market.stream.MarketDataProvider;
 import com.stock.api.market.stream.MarketEvent;
@@ -136,10 +137,10 @@ final class ChartTab {
         enqueue(() -> {
             if (target != selected) return;
             if (event instanceof MarketEvent.Trade trade && chart.accepts(trade)) {
-                lastTrade = trade;
-                recovering = false;
-                send("trade", Map.of("receivedAt", trade.receivedAt(), "status", trade.status(),
-                        "freshness", freshness(), "tick", trade.tick()));
+                // A trade queued while joining may already have been included in the initial snapshot.
+                if (lastTrade != null && lastTrade.generation() == trade.generation()
+                        && (lastTrade == trade || trade.receivedAt().isBefore(lastTrade.receivedAt()))) return;
+                pushTrade(trade);
             } else if (event instanceof MarketCandle update && chart.accepts(key, update.generation())) {
                 pushCandle(update);
             } else if (event instanceof MarketGap gap
@@ -254,7 +255,10 @@ final class ChartTab {
             release();
             return;
         }
-        send("subscribed", Map.of());
+        // Initial state belongs to this revision, but is not a new trade or new candle volume.
+        lastTrade = chart.freshTick(market, scope.marketClock().instant(), scope.channelMs()).orElse(null);
+        send("subscribed", lastTrade == null ? Map.of() : Map.of("latestTrade", Map.of(
+                "receivedAt", lastTrade.receivedAt(), "freshness", freshness(), "tick", lastTrade.tick())));
         refresh();
         load(Optional.empty());
     }
@@ -286,15 +290,18 @@ final class ChartTab {
         });
     }
 
+    private void pushTrade(MarketEvent.Trade trade) throws IOException {
+        lastTrade = trade;
+        recovering = false;
+        send("trade", Map.of("receivedAt", trade.receivedAt(), "status", trade.status(),
+                "freshness", freshness(), "tick", trade.tick()));
+    }
+
     private Freshness freshness() {
         if (recovering) return Freshness.RECOVERING;
         if (lastTrade == null) return Freshness.UNAVAILABLE;
         if (!chart.accepts(lastTrade)) return Freshness.RECOVERING;
-        var now = scope.marketClock().instant();
-        var tradedAt = lastTrade.tick().date().atTime(lastTrade.tick().time()).atZone(MarketDataProvider.KST).toInstant();
-        if (tradedAt.isAfter(lastTrade.receivedAt()) || lastTrade.receivedAt().isAfter(now)
-                || !now.isBefore(tradedAt.plusMillis(scope.channelMs()))) return Freshness.STALE;
-        return lastTrade.status().freshness();
+        return LatestTickSource.freshness(lastTrade, scope.marketClock().instant(), scope.channelMs());
     }
 
     private void refresh() throws IOException {

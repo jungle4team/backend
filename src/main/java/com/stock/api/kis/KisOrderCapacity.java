@@ -22,8 +22,7 @@ public final class KisOrderCapacity implements AccountReader {
     }
 
     @Override public Capacity requireOwnedCapacity(Long userId, Long accountId, MarketKey key, long price, Side side) {
-        if (key.venue() != MarketKey.Venue.KRX || userId == null || userId <= 0 || accountId == null || accountId <= 0)
-            throw new IllegalArgumentException("Expected a domestic cash account");
+        requireAccount(userId, accountId, key);
         // Include token refresh, broker calls and queue time in the freshness check.
         var started = clock.instant();
         if (side == Side.SELL)
@@ -35,6 +34,29 @@ public final class KisOrderCapacity implements AccountReader {
         return new Capacity(buy.buyableAmountKrw().min(limit.buyableAmountKrw()),
                 Math.min(buy.buyableQuantity(), limit.buyableQuantity()),
                 side == Side.BUY ? 0 : sellable(userId, accountId, key), started);
+    }
+
+    private void requireAccount(Long userId, Long accountId, MarketKey key) {
+        if (key.venue() != MarketKey.Venue.KRX || userId == null || userId <= 0 || accountId == null || accountId <= 0)
+            throw new IllegalArgumentException("Expected a domestic cash account");
+    }
+
+    @Override public Capacity requireManualBuyCapacity(Long userId, Long accountId, MarketKey key, long price,
+                                                       long upperPrice) {
+        requireAccount(userId, accountId, key);
+        var started = clock.instant();
+        var quotes = client.executeRead(userId, accountId, new KisReadRequest.ManualCashQuotes(key.symbol(), price));
+        var market = quotes.market();
+        var limit = quotes.limit();
+        var cash = market.noCreditAmount().min(limit.noCreditAmount()).min(market.cash()).min(limit.cash());
+        // Market quantity can round down to zero at the daily ceiling. Require independent
+        // cash coverage and a positive KIS quantity for the exact reviewed limit.
+        boolean pricedAtCeiling = market.quantity() == 0 && market.unitPrice() == upperPrice
+                && BigDecimal.valueOf(upperPrice).compareTo(market.noCreditAmount()) > 0;
+        boolean covered = price > 1 && price <= upperPrice && limit.unitPrice() == price && limit.quantity() >= 1
+                && cash.compareTo(BigDecimal.valueOf(price)) >= 0
+                && market.unitPrice() > 0 && (market.quantity() >= 1 || pricedAtCeiling);
+        return new Capacity(cash, covered ? 1 : 0, 0, started);
     }
 
     private long sellable(long userId, long accountId, MarketKey key) {

@@ -2,6 +2,7 @@ package com.stock.api.kis;
 
 import static com.stock.api.kis.KisGateway.*;
 
+import com.stock.api.order.execution.KisExecutions;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.*;
@@ -41,15 +42,18 @@ public record KisOrderHistory(LocalDate date, Instant fetchedAt, List<Entry> ord
         long quantity = count(row, "ord_qty");
         long filled = count(row, "tot_ccld_qty");
         long remaining = count(row, "rmn_qty");
-        long cancelled = count(row, "cnc_cfrm_qty");
+        KisExecutions.Cancellation cancellation;
+        try {
+            cancellation = KisExecutions.cancellation(row);
+        } catch (IllegalArgumentException badRow) {
+            throw invalid();
+        }
+        long cancelled = cancellation.quantity();
         long rejected = count(row, "rjct_qty");
         if (quantity == 0 || filled > quantity || remaining > quantity - filled
                 || cancelled > quantity || rejected > quantity) throw invalid();
-        boolean isCancelled = switch (required(row, "cncl_yn")) {
-            case "Y" -> true;
-            case "N" -> false;
-            default -> throw invalid();
-        };
+        boolean isCancelled = cancellation.flagged();
+        if (!isCancelled && rejected != quantity - filled - remaining) throw invalid();
         Status status;
         if (filled == quantity) status = Status.FILLED;
         else if (remaining > 0) status = filled > 0 ? Status.PARTIALLY_FILLED : Status.PENDING;

@@ -515,7 +515,10 @@ class MarketWebSocketTest {
         assertEquals(OPEN.plusSeconds(1).toString(), trade.at("/data/receivedAt").asString());
         assertEquals("FRESH", second.next("status").at("/data/trade").asString());
         first.send(SUB);
-        assertEquals(3, first.next("subscribed").path("revision").asInt());
+        var rejoined = first.next("subscribed");
+        assertEquals(3, rejoined.path("revision").asInt());
+        assertEquals(OPEN.plusSeconds(1).toString(), rejoined.at("/data/latestTrade/receivedAt").asString());
+        assertEquals("FRESH", rejoined.at("/data/latestTrade/freshness").asString());
         first.next("status");
         first.next("book");
         first.next("history");

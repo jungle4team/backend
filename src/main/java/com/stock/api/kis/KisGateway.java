@@ -213,7 +213,7 @@ class KisGateway {
         boolean parsed = body != null && body.isObject();
         String code = parsed ? body.path("msg_cd").asString(body.path("error_code").asString("")) : "";
         boolean rejected = "EGW00121".equals(code) || "EGW00123".equals(code);
-        boolean limited = "EGW00201".equals(code) || "EGW00133".equals(code);
+        boolean limited = KisRestExecutor.RateLimited.throughputExceeded(code) || "EGW00133".equals(code);
         boolean denied = "EGW00122".equals(code) || "EGW00102".equals(code) || "EGW00103".equals(code);
         boolean success = parsed && (issuance ? body.hasNonNull("access_token")
                 : "0".equals(body.path("rt_cd").asString("")));

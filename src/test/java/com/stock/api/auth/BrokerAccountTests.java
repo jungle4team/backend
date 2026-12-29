@@ -302,6 +302,21 @@ class BrokerAccountTests {
                 """.formatted(today, number);
     }
 
+    @Test void todayOrdersReadNxtBlankFlagAndRejectDisagreeingCancelCounts() throws Exception {
+        String path = API + "/" + link() + "/orders/today";
+        kis.reset();
+        String page = orderPage("00007").replace("cnc_cfrm_qty", "cncl_cfrm_qty")
+                .replace("\"cncl_yn\":\"N\"", "\"cncl_yn\":\"\"")
+                .replace("\"tot_ccld_qty\":\"3\"", "\"tot_ccld_qty\":\"10\"")
+                .replace("\"rmn_qty\":\"7\"", "\"rmn_qty\":\"0\"");
+        kis.reply(200, page, "E");
+        mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.history.orders[0].status").value("FILLED"))
+                .andExpect(jsonPath("$.data.history.orders[0].cancelledQuantity").value(0));
+        kis.reply(200, page.replace("\"cncl_cfrm_qty\"", "\"cnc_cfrm_qty\":\"1\",\"cncl_cfrm_qty\""), "E");
+        mvc.perform(get(path).session(session(member))).andExpect(status().isBadGateway());
+    }
+
     @Test void todayOrdersUseKoreanDateAllMarketsAndReadAcrossPages() throws Exception {
         String path = API + "/" + link() + "/orders/today";
         kis.reset();

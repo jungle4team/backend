@@ -31,6 +31,8 @@
 
 ## 사용자 확인과 전송
 
+[프론트 연동 규격과 재연결 절차](krx-live-frontend.md)에서 주문 상세, 체결 알림, 차단 사유와 요청 예시를 확인한다.
+
 기본 경로는 `/api/accounts/{accountId}/live-orders`다. accountId는 서비스 내부 계좌 ID다. 모든 POST에 로그인 쿠키와 X-CSRF-TOKEN이 필요하다.
 
 | 요청 | 동작 |
@@ -52,7 +54,7 @@
 
 실전 주문을 활성화하면 [기동 검사](kis-rate-limit.md#실전-주문-기동-검사)가 공유 큐와 신선도 설정을 먼저 대조한다. `liveStartupChecksActualOrderLaneBeforeAnyRead`에서 초당 1·2건과 3초, 초당 3건과 2초 조합은 조회 전에 거절했고, 초당 3건과 3초 조합은 기동했다.
 
-아래 주문 경로 테스트는 기동 검사와 별개로 전송 직전 차단을 검증하기 위해 컨트롤러를 직접 생성한다. `newLimitBuyWithSharedRestBudget`에서 70,000원 지정가 1주 매수를 확인한 뒤 제출했다. 초당 1건에서는 제출 시 GET 7건 뒤 POST 없이 원장에 `REJECTED/BLOCKED`가 기록됐다. 초당 3건에서는 GET 7건과 POST 1건으로 `OPEN`이 됐다.
+아래 주문 경로 테스트는 기동 검사와 별개로 전송 직전 차단을 검증하기 위해 컨트롤러를 직접 생성한다. `newLimitBuyWithSharedRestBudget`에서 70,000원 지정가 1주 매수를 확인한 뒤 제출했다. 거래일과 가격 범위를 초안에서 확인한 후 제출 시 현재가·장 상태·시장가 가능량·지정가 가능량을 조회했다. 모의 상한가는 90,000원, 주문 가능 현금은 80,000원이고 시장가 0주와 지정가 1주가 반환됐다. 초당 1건에서는 제출 시 GET 4건 뒤 시세가 만료돼 POST 없이 원장에 `REJECTED/BLOCKED`가 기록됐다. 초당 3건에서는 GET 4건과 POST 1건으로 `OPEN`이 됐다.
 
 [주문 경로 테스트](../src/test/java/com/stock/api/auth/KisOrderFlowTest.java)의 `revisionWithRealMarketReadsSharesOneBudgetAndBlocksStaleDispatch`에서 주문 컨트롤러와 로컬 한투 대역을 연결했다. 시세 조회, 계좌 조회, 주문 전송이 한도 하나를 공유한다. 지정가 매수 3주를 70,000원에서 71,000원으로 정정하고 신선도는 3초로 고정했다.
 

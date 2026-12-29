@@ -56,7 +56,17 @@ final class KisMarketAccess implements MarketAccess, LiveMarketHealth, AutoClose
     @Override public synchronized boolean eligible(long userId, MarketKey key) {
         if (closed || feed == null || !feed.active()) return false;
         synchronized (feed.provider) {
-            return displayed(userId, key) != null && feed.provider.eligible(key);
+            var chart = displayed(userId, key);
+            return chart != null && feed.provider.eligible(key)
+                    && chart.freshTick(key, feed.provider.clock().instant(), 3000).isPresent();
+        }
+    }
+
+    @Override public synchronized ManualStatus manualLimit(long userId, MarketKey key) {
+        if (closed || feed == null || !feed.active()) return ManualStatus.DISCONNECTED;
+        synchronized (feed.provider) {
+            if (displayed(userId, key) == null) return ManualStatus.WRONG_VIEW;
+            return feed.provider.manualLimit(key);
         }
     }
 

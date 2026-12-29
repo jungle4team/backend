@@ -46,7 +46,7 @@ public final class LiveOrderGuard {
         long maxQuantity();
 
         default void requireLimit(LimitOrder order) {
-            if (!allowed() || tickSize() <= 0 || order.limitPrice() % tickSize() != 0
+            if (order.limitPrice() <= 1 || !allowed() || tickSize() <= 0 || order.limitPrice() % tickSize() != 0
                     || order.quantity() > maxQuantity())
                 throw new IllegalStateException("Invalid symbol, price or quantity");
         }
@@ -58,6 +58,7 @@ public final class LiveOrderGuard {
                          long minPrice, long maxPrice, long tickSize, long maxQuantity) implements InstrumentLimits {}
 
     public interface Checks {
+        default boolean manualLimits() { return false; }
         default Mode mode() { return Mode.DISABLED; }
         /** Resolve the authenticated principal again, failing on expiry or revocation. */
         long currentUserId();
@@ -101,7 +102,13 @@ public final class LiveOrderGuard {
         long amount = Math.multiplyExact(order.limitPrice(), order.quantity());
         var key = new MarketKey(order.symbol(), MarketKey.Venue.KRX, order.tradingDay());
         checkAccess(userId, account);
-        checkMarket(checks.market(userId, account, key, order.limitPrice()), key, order, clock.instant());
+        // The manual limit path has a shared 3/s REST budget. Keep one request-local
+        // observation only. Its supplier rechecks transport, limits and age each time.
+        Supplier<Market> manualMarket = checks.manualLimits() && order.quantity() == 1
+                ? checks.prepareMarket(userId, account, key, order.limitPrice()) : null;
+        Market initial = manualMarket == null ? checks.market(userId, account, key, order.limitPrice()) : manualMarket.get();
+        checkMarket(initial, key, order, clock.instant());
+        boolean manualBuy = manualMarket != null && order.side() == Side.BUY;
         if (order.side() == Side.BUY && !checks.buyLimits(userId, key).allows(amount))
             throw new IllegalStateException("Buy limit exceeded");
 
@@ -122,8 +129,11 @@ public final class LiveOrderGuard {
                     requireLive(userId);
                     checkTime(draft, clock.instant());
                     checkAccess(userId, account);
-                    Capacity capacity = accounts.requireOwnedCapacity(userId, account.id(), key, order.limitPrice(), order.side());
-                    var preparedMarket = checks.prepareMarket(userId, account, key, order.limitPrice());
+                    Capacity capacity = manualBuy
+                            ? accounts.requireManualBuyCapacity(userId, account.id(), key, order.limitPrice(), initial.maxPrice())
+                            : accounts.requireOwnedCapacity(userId, account.id(), key, order.limitPrice(), order.side());
+                    var preparedMarket = manualMarket != null ? manualMarket
+                            : checks.prepareMarket(userId, account, key, order.limitPrice());
                     channel.prepare().run();
                     requireLive(userId);
                     Market market = preparedMarket.get();
@@ -135,6 +145,8 @@ public final class LiveOrderGuard {
                     Instant dispatch = clock.instant();
                     checkTime(draft, dispatch);
                     checkMarket(market, key, order, dispatch);
+                    if (manualBuy && market.maxPrice() != initial.maxPrice())
+                        throw new IllegalStateException("Upper price changed");
                     checkCapacity(capacity, order, amount, dispatch);
                     dispatching = true;
                     try {

@@ -19,6 +19,7 @@ record LiveTradingRules(JdbcTemplate db, Clock clock) implements LiveOrderContro
             """;
 
     private LocalDate today() { return LocalDate.now(clock.withZone(ZoneId.of("Asia/Seoul"))); }
+    @Override public boolean manualLimits() { return true; }
     public Mode mode() { return Mode.LIVE; }
 
     public boolean locked(long user, BrokerAccount account) {

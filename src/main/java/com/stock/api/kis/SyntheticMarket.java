@@ -130,6 +130,7 @@ public final class SyntheticMarket implements MarketDataProvider {
                     var tick = new TradeTick(market.symbol(), day, time, price, 1, volume,
                             0, "20", "N", "0", "2", REGULAR, null, null);
                     var event = new MarketEvent.Trade(trades, generation, clock.instant(), STATUS, tick);
+                    charts.trade(event);
                     timeline.accept(event);
                     events.publishEvent(event);
                     timeline.preview(time.truncatedTo(ChronoUnit.MINUTES)).ifPresent(row -> {
