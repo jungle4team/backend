@@ -2,7 +2,7 @@
 
 [백엔드 #45](https://github.com/jungle4team/backend/pull/45) · `feat/krx-live-order-streams` · 로컬 실전 환경
 
-**완료 기준**은 검색한 종목이 차트와 음성 주문 검토에 그대로 이어지고, 같은 Spring 세션으로 계좌·주문·체결 결과를 확인할 수 있는 것이다. 서버가 비어 있거나 응답하지 않으면 그 상태를 보여 준다. 이 문서는 기존 API의 연결 방법을 정리한다. 관심종목 동기화와 가격을 생략한 음성 명령은 별도 작업이 남아 있다.
+**완료 기준**은 검색한 종목이 차트와 음성 주문 검토에 그대로 이어지고, 같은 Spring 세션으로 계좌·주문·체결 결과를 확인할 수 있는 것이다. 서버가 비어 있거나 응답하지 않으면 그 상태를 보여 준다. 이 문서는 기존 API의 연결 방법을 정리한다. [회원별 관심종목](watchlists.md)은 로그인 세션으로 동기화한다. 가격을 생략한 음성 명령은 AI·프론트 연동이 남아 있다.
 
 ## 1. 어떤 경로를 바꿀까
 
@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | [#59 React](https://github.com/jungle4team/frontend/pull/59) | [종목 상수](https://github.com/jungle4team/frontend/blob/d2ccc5d000520d39b1db06d2512ba6fb74cedfbe/src/features/stock/mock.ts), `stockView.ts`, `agentActions.ts`, `features/chat/stocks.ts` | 기존 Spring 주문·SSE·시세 연동을 재사용한다. 검색, URL 진입, 채팅, 음성에서 로컬 목록에 없는 종목을 거절하는 검사를 같은 종목 API로 교체한다. [#58](https://github.com/jungle4team/frontend/pull/58)의 종목 권한·수량 제한과 거래소 전환 처리도 통합본에서 확인한다. |
 | [#60 live-draft](https://github.com/jungle4team/frontend/pull/60) | [종목 로딩](https://github.com/jungle4team/frontend/blob/9b01c6612008855ea59b68d08b53ef2b50ebc69a/live-draft/artifact/app/main.js#L269), [계좌 조회](https://github.com/jungle4team/frontend/blob/9b01c6612008855ea59b68d08b53ef2b50ebc69a/live-draft/artifact/app/bank.js) | `/local/market/*`와 `/local/account/*`는 별도 서버를 거친다. 한투 실데이터가 보이더라도 Spring 연동 여부는 별도로 확인한다. 통합 화면에서는 아래 경로만 사용하고 조회 결과에 샘플 종목을 합치지 않는다. |
-| 관심종목 | [#60 기본 목록과 브라우저 저장](https://github.com/jungle4team/frontend/blob/9b01c6612008855ea59b68d08b53ef2b50ebc69a/live-draft/artifact/app/core.js#L77-L83), #59 `features/stock/watch.ts` | 기본 즐겨찾기를 빼고 직접 추가한 종목만 표시한다. 회원별 서버 저장은 아래 후속 범위를 참고한다. |
+| 관심종목 | [#60 기본 목록과 브라우저 저장](https://github.com/jungle4team/frontend/blob/9b01c6612008855ea59b68d08b53ef2b50ebc69a/live-draft/artifact/app/core.js#L77-L83), #59 `features/stock/watch.ts` | 기본 즐겨찾기를 빼고 직접 추가한 종목만 표시한다. 목록은 `GET /api/watchlists`, 추가·삭제는 `PUT`·`DELETE /api/watchlists/{stockId}`로 처리한다. |
 
 테스트용 데이터는 테스트·독립 시연 환경에 둘 수 있다. 실전 경로에서 빈 배열, 네트워크 오류, 로그인 만료를 샘플 응답으로 대체하지 않는다. 조회 중, 결과 없음, 조회 실패, 지원하지 않는 기능을 구분한다. 실제 0과 확인 불가도 구분한다.
 
@@ -83,13 +83,14 @@
 
 `OPEN`은 접수, `FILLED`는 전량 체결이다. `REJECTED` 기록만으로 이후 매도를 잠그지 않는다. `UNKNOWN`은 자동 재전송을 금지하고 [접수 대조](live-receipt-recovery.md)를 따른다. `409 ORDER_UNAVAILABLE`에는 `reason`이 있으면 활용하고 없으면 서버 메시지를 보여 준다. 자세한 상태와 오류는 [실전 주문·체결](krx-live-frontend.md)과 [오류표](runtime.md)를 따른다.
 
-## 6. 아직 서버에 없는 기능과 인수 확인
+## 6. 관심종목과 화면 확인
 
-- **관심종목**. #45에는 회원별 목록 조회·추가·삭제 API가 없다. 백엔드 후속 작업으로 분리한다. 프론트는 기본 목록을 제거하고 빈 상태를 제공한다. 임시 로컬 저장을 유지하면 사용자별로 분리해 ‘이 기기에만 저장’으로 표시한다. 기존 사용자 선택을 일괄 삭제하지 않는다. 보유종목·최근 조회·가격 알림을 관심종목으로 간주하지 않는다.
+- **[관심종목](watchlists.md)**. 종목 검색 결과의 `id`를 `stockId`로 쓴다. 두 변경 요청 모두 세션 쿠키와 `X-CSRF-TOKEN`이 필요하다. 204 응답은 JSON으로 파싱하지 않고 목록을 다시 읽는다. 기본 목록을 제거하고 빈 상태를 제공한다. 기존 브라우저 목록을 동의 없이 현재 회원에게 일괄 등록하거나 삭제하지 않는다. 보유종목·최근 조회·가격 알림을 관심종목으로 간주하지 않는다.
 - **기타 화면**. 홈 뉴스·브리핑, 일부 분석·과거 수익률 등 근거 데이터가 없는 카드는 숨기거나 준비 중으로 표시한다. 보유 자산, 시세, 주문 내역 등 실제 조회할 수 있는 항목은 해당 API로 채운다.
 
 ### 실전 주문을 전송하지 않고 확인할 항목
 
+- [ ] 종목을 추가하고 재로그인하면 유지된다. 다른 회원에게 보이지 않으며 해제 후에는 새로고침해도 사라진 상태다.
 - [ ] 새 사용자에게 예시 관심종목·잔고·체결 알림이 나타나지 않는다. API 실패 시 오류와 재시도 동작을 확인한다.
 - [ ] 로컬 목록에 없는 종목도 검색·차트 직접 진입·음성으로 같은 코드를 찾는다. 없는 종목을 현재 차트로 바꾸지 않는다.
 - [ ] 통합 화면의 네트워크 기록에서 Spring의 종목·시세·계좌 경로를 확인한다. `/local/*` 또는 가상 주문 경로로 우회하지 않는다.

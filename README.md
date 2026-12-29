@@ -86,8 +86,9 @@ PostgreSQL을 켜고 backend 폴더에서 [TagMvcTests](src/test/java/com/stock/
 - 보호된 API는 세션 쿠키를 사용한다. 변경 요청에는 `GET /api/auth/me`에서 받은 `X-CSRF-TOKEN`을 보낸다. 인증 필터의 401·403은 본문이 없을 수 있다.
 - 컨트롤러에 `@Operation(summary = "서버 상태 확인", tags = "공통")`처럼 기능과 도메인을 적고, 응답 필드는 구체적인 DTO로 선언한다.
 
-### 국내 종목 검색
+### 국내 종목 검색과 관심종목
 
+- [관심종목 API](docs/watchlists.md)는 로그인한 회원의 목록을 조회하고 종목 검색 결과의 `id`로 추가·삭제한다. 한투 계좌 연결은 필요 없다.
 - `GET /api/stocks?query=삼성전자`, `GET /api/stocks?stockType=ETF&limit=20&offset=0`으로 활성 종목을 검색한다. `market`, `stockType`, `sectorCode` 필터를 조합할 수 있다. [요청·응답 및 갱신 규칙](docs/stocks.md)을 참고한다.
 - 최초 실행 시 한투의 공개 코스피·코스닥 마스터를 내려받아 일반 종목 섹터 자료와 [ETF 분류표](docs/stocks.md#etf-분류표)를 PostgreSQL에 저장한다. 매일 한국 시간 07시에 갱신한다. 검색 요청은 DB만 조회하며 로그인·개인 키가 필요 없다.
 

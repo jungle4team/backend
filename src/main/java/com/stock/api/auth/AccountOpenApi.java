@@ -16,6 +16,17 @@ class AccountOpenApi {
     @Bean
     OpenApiCustomizer accountResponses() {
         return api -> {
+            var watchlists = api.getPaths().get("/api/watchlists");
+            if (watchlists != null && watchlists.getGet() != null) protectedOperation(watchlists.getGet());
+            var item = api.getPaths().get("/api/watchlists/{stockId}");
+            if (item != null) {
+                for (var operation : item.readOperations()) {
+                    protectedOperation(operation);
+                    error(operation, "400", "종목 ID는 양의 정수여야 함");
+                    error(operation, "403", "CONSENT_REQUIRED 또는 CSRF_INVALID");
+                }
+                if (item.getPut() != null) error(item.getPut(), "404", "활성 종목을 찾을 수 없음");
+            }
             var trading = api.getPaths().get("/api/trading/status");
             if (trading != null && trading.getGet() != null) {
                 protectedOperation(trading.getGet());

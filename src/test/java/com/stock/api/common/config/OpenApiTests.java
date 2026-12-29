@@ -15,6 +15,19 @@ import org.springframework.test.web.servlet.MockMvc;
 @ActiveProfiles("local")
 class OpenApiTests {
     @Test
+    void watchlistsUseStockIdsAndRequireCsrfForWrites(@Autowired MockMvc mvc) throws Exception {
+        String item = "$.paths['/api/watchlists/{stockId}']";
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths['/api/watchlists'].get.responses['401']").exists())
+                .andExpect(jsonPath("$.components.schemas.WatchlistItem.properties.stockId").exists())
+                .andExpect(jsonPath(item + ".put.responses['204']").exists())
+                .andExpect(jsonPath(item + ".put.responses['404']").exists())
+                .andExpect(jsonPath(item + ".delete.responses['204']").exists())
+                .andExpect(jsonPath(item + ".put.parameters[?(@.name == 'X-CSRF-TOKEN' && @.required)]").isNotEmpty())
+                .andExpect(jsonPath(item + ".delete.parameters[?(@.name == 'X-CSRF-TOKEN' && @.required)]").isNotEmpty());
+    }
+
+    @Test
     void accountDocumentation(@Autowired MockMvc mvc) throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths['/api/stocks'].get.responses['200'].content").exists())
