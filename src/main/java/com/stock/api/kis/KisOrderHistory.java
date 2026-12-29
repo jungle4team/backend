@@ -2,6 +2,9 @@ package com.stock.api.kis;
 
 import static com.stock.api.kis.KisGateway.*;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import java.util.UUID;
+
 import com.stock.api.order.execution.KisExecutions;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
@@ -30,7 +33,18 @@ public record KisOrderHistory(LocalDate date, Instant fetchedAt, List<Entry> ord
                         BigDecimal orderPriceKrw, long quantity, long filledQuantity, long remainingQuantity,
                         long cancelledQuantity, long rejectedQuantity, BigDecimal filledAmountKrw,
                         @Schema(description = "주문단가 × 미체결 잔량(원). 잔량이 있으나 단가가 없으면 null")
-                        BigDecimal unfilledAmountKrw) {}
+                        BigDecimal unfilledAmountKrw,
+                        @JsonIgnore @Schema(hidden = true) String branch,
+                        UUID orderId, UUID clientOrderId,
+                        @Schema(description = "원장 대조를 통과한 KRX 취소 검토 후보. 실제 권한과 잔량은 주문 단계에서 재검사")
+                        boolean cancelable) {
+        public Entry linked(UUID order, UUID client, boolean canCancel) {
+            return new Entry(orderNo, originalOrderNo, orderRole, orderedAt, symbol, venue, name, side,
+                    orderType, status, orderPriceKrw, quantity, filledQuantity, remainingQuantity,
+                    cancelledQuantity, rejectedQuantity, filledAmountKrw, unfilledAmountKrw,
+                    branch, order, client, canCancel);
+        }
+    }
 
     static Entry parse(JsonNode row, LocalDate date) {
         if (!date.format(DateTimeFormatter.BASIC_ISO_DATE).equals(required(row, "ord_dt"))) throw invalid();
@@ -72,10 +86,15 @@ public record KisOrderHistory(LocalDate date, Instant fetchedAt, List<Entry> ord
                     date.atTime(time).atZone(SEOUL).toOffsetDateTime(), required(row, "pdno"),
                     venue(row), label(row, "prdt_name"), side, label(row, "ord_dvsn_name"), status,
                     price, quantity, filled, remaining, cancelled, rejected,
-                    money(row, "tot_ccld_amt"), unfilled);
+                    money(row, "tot_ccld_amt"), unfilled, branch(row), null, null, false);
         } catch (DateTimeException e) {
             throw invalid();
         }
+    }
+
+    private static String branch(JsonNode row) {
+        String branch = label(row, "ord_gno_brno");
+        return branch != null && branch.matches("[0-9]{5}") && !branch.equals("00000") ? branch : null;
     }
 
     private static OrderVenue venue(JsonNode row) {

@@ -45,6 +45,31 @@ public sealed interface KisReadRequest<T> {
         }
     }
 
+    record DailyOrders(LocalDate day) implements KisReadRequest<KisOrderHistory> {
+        public DailyOrders { requireDay(day); }
+
+        @Override public KisOrderHistory execute(KisReadSession session) {
+            return session.dailyOrders(day);
+        }
+    }
+
+    record TradeProfit(LocalDate day, String symbol) implements KisReadRequest<KisTradeProfit> {
+        public TradeProfit {
+            requireDay(day);
+            requireSymbol(symbol);
+        }
+
+        @Override public KisTradeProfit execute(KisReadSession session) {
+            return session.tradeProfit(day, symbol);
+        }
+    }
+
+    private static void requireDay(LocalDate day) {
+        if (day == null || day.getYear() < 1000 || day.isAfter(LocalDate.now(KisOrderHistory.SEOUL))) {
+            throw new IllegalArgumentException("매매일자를 확인하세요.");
+        }
+    }
+
     /** Internal reconciliation keeps the branch, padded cursors and the broker continuation header. */
     record ExecutionPage(LocalDate day, String fk, String nk, boolean next)
             implements KisReadRequest<KisGateway.Page> {

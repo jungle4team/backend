@@ -417,6 +417,61 @@ class BrokerAccountTests {
         assertTrue(kis.requests.get(3).contains("Bearer renewed"));
     }
 
+    @Test void historyLinksIdenticalOrdersOnlyByVerifiedReceipt() throws Exception {
+        long account = link();
+        String path = API + "/" + account + "/orders/today";
+        var day = LocalDate.now(ZoneId.of("Asia/Seoul"));
+        var first = UUID.randomUUID();
+        var second = UUID.randomUUID();
+        var client = UUID.randomUUID();
+        var client2 = UUID.randomUUID();
+        String insert = """
+                INSERT INTO live_orders(id,user_id,account_id,client_order_id,trading_day,symbol,side,
+                        quantity,limit_price,created_at,created_submicro,state,broker_branch,broker_order_no)
+                VALUES (?,?,?,?,?,'005930','BUY',10,70000,now(),0,'OPEN','00012',?)
+                """;
+        try {
+            db.update(insert, first, member.userId(), account, client, day, "0000000007");
+            db.update(insert, second, member.userId(), account, client2, day, "0000000008");
+            String a = orderPage("0000000007")
+                    .replace("\"pdno\"", "\"ord_gno_brno\":\"00012\",\"excg_id_dvsn_cd\":\"KRX\",\"pdno\"")
+                    .replace("\"tot_ccld_qty\":\"3\"", "\"tot_ccld_qty\":\"0\"")
+                    .replace("\"rmn_qty\":\"7\"", "\"rmn_qty\":\"10\"")
+                    .replace("\"210000\"", "\"0\"");
+            String b = a.replace("0000000007", "0000000008");
+            String row = "$.data.history.orders[0]";
+            kis.reply(200, b, "F");
+            kis.reply(200, a, "E");
+            mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                    .andExpect(jsonPath(row+".orderId").value(second.toString()))
+                    .andExpect(jsonPath(row+".clientOrderId").value(client2.toString()))
+                    .andExpect(jsonPath(row+".cancelable").value(true))
+                    .andExpect(jsonPath(row+".branch").doesNotExist())
+                    .andExpect(jsonPath("$.data.history.orders[1].orderId").value(first.toString()))
+                    .andExpect(jsonPath("$.data.history.orders[1].clientOrderId").value(client.toString()));
+            for (String external : List.of(a.replace("00012", "00013"), a.replace("ord_gno_brno", "missing"),
+                    a.replace("0000000007", "0000000009"), a.replace("KRX", "NXT"),
+                    a.replace("KRX", ""), a.replace("005930", "010140"), a.replace("70000", "71000"))) {
+                kis.reply(200, external, "E");
+                mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                        .andExpect(jsonPath(row+".orderId").doesNotExist())
+                        .andExpect(jsonPath(row+".clientOrderId").doesNotExist())
+                        .andExpect(jsonPath(row+".cancelable").value(false));
+            }
+            db.update("UPDATE live_orders SET venue='NXT' WHERE id=?", first);
+            kis.reply(200, a.replace("KRX","NXT"), "E");
+            mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                    .andExpect(jsonPath(row+".orderId").value(first.toString()))
+                    .andExpect(jsonPath(row+".cancelable").value(false));
+            db.update("UPDATE live_orders SET state='FILLED' WHERE id=?", second);
+            kis.reply(200, b, "E");
+            mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                    .andExpect(jsonPath(row+".cancelable").value(false));
+        } finally {
+            db.update("DELETE FROM live_orders WHERE id IN (?,?)", first, second);
+        }
+    }
+
     @Test void historySupportsEmptyAndRejectsIncompleteOrWrongDayResponses() throws Exception {
         String path = API + "/" + link() + "/orders/today";
         kis.reply("{\"rt_cd\":\"0\",\"output1\":[]}");

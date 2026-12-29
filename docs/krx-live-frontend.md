@@ -50,6 +50,7 @@
 ```
 
 - `clientOrderId`는 요청별 UUID다. 주문 상세와 제출에 쓰는 `id`는 서버가 반환한 `review.id`이며 SSE의 `orderId`와 같다. 정정·취소의 `originalClientOrderId`에는 원주문을 생성한 클라이언트 UUID를 쓴다.
+- **KRX 취소 요청 변경**. [당일 주문](accounts.md)의 `cancelable=true`인 행에서 `originalClientOrderId=clientOrderId`, `originalOrderNo=orderNo`(선행 0 포함 문자열), 전량 취소 시 `quantity=remainingQuantity`를 사용한다. 취소 자체에는 새 `clientOrderId`를 발급한다. 원주문 번호 누락·불일치 시 `409 ORDER_UNAVAILABLE`, `reason=REVIEW_MISMATCH`로 차단한다. 주문 조건으로 식별자를 추정하지 않는다. NXT 정정·취소는 지원하지 않는다.
 - `review`에는 `id`, `accountId`, `terms`, `riskPrice`, `expiresAt`, `estimatedPrice`, `expectedAmount`, `projectedWeightPercent`가 있다. 예상 금액과 실제 체결 대금은 다를 수 있다. 미확인 값은 0으로 표시하지 않는다.
 - 빈 가격을 1원으로 채우지 않는다. 초안은 당일 가격 범위, 권한, 호가 단위를 확인한다. 제출 시 서버가 장 상태·시세·한도·잔고를 다시 확인한다. 수동 신규 지정가는 호가 지연이나 한쪽 호가 부재만으로 버튼을 잠그지 않는다. 유효한 최우선 호가로 최초 지정가를 채울 수 있다. 호가가 비거나 지연되면 임의의 가격을 넣지 않고 사용자가 수정한 가격은 이후 시세로 덮어쓰지 않는다. 시세 채널 단절, 종목·시장 불일치, 체결 복구 중에는 차단한다. 이 기준을 시장가·정정·취소에 적용하지 않는다.
 - 시장가 가능량이 0이면 원칙적으로 매수를 막는다. 직접 확인한 신규 지정가 1주만 상한가 기준의 0주인지, 두 응답의 현금과 미수 없는 금액이 충분한지, 지정가 산정 단가가 일치하고 가능량이 1주 이상인지 서버가 대조한다. 프론트는 시장가 수량만 보고 지정가 검토를 막거나 주문 수량을 자동 보정하지 않는다. 지정가 참고 수량이 1주라고 승인된 것으로 표시하지 않는다.
@@ -64,11 +65,11 @@
 ```text
 id: 42
 event: live-notification
-data: {"id":42,"orderId":"6c958edf-c5c2-4b20-a7fb-4279aaae9c08","symbol":"005930","venue":"NXT","kind":"FILL","cumulative":1,"createdAt":"2026-12-24T01:00:02Z","readAt":null}
+data: {"id":42,"orderId":"6c958edf-c5c2-4b20-a7fb-4279aaae9c08","symbol":"005930","venue":"NXT","kind":"FILL","side":"BUY","cumulative":1,"remainingQuantity":0,"averageFillPriceKrw":70000,"createdAt":"2026-12-24T01:00:02Z","readAt":null}
 
 ```
 
-`FILL`은 누적 체결 수량, `REJECTION`은 누적 거부 수량이다. 전송 전 차단은 거부 수량이 0일 수 있다. 누계는 합산하지 않는다. 체결가·세금·수수료는 이 이벤트에 없다. `createdAt`은 알림 기록 시각이다. SSE는 약 1초마다 서버 DB에 커밋된 알림을 읽는다. 한투 REST를 매초 호출하지 않는다.
+`FILL`은 누적 체결 수량, `REJECTION`은 누적 거부 수량이다. 전송 전 차단은 거부 수량이 0일 수 있다. 누계는 합산하지 않는다. 알림 목록과 SSE에 `side`, 해당 시점 잔량 `remainingQuantity`와 누적 평균 체결가 `averageFillPriceKrw`를 포함한다. 체결 대금 ÷ 누적 체결 수량을 소수점 이하 4자리로 반올림한다. 과거 기록이나 대금 미확인 시 평균가는 `null`이다. 수수료와 세금은 [정산 조회](live-order-rehearsal.md)에서 확인한다. `createdAt`은 알림 기록 시각이다. SSE는 약 1초마다 서버 DB에 커밋된 알림을 읽는다. 한투 REST를 매초 호출하지 않는다.
 
 ## 상태와 오류
 

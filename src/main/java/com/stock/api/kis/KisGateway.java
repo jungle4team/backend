@@ -113,6 +113,19 @@ class KisGateway {
         return read(uri, "TTTC0081R", input, token, next);
     }
 
+    Page tradeProfit(KisCredentials input, Token token, LocalDate date, String symbol,
+                     String fk, String nk, boolean next) {
+        String day = date.format(DateTimeFormatter.BASIC_ISO_DATE);
+        URI uri = UriComponentsBuilder.fromUri(origin)
+                .path("/uapi/domestic-stock/v1/trading/inquire-period-trade-profit")
+                .queryParam("CANO", input.accountNumber()).queryParam("ACNT_PRDT_CD", input.productCode())
+                .queryParam("SORT_DVSN", "02").queryParam("CBLC_DVSN", "00")
+                .queryParam("INQR_STRT_DT", day).queryParam("INQR_END_DT", day)
+                .queryParam("PDNO", symbol).queryParam("CTX_AREA_FK100", "{fk}")
+                .queryParam("CTX_AREA_NK100", "{nk}").encode().buildAndExpand(fk, nk).toUri();
+        return read(uri, "TTTC8715R", input, token, next);
+    }
+
     Page buyableAmount(KisCredentials input, Token token, String symbol, Long limitPriceKrw) {
         URI uri = UriComponentsBuilder.fromUri(origin)
                 .path("/uapi/domestic-stock/v1/trading/inquire-psbl-order")

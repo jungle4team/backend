@@ -66,13 +66,19 @@ public final class KisExecutions {
         public Action action() { return Action.UNKNOWN; }
     }
 
-    public record Snapshot(Order order, long filled, long remaining, long canceled, long rejected, String exchange) {
+    public record Snapshot(Order order, long filled, long remaining, long canceled, long rejected, String exchange,
+                           Long filledAmountKrw) {
+        public Snapshot(Order order, long filled, long remaining, long canceled, long rejected, String exchange) {
+            this(order, filled, remaining, canceled, rejected, exchange, null);
+        }
+
         public Snapshot(Order order, long filled, long remaining, long canceled, long rejected) {
             this(order, filled, remaining, canceled, rejected, "KRX");
         }
 
         public Snapshot {
             Objects.requireNonNull(exchange);
+            require(filledAmountKrw == null || filled > 0 && filledAmountKrw >= filled);
             long total = order.quantity();
             require(filled >= 0 && filled <= total && remaining >= 0 && remaining <= total - filled
                     && canceled >= 0 && canceled <= total - filled - remaining
@@ -150,7 +156,8 @@ public final class KisExecutions {
                 require(cancellation.flagged() == (canceled > 0));
                 // Historical KRX fixtures omit this field. An NXT order always requires explicit NXT proof.
                 String exchange = row.has("excg_id_dvsn_cd") ? field(row, "excg_id_dvsn_cd") : "KRX";
-                var snapshot = new Snapshot(order, filled, remaining, canceled, rejected, exchange);
+                var snapshot = new Snapshot(order, filled, remaining, canceled, rejected, exchange,
+                        filledAmount(row, filled));
                 var previous = result.putIfAbsent(order.id(), snapshot);
                 require(previous == null || previous.equals(snapshot));
             }
@@ -158,6 +165,21 @@ public final class KisExecutions {
         } catch (RuntimeException ignored) {
             // JSON/date/number exceptions can include the original response.
             throw invalid();
+        }
+    }
+
+    // Missing or malformed optional price information must not block quantity reconciliation.
+    private static Long filledAmount(JsonNode row, long filled) {
+        if (filled == 0) return null;
+        var total = row.path("tot_ccld_amt");
+        if (!total.isString() && !total.isIntegralNumber()) return null;
+        var raw = total.asString("").strip();
+        if (!raw.matches("[0-9]{1,19}([.]0{1,8})?")) return null;
+        try {
+            long amount = new java.math.BigDecimal(raw).longValueExact();
+            return amount >= filled ? amount : null;
+        } catch (ArithmeticException overflow) {
+            return null;
         }
     }
 

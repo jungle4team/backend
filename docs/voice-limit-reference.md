@@ -1,6 +1,6 @@
 # “1주 사줘” 음성 지정가 연동
 
-[백엔드 #45](https://github.com/jungle4team/backend/pull/45)의 `feat/krx-live-order-streams` 브랜치에서 **지정가 후보 조회**를 제공한다. [AI #14](https://github.com/jungle4team/ai/pull/14)와 [프론트 #59](https://github.com/jungle4team/frontend/pull/59)는 아래 제안에 맞춘 추가 작업이 필요하다.
+[백엔드 #45](https://github.com/jungle4team/backend/pull/45)의 `feat/krx-live-order-streams` 브랜치에서 **지정가 후보 조회**를 제공한다. [프론트 #60의 live-draft](https://github.com/jungle4team/frontend/blob/8c7da64b61fb0a5390e4a205cb5fe02674392f91/live-draft/artifact/app/ai.js#L109-L140) 팀 모드는 주문 액션이 없을 때 단문에서 방향과 수량을 직접 읽을 수 있다. 아래 AI 이벤트는 연동 제안이다. “매수해 줘” 다음 “1주”처럼 나눠 말하는 동작은 따로 검증한다. [시연 확인 절차](live-order-rehearsal.md)를 참고한다.
 
 사용자가 삼성전자 차트에서 “1주 사줘”라고 하면, 프론트는 **현재 차트에서 가져온 종목**과 **서버가 제시한 지정가**를 구분해서 보여 준다. 확인창에서 계좌, 종목, 매수·매도, 수량, 거래소, 주당 가격과 총액을 확인한 사람이 직접 제출한다. 음성 동의나 재생으로 제출하지 않는다.
 

@@ -48,6 +48,20 @@ class JdbcExecutionLedgerTest {
     private DataSource isolated;
     private JdbcTemplate db;
 
+    @Test void optionalTotalsDoNotTurnARepeatedFillIntoANewExecution() {
+        var without = new Snapshot(FIRST, 3, 7, 0, 0, "KRX");
+        var with = new Snapshot(FIRST, 3, 7, 0, 0, "KRX", 207000L);
+        var old = new ExecutionReconciler(FIRST);
+        old.accept(without);
+        assertEquals(ExecutionReconciler.Change.DUPLICATE, old.accept(with).change());
+        var current = new ExecutionReconciler(FIRST);
+        current.accept(with);
+        assertEquals(ExecutionReconciler.Change.DUPLICATE, current.accept(without).change());
+        assertEquals(ExecutionReconciler.Change.CONFLICT,
+                current.accept(new Snapshot(FIRST, 3, 7, 0, 0, "KRX", 208000L)).change());
+        assertEquals(with, current.history().confirmed());
+    }
+
     @BeforeEach void setup() {
         new JdbcTemplate(database).execute("CREATE SCHEMA " + schema);
         isolated = new DelegatingDataSource(database) {
@@ -65,7 +79,8 @@ class JdbcExecutionLedgerTest {
                 new ClassPathResource("db/migration/V11__live_order_preview.sql"),
                 new ClassPathResource("db/migration/V15__live_change_baseline.sql"),
                 new ClassPathResource("db/migration/V16__pending_execution_notices.sql"),
-                new ClassPathResource("db/migration/V17__live_order_venue.sql")).execute(isolated);
+                new ClassPathResource("db/migration/V17__live_order_venue.sql"),
+                new ClassPathResource("db/migration/V20__execution_fill_amount.sql")).execute(isolated);
         seed(DAY, FIRST);
     }
 

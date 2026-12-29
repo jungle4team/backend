@@ -2,7 +2,7 @@
 
 [백엔드 #45](https://github.com/jungle4team/backend/pull/45) · `feat/krx-live-order-streams` · 로컬 실전 환경
 
-**완료 기준**은 검색한 종목이 차트와 음성 주문 검토에 그대로 이어지고, 같은 Spring 세션으로 계좌·주문·체결 결과를 확인할 수 있는 것이다. 서버가 비어 있거나 응답하지 않으면 그 상태를 보여 준다. 이 문서는 기존 API의 연결 방법을 정리한다. [회원별 관심종목](watchlists.md)은 로그인 세션으로 동기화한다. 가격을 생략한 음성 명령은 AI·프론트 연동이 남아 있다.
+**완료 기준**은 검색한 종목이 차트와 음성 주문 검토에 그대로 이어지고, 같은 Spring 세션으로 계좌·주문·체결 결과를 확인할 수 있는 것이다. 서버가 비어 있거나 응답하지 않으면 그 상태를 보여 준다. 이 문서는 기존 API의 연결 방법을 정리한다. [회원별 관심종목](watchlists.md)은 로그인 세션으로 동기화한다. 최신 [1주 음성 시연과 KRX 취소 변경 사항](live-order-rehearsal.md)을 먼저 확인한다. 아래 PR별 예시는 당시 커밋 기준이다.
 
 ## 1. 어떤 경로를 바꿀까
 
@@ -79,7 +79,7 @@
 | `GET /live-notifications` → `GET /live-notifications/stream?after={id}` | 최근 목록의 최대 ID(없으면 0)부터 SSE `live-notification`을 받는다. 이벤트 `id`로 중복을 제거한다. 읽음은 `POST /live-notifications/{id}/read`다. |
 | `GET /live-orders/{id}` | 알림의 `orderId`로 상세를 다시 읽고 해당 주문만 갱신한다. `cumulative`는 누적 수량이다. 같은 종목의 매수와 매도를 합치거나 알림 수량을 다시 더하지 않는다. |
 
-체결 후 잔고·매도 가능 수량·매수 가능 금액·오늘 내역을 다시 읽는다. 알림에는 주문 상세에서 확인한 매수·매도 방향을 붙인다. 체결가를 확인할 수 없으면 지정가로 대신 표시하지 않는다. SSE 연결과 한투 개인 체결통보 연결(`executionFeedConnected`)은 별개다. 계좌 전환·로그아웃 시 이전 연결과 계좌 캐시를 정리한다.
+체결 후 잔고·매도 가능 수량·매수 가능 금액·오늘 내역을 다시 읽는다. 알림의 `side`, `remainingQuantity`, `averageFillPriceKrw`를 표시하고 주문 상세와 대조한다. 체결가를 확인할 수 없으면 지정가로 대신 표시하지 않는다. SSE 연결과 한투 개인 체결통보 연결(`executionFeedConnected`)은 별개다. 계좌 전환·로그아웃 시 이전 연결과 계좌 캐시를 정리한다.
 
 `OPEN`은 접수, `FILLED`는 전량 체결이다. `REJECTED` 기록만으로 이후 매도를 잠그지 않는다. `UNKNOWN`은 자동 재전송을 금지하고 [접수 대조](live-receipt-recovery.md)를 따른다. `409 ORDER_UNAVAILABLE`에는 `reason`이 있으면 활용하고 없으면 서버 메시지를 보여 준다. 자세한 상태와 오류는 [실전 주문·체결](krx-live-frontend.md)과 [오류표](runtime.md)를 따른다.
 

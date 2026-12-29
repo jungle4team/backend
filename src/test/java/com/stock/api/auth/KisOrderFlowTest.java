@@ -898,7 +898,7 @@ class KisOrderFlowTest {
         assertThrows(IllegalStateException.class, () -> controller.draft(request, account.id(), revise));
 
         var cancel = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.CANCEL,
-                order.symbol(), Side.SELL, 10, null, parent);
+                order.symbol(), Side.SELL, 10, null, parent, MarketKey.Venue.KRX, "0000000007");
         quote("20");
         var review = controller.draft(request, account.id(), cancel).data().review();
         var confirmed = new LiveOrderController.Confirmation(review, true);
@@ -916,6 +916,20 @@ class KisOrderFlowTest {
         assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST ")).count());
         assertTrue(kis.requests.getLast().contains("\"RVSE_CNCL_DVSN_CD\":\"02\""));
         assertTrue(kis.requests.getLast().contains("\"ORGN_ODNO\":\"0000000007\""));
+    }
+
+    @Test void cancelRequiresTheSelectedBrokerNumberBeforeMarketReads() {
+        openParent(Side.SELL);
+        var request = new MockHttpServletRequest("POST", "/");
+        var controller = viController(request);
+        kis.reset();
+        for (String number : new String[] {null, "7", "0000000008"}) {
+            var cancel = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.CANCEL,
+                    order.symbol(), Side.SELL, 1, null, order.key().clientOrderId(), MarketKey.Venue.KRX, number);
+            assertThrows(com.stock.api.order.guard.OrderBlock.class,
+                    () -> controller.draft(request, account.id(), cancel));
+        }
+        assertTrue(kis.requests.isEmpty());
     }
 
     @Test void cancelDraftRechecksAccountLockAfterMarketReads() {
@@ -1963,6 +1977,67 @@ class KisOrderFlowTest {
         assertTrue(kis.requests.isEmpty());
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"KRX,10:00,BUY", "KRX,10:00,SELL", "NXT,17:00,BUY", "NXT,17:00,SELL"})
+    void oneShareVoiceIntentStopsAtReview(MarketKey.Venue venue, LocalTime time, Side side,
+                                           @Autowired KrxSessions schedule) throws Exception {
+        var day = LocalDate.of(2026, 12, 30);
+        var clock = Clock.fixed(day.atTime(time).atZone(ZoneId.of("Asia/Seoul")).toInstant(), ZoneOffset.UTC);
+        var key = new MarketKey("010140", venue, day);
+        var login = new AccountSession(owner, true);
+        var request = new MockHttpServletRequest("POST", "/");
+        request.getSession().setAttribute(AccountSession.ATTRIBUTE, login);
+        request.setAttribute(AccountSession.ATTRIBUTE, login);
+        journal.setBuyLimits(owner, day, 20000, 20000, 1, false);
+        db.update("INSERT INTO live_trading_permissions VALUES (?,?,?,false)", owner, account.id(), day);
+        db.update("INSERT INTO live_symbol_limits(user_id, account_id, trading_day, symbol, max_quantity, nxt_enabled) VALUES (?,?,?,?,1,?)",
+                owner, account.id(), day, key.symbol(), venue == MarketKey.Venue.NXT);
+        addedStock = db.queryForList("""
+                INSERT INTO stocks(market,symbol,isin,name,stock_type)
+                VALUES ('KOSPI','010140','KR0000000000','삼성중공업','COMMON') ON CONFLICT DO NOTHING RETURNING id
+                """, Long.class).stream().findFirst().orElse(null);
+        var health = new LiveMarketHealth() {
+            public boolean eligible(long user, MarketKey market) { return false; }
+            public Optional<com.stock.api.market.stream.MarketEvent.Book> selectedBook(AccountSession member, MarketKey market) {
+                return member == login && market.equals(key)
+                        ? Optional.of(LimitReferenceControllerTest.book(key, clock.instant(), 15860, 15850))
+                        : Optional.empty();
+            }
+        };
+        try (var channels = kis.channels(resolver, vault, tokens, json, clock)) {
+            var server = new LiveOrderController.Server(new LiveTradingRules(db, clock), clock, Duration.ofSeconds(3), channels);
+            var market = new KrxOrderMarket(new KisQuoteSource(quotes, schedule), schedule, Optional.of(health));
+            var live = new TradingStatusController.Live(server, resolver, Optional.empty());
+            var refs = new LimitReferenceController(live, market);
+            var ref = refs.reference(account.id(), key.symbol(), side.name(), "SESSION", "1", login).data();
+            assertEquals(LimitReferenceController.Reason.READY, ref.reason());
+            assertEquals(venue, ref.venue());
+            assertEquals(1, ref.quantity());
+            assertEquals(side == Side.BUY ? 15860L : 15850L, ref.limitPriceKrw());
+            assertEquals(LimitReferenceController.Reason.QUANTITY_LIMIT,
+                    refs.reference(account.id(), key.symbol(), side.name(), "SESSION", "2", login).data().reason());
+            assertEquals(LimitReferenceController.Reason.NOT_PERMITTED,
+                    refs.reference(account.id(), "005930", side.name(), "SESSION", "1", login).data().reason());
+            assertTrue(kis.requests.isEmpty());
+            kis.reply("""
+                    {"rt_cd":"0","output":[{"bass_dt":"20261230","opnd_yn":"Y"}]}
+                    """);
+            kis.reply("""
+                    {"rt_cd":"0","output":{"stck_shrn_iscd":"010140","stck_prpr":"15850","stck_oprc":"15700",
+                    "stck_hgpr":"15900","stck_lwpr":"15500","acml_vol":"32","temp_stop_yn":"N",
+                    "stck_mxpr":"20000","stck_llam":"10000"}}
+                    """);
+            kis.reply(PORTFOLIO.replace("0001A0", "010140"));
+            var terms = new LiveOrderController.Terms(UUID.randomUUID(), ref.tradingDay(), LiveOrderController.Kind.LIMIT,
+                    ref.symbol(), ref.side(), ref.quantity(), ref.limitPriceKrw(), null, ref.venue());
+            var controller = new LiveOrderController(server, market, resolver, journal, database, reads);
+            var result = controller.draft(request, account.id(), terms).data();
+            assertEquals(State.DRAFT, result.state());
+            assertEquals(terms, result.review().terms());
+            assertTrue(kis.requests.stream().noneMatch(s -> s.startsWith("POST ")));
+        }
+    }
+
     @Test void oneWonDraftIsRejectedWithoutBrokerReads() throws Exception {
         allowInstrument();
         var member = new AccountSession(owner,true);
@@ -1982,13 +2057,18 @@ class KisOrderFlowTest {
         var draft = service.draft(order);
         capacity(11,10);
         service.submit(draft.id(), order, true);
-        var partial = page("00012",3).replace("cnc_cfrm_qty","cncl_cfrm_qty").replace("\"cncl_yn\":\"N\"", "\"cncl_yn\":\"\"");
+        var partial = page("00012",3).replace("\"rmn_qty\"", "\"tot_ccld_amt\":\"207001\",\"rmn_qty\"")
+                .replace("cnc_cfrm_qty","cncl_cfrm_qty").replace("\"cncl_yn\":\"N\"", "\"cncl_yn\":\"\"");
         kis.reply(200,partial,"D");
         EncryptedNoticeFixture.deliver(session(owner), fixed, notice(), "N");
         var first = inbox.list(owner, account).getFirst();
         assertEquals(3L, first.cumulative());
+        assertEquals(7L, first.remainingQuantity());
+        assertEquals(Side.BUY, first.side());
+        assertEquals("69000.3333", first.averageFillPriceKrw().toPlainString());
         assertEquals(draft.id(), first.orderId());
-        var full = page("00012",10).replace("cnc_cfrm_qty","cncl_cfrm_qty").replace("\"cncl_yn\":\"N\"", "\"cncl_yn\":\"\"");
+        var full = page("00012",10).replace("\"rmn_qty\"", "\"tot_ccld_amt\":\"690010.00\",\"rmn_qty\"")
+                .replace("cnc_cfrm_qty","cncl_cfrm_qty").replace("\"cncl_yn\":\"N\"", "\"cncl_yn\":\"\"");
         try (var recovered = session(owner)) {
             kis.reply(200,full,"D");
             recovered.refresh();
@@ -2008,6 +2088,10 @@ class KisOrderFlowTest {
         http.invalidate();
         stream.getAsyncResult(5000);
         String events = stream.getResponse().getContentAsString();
+        assertEquals(first, inbox.list(owner, account).getLast());
+        assertTrue(events.contains("\"averageFillPriceKrw\":69001"));
+        assertTrue(events.contains("\"remainingQuantity\":0"));
+        assertTrue(events.contains("\"side\":\"BUY\""));
         assertEquals(1, events.lines().filter("event:live-notification"::equals).count());
         assertTrue(events.contains("\"orderId\":\"" + draft.id() + "\""));
         assertTrue(events.contains("\"cumulative\":10"));
@@ -2254,6 +2338,9 @@ class KisOrderFlowTest {
                     Thread.sleep(50);
                 var data = stream.getResponse().getContentAsString();
                 assertTrue(data.contains("\"venue\":\"NXT\""));
+                assertTrue(data.contains("\"side\":\"" + side + "\""));
+                assertTrue(data.contains("\"remainingQuantity\":0"));
+                assertNull(inbox.list(owner, account).getFirst().averageFillPriceKrw());
                 assertTrue(data.contains(review.id().toString()));
                 assertEquals(1, data.lines().filter("event:live-notification"::equals).count());
             } finally {

@@ -49,7 +49,14 @@ public final class LiveOrderController {
     public record Terms(@NotNull UUID clientOrderId, @NotNull LocalDate tradingDay, @NotNull Kind kind,
                         @NotNull @Pattern(regexp="[0-9A-Z]{6}") String symbol, @NotNull Side side,
                         @Positive long quantity, @Positive Long limitPrice, UUID originalClientOrderId,
-                        Venue venue) {
+                        Venue venue,
+                        @Schema(description = "KRX 취소 시 선택한 당일 내역의 orderNo 원문. 앞자리 0 유지")
+                        String originalOrderNo) {
+        public Terms(UUID clientOrderId, LocalDate tradingDay, Kind kind, String symbol, Side side,
+                     long quantity, Long limitPrice, UUID originalClientOrderId, Venue venue) {
+            this(clientOrderId, tradingDay, kind, symbol, side, quantity, limitPrice, originalClientOrderId, venue, null);
+        }
+
         public Terms {
             // Existing clients that omit the venue use the original KRX contract.
             if (venue == null) venue = Venue.KRX;
@@ -182,6 +189,8 @@ public final class LiveOrderController {
         boolean change = terms.kind() != Kind.LIMIT && terms.kind() != Kind.MARKET;
         if (limit != (terms.limitPrice() != null) || change != (terms.originalClientOrderId() != null))
             throw new IllegalArgumentException();
+        if ((terms.kind() == Kind.CANCEL) != (terms.originalOrderNo() != null))
+            throw new OrderBlock(Reason.REVIEW_MISMATCH);
         long user = request.currentUserId();
         if (request.tradingLocked(user, request.account)) throw new SecurityException();
         if (limit && terms.limitPrice() <= 1)
@@ -206,6 +215,10 @@ public final class LiveOrderController {
         var original = new Key(request.account, terms.originalClientOrderId());
         var parent = actions.find(request.currentUserId(), original).orElseThrow(SecurityException::new);
         if (parent.command().venue() != terms.venue()) throw new OrderBlock(Reason.ROUTE_UNAVAILABLE);
+        // The selected KIS row must independently identify the same target as the local client ID.
+        if (terms.kind() == Kind.CANCEL && (parent.reference() == null
+                || !terms.originalOrderNo().equals(parent.reference().orderNumber())))
+            throw new OrderBlock(Reason.REVIEW_MISMATCH);
         if (!terms.symbol().equals(parent.symbol()) || terms.side() != parent.side()) throw new IllegalArgumentException();
         return response(request.changes.draftForReview(terms.kind() == Kind.CANCEL
                 ? new KisOrder.Cancel(key, day, original, qty)
@@ -253,7 +266,8 @@ public final class LiveOrderController {
                 limit == null ? Kind.MARKET : Kind.LIMIT;
         var terms = new Terms(command.key().clientOrderId(), command.tradingDay(), kind, review.symbol(),
                 review.side(), command.quantity(), limit,
-                command instanceof KisOrder.Change change ? change.original().clientOrderId() : null, command.venue());
+                command instanceof KisOrder.Change change ? change.original().clientOrderId() : null, command.venue(),
+                kind == Kind.CANCEL ? view.originalOrderNo() : null);
         long account = ((BrokerAccount) command.key().account()).id();
         Long estimatedPrice = view.preview().estimatedPrice();
         Long expectedAmount = estimatedPrice == null ? null : Math.multiplyExact(estimatedPrice, terms.quantity());

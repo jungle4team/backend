@@ -291,10 +291,10 @@ final class JdbcExecutionLedger {
 
     private ExecutionReconciler.History read(Mapping item) {
         var latest = db.query("""
-                SELECT filled, remaining, canceled, rejected FROM live_executions
+                SELECT filled, remaining, canceled, rejected, filled_amount_krw FROM live_executions
                 WHERE order_id = ? ORDER BY sequence_no DESC LIMIT 1
                 """, (rs, i) -> new Snapshot(item.order(), rs.getLong("filled"), rs.getLong("remaining"),
-                rs.getLong("canceled"), rs.getLong("rejected"), item.venue()), item.key());
+                rs.getLong("canceled"), rs.getLong("rejected"), item.venue(), rs.getObject("filled_amount_krw", Long.class)), item.key());
         var confirmed = latest.isEmpty() ? null : latest.getFirst();
         boolean consistent = switch (item.state()) {
             case SUBMITTING, UNKNOWN -> confirmed == null;
@@ -312,10 +312,10 @@ final class JdbcExecutionLedger {
 
     private void append(Mapping item, Snapshot row, Alert alert) {
         db.update("""
-                INSERT INTO live_executions(order_id, filled, remaining, canceled, rejected, state, alert_kind)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO live_executions(order_id, filled, remaining, canceled, rejected, state, alert_kind, filled_amount_krw)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, item.key(), row.filled(), row.remaining(), row.canceled(), row.rejected(),
-                row.state().name(), alert == null ? null : alert.key().kind().name());
+                row.state().name(), alert == null ? null : alert.key().kind().name(), row.filledAmountKrw());
         if (db.update("UPDATE live_orders SET state = ? WHERE id = ? AND state = ?",
                 row.state().name(), item.key(), item.state().name()) != 1)
             throw new IllegalStateException("Live order changed during reconciliation");

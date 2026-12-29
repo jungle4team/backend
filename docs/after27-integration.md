@@ -37,7 +37,7 @@
 
 | 요청 | 동작 |
 | --- | --- |
-| POST /drafts | clientOrderId, tradingDay, kind, symbol, side, quantity를 받는다. LIMIT과 REVISE_LIMIT만 limitPrice가 필요하다. REVISE_LIMIT, REVISE_MARKET, CANCEL은 originalClientOrderId도 필요하다. 신규 시장가는 MARKET이다. |
+| POST /drafts | clientOrderId, tradingDay, kind, symbol, side, quantity를 받는다. LIMIT과 REVISE_LIMIT만 limitPrice가 필요하다. REVISE_LIMIT, REVISE_MARKET, CANCEL은 originalClientOrderId도 필요하다. CANCEL은 추가로 당일 목록에서 선택한 orderNo를 originalOrderNo 문자열로 전달한다. 신규 시장가는 MARKET이다. |
 | POST /{id}/submit | 사용자가 확인한 data.review 전체를 review에 담고 confirmed를 true로 전달한다. 초안 생성 후 5분 이내에 계좌·원주문·조건·위험 평가 단가를 대조한다. |
 | GET /{id} | 저장된 review와 state를 조회한다. 접수 결과가 불명확하면 이 경로로 확인한다. |
 

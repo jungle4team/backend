@@ -63,8 +63,15 @@ public final class ExecutionReconciler {
 
     public synchronized Result accept(Snapshot next) {
         checkOrder(next.order());
-        if (next.equals(confirmed)) return result(Change.DUPLICATE);
         if (confirmed != null) {
+            // Optional totals can be absent on old rows or on a later inquiry.
+            if (next.filled() == confirmed.filled() && next.remaining() == confirmed.remaining()
+                    && next.canceled() == confirmed.canceled() && next.rejected() == confirmed.rejected()
+                    && next.exchange().equals(confirmed.exchange())) {
+                if (confirmed.filledAmountKrw() != null && next.filledAmountKrw() != null
+                        && !confirmed.filledAmountKrw().equals(next.filledAmountKrw())) return result(Change.CONFLICT);
+                return result(Change.DUPLICATE);
+            }
             if (dominates(confirmed, next)) return result(Change.STALE);
             if (confirmed.remaining() == 0 || !dominates(next, confirmed)
                     || (confirmed.state() != next.state() && !confirmed.state().canTransitionTo(next.state()))) {

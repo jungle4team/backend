@@ -209,6 +209,26 @@ final class KisReadSession {
         return gateway.dailyOrders(input, token, day, fk, nk, next);
     }
 
+    KisTradeProfit tradeProfit(LocalDate date, String symbol) {
+        var cursors = new HashSet<Cursor>();
+        var trades = new ArrayList<KisTradeProfit.Row>();
+        Cursor cursor = new Cursor("", "");
+        for (int page = 0; page < 100; page++) {
+            var result = gateway.tradeProfit(input, token, date, symbol, cursor.fk(), cursor.nk(), page > 0);
+            var rows = result.body().path("output1");
+            if (!rows.isArray() || (page > 0 && rows.isEmpty())) throw invalid();
+            for (var row : rows) trades.add(KisTradeProfit.parse(row, date, symbol));
+            cursor = nextCursor(result, cursors);
+            if (cursor == null) {
+                var totals = page == 0 && trades.size() == 1
+                        ? KisTradeProfit.totals(result.body().path("output2"), trades.getFirst()) : null;
+                return new KisTradeProfit(date, symbol, trades, totals);
+            }
+            if (rows.isEmpty() || cursor.fk().length() > 100 || cursor.nk().length() > 100) throw invalid();
+        }
+        throw invalid();
+    }
+
     KisOrderHistory dailyOrders(LocalDate date) {
         var cursors = new HashSet<Cursor>();
         var orders = new ArrayList<KisOrderHistory.Entry>();
