@@ -26,13 +26,19 @@ public class KisTokenProvider {
     private final KisGateway gateway;
     private final KisVault vault;
     private final Clock clock;
+    private final java.util.function.Predicate<String> reserved;
 
     @Autowired
-    KisTokenProvider(KisGateway gateway, KisVault vault) {
-        this(gateway, vault, Clock.systemUTC());
+    KisTokenProvider(KisGateway gateway, KisVault vault, KisServerQuotes quotes) {
+        this(gateway, vault, Clock.systemUTC(), quotes::uses);
     }
 
     KisTokenProvider(KisGateway gateway, KisVault vault, Clock clock) {
+        this(gateway, vault, clock, key -> false);
+    }
+
+    private KisTokenProvider(KisGateway gateway, KisVault vault, Clock clock, java.util.function.Predicate<String> reserved) {
+        this.reserved = reserved;
         this.gateway = gateway;
         this.vault = vault;
         this.clock = clock;
@@ -58,6 +64,7 @@ public class KisTokenProvider {
 
     <T extends KisBalanceClient.ConnectionResult> T connect(long userId, KisCredentials input,
                                                           Function<KisGateway.Token, T> verifyAndSave) {
+        if (reserved.test(input.appKey())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         String ref = vault.tokenRef(userId, input);
         String key = vault.connectionRef(userId, input);
         synchronized (lock(userId, input)) {
@@ -80,6 +87,7 @@ public class KisTokenProvider {
     }
 
     KisGateway.Token get(long userId, long accountId, KisCredentials input) {
+        if (reserved.test(input.appKey())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         String ref = vault.tokenRef(userId, input);
         synchronized (lock(userId, input)) {
             Entry old = cache.get(ref);

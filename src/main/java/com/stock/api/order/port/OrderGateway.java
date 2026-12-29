@@ -1,5 +1,6 @@
 package com.stock.api.order.port;
 
+import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.model.StockSymbol;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -10,7 +11,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Application port for KRX limit orders. Bind one adapter on the server.
+ * Application port for domestic limit orders. Bind one adapter on the server.
  * Account references are resolved after authorization, never from a client routing flag.
  * Adapters must reject unsupported account types before I/O and must never switch destinations.
  */
@@ -68,8 +69,14 @@ public interface OrderGateway {
         }
     }
 
-    record LimitOrder(Key key, String symbol, LocalDate tradingDay, Side side, long limitPrice, long quantity) {
+    record LimitOrder(Key key, String symbol, LocalDate tradingDay, Side side, long limitPrice, long quantity, Venue venue) {
+        public LimitOrder(Key key, String symbol, LocalDate tradingDay, Side side, long limitPrice, long quantity) {
+            this(key, symbol, tradingDay, side, limitPrice, quantity, Venue.KRX);
+        }
+
         public LimitOrder {
+            if (venue != Venue.KRX && (venue != Venue.NXT || !(key.account() instanceof BrokerAccount)))
+                throw new IllegalArgumentException("Unsupported limit venue");
             Objects.requireNonNull(key);
             Objects.requireNonNull(tradingDay);
             Objects.requireNonNull(side);

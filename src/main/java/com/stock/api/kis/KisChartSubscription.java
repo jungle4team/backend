@@ -3,6 +3,7 @@ package com.stock.api.kis;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.recovery.MarketRecovery.Channel;
+import com.stock.api.market.stream.LatestTickSource;
 import com.stock.api.market.stream.MarketEvent;
 import com.stock.api.market.stream.MarketDataProvider;
 import com.stock.api.market.stream.MarketSubscriptions.Lease;
@@ -12,7 +13,7 @@ import java.util.EnumMap;
 import java.util.Optional;
 
 /** One chart tab. All state changes use the same lock as the provider's socket callbacks. */
-public final class KisChartSubscription implements AutoCloseable {
+public final class KisChartSubscription implements AutoCloseable, LatestTickSource {
     public enum BookState { WAITING, READY, STALE, NO_CAPACITY, REJECTED, TIMED_OUT }
     public record View(Venue selected, BookState state, Optional<MarketEvent.Book> book) {}
 
@@ -24,7 +25,7 @@ public final class KisChartSubscription implements AutoCloseable {
     private Lease active, candidate;
     private Venue selected;
     private BookState state;
-    private long deadline;
+    private long selectedAt;
     private boolean closed;
 
     KisChartSubscription(KisChartRegistry registry, MarketKey initial) {
@@ -58,8 +59,9 @@ public final class KisChartSubscription implements AutoCloseable {
             } else {
                 try {
                     candidate = feed.acquire(target);
+                    registry.awaitBook(target, this);
                     state = BookState.WAITING;
-                    deadline = registry.deadline();
+                    selectedAt = registry.now();
                     promoteIfReady();
                 } catch (KisMarketProvider.CapacityExceeded limit) {
                     state = BookState.NO_CAPACITY;
@@ -76,6 +78,29 @@ public final class KisChartSubscription implements AutoCloseable {
             if (state != BookState.READY) return new View(selected, state, Optional.empty());
             var book = registry.latestBook(active);
             return new View(selected, book.isPresent() ? BookState.READY : BookState.STALE, book);
+        }
+    }
+
+    @Override public Optional<MarketEvent.Trade> latestTick(MarketKey market) {
+        synchronized (feed) {
+            if (closed || !day.equals(LocalDate.now(feed.clock().withZone(MarketDataProvider.KST)))) return Optional.empty();
+            var lease = trades.get(market.venue());
+            if (lease == null || !lease.key().market().equals(market)) return Optional.empty();
+            return registry.latestTick(lease);
+        }
+    }
+
+    boolean holdsSelectedBook(MarketKey market) {
+        synchronized (feed) {
+            // Selection survives a failed switch. Only this chart's promoted lease counts.
+            return !closed && state == BookState.READY && selected == market.venue()
+                    && active != null && active.key().market().equals(market);
+        }
+    }
+
+    boolean displays(MarketKey market) {
+        synchronized (feed) {
+            return holdsSelectedBook(market) && registry.latestBook(active).isPresent();
         }
     }
 
@@ -97,6 +122,7 @@ public final class KisChartSubscription implements AutoCloseable {
 
     private void promoteIfReady() {
         if (registry.latestBook(candidate).isEmpty()) return;
+        registry.cancelWait(candidate.key(), this);
         var previous = active;
         active = candidate;
         candidate = null;
@@ -112,14 +138,16 @@ public final class KisChartSubscription implements AutoCloseable {
     }
 
     void expire(long now) {
-        if (candidate != null && now >= deadline) {
+        if (candidate != null && registry.timedOut(candidate.key(), selectedAt, now)) {
             discardCandidate();
             state = BookState.TIMED_OUT;
         }
     }
 
     private void discardCandidate() {
-        if (candidate != null) candidate.close();
+        if (candidate == null) return;
+        registry.cancelWait(candidate.key(), this);
+        candidate.close();
         candidate = null;
     }
 

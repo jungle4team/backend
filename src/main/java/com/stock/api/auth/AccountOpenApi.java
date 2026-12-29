@@ -16,6 +16,28 @@ class AccountOpenApi {
     @Bean
     OpenApiCustomizer accountResponses() {
         return api -> {
+            var watchlists = api.getPaths().get("/api/watchlists");
+            if (watchlists != null && watchlists.getGet() != null) protectedOperation(watchlists.getGet());
+            var item = api.getPaths().get("/api/watchlists/{stockId}");
+            if (item != null) {
+                for (var operation : item.readOperations()) {
+                    protectedOperation(operation);
+                    error(operation, "400", "종목 ID는 양의 정수여야 함");
+                    error(operation, "403", "CONSENT_REQUIRED 또는 CSRF_INVALID");
+                }
+                if (item.getPut() != null) error(item.getPut(), "404", "활성 종목을 찾을 수 없음");
+            }
+            var trading = api.getPaths().get("/api/trading/status");
+            if (trading != null && trading.getGet() != null) {
+                protectedOperation(trading.getGet());
+                error(trading.getGet(), "400", "종목 코드와 거래소는 올바른 형식으로 함께 지정해야 함");
+            }
+            var reference = api.getPaths().get("/api/accounts/{accountId}/limit-reference");
+            if (reference != null && reference.getGet() != null) {
+                protectedOperation(reference.getGet());
+                error(reference.getGet(), "400", "계좌, 종목, 매매 방향, 거래소 선택 또는 수량 오류");
+                error(reference.getGet(), "404", "본인의 단일 활성 계좌와 일치하지 않음");
+            }
             var accounts = api.getPaths().get("/api/accounts");
             if (accounts != null && accounts.getGet() != null) {
                 protectedOperation(accounts.getGet());

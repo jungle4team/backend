@@ -1,7 +1,11 @@
 package com.stock.api.order.persistence;
 
+import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.order.execution.ExecutionRecovery.Kind;
 import com.stock.api.order.port.OrderGateway.BrokerAccount;
+import com.stock.api.order.port.OrderGateway.Side;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -12,17 +16,28 @@ import org.springframework.jdbc.core.RowMapper;
 /** Only use with the authenticated user and an account resolved on the server. */
 public final class JdbcLiveInbox {
     public record Notice(long id, UUID orderId, String symbol, Kind kind, long cumulative,
-                         Instant createdAt, Instant readAt) {}
+                         Instant createdAt, Instant readAt, Venue venue, Side side,
+                         BigDecimal averageFillPriceKrw, Long remainingQuantity) {}
 
     private static final String SELECT = """
-            SELECT a.*, o.symbol FROM live_order_alerts a JOIN live_orders o ON o.id=a.order_id
+            SELECT a.*, o.symbol, o.venue, o.side, e.filled_amount_krw, e.remaining
+            FROM live_order_alerts a JOIN live_orders o ON o.id=a.order_id
+            LEFT JOIN live_executions e ON e.order_id=a.order_id AND e.alert_kind=a.kind
+                AND a.kind='FILL' AND e.filled=a.cumulative
             WHERE o.user_id=? AND o.account_id=?
             """;
     private static final RowMapper<Notice> NOTICE = (rs, i) -> {
         var read = rs.getTimestamp("read_at");
+        var kind = Kind.valueOf(rs.getString("kind"));
+        long cumulative = rs.getLong("cumulative");
+        var amount = rs.getBigDecimal("filled_amount_krw");
+        var average = amount == null || cumulative == 0 ? null
+                : amount.divide(BigDecimal.valueOf(cumulative), 4, RoundingMode.HALF_UP);
+        Long remaining = kind == Kind.REJECTION ? Long.valueOf(0) : rs.getObject("remaining", Long.class);
         return new Notice(rs.getLong("id"), rs.getObject("order_id", UUID.class), rs.getString("symbol"),
-                Kind.valueOf(rs.getString("kind")), rs.getLong("cumulative"),
-                rs.getTimestamp("created_at").toInstant(), read == null ? null : read.toInstant());
+                kind, cumulative,
+                rs.getTimestamp("created_at").toInstant(), read == null ? null : read.toInstant(),
+                Venue.valueOf(rs.getString("venue")), Side.valueOf(rs.getString("side")), average, remaining);
     };
 
     private final JdbcTemplate db;

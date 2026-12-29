@@ -106,7 +106,7 @@ final class KisFrames {
                 connection.pong(message);
                 return;
             }
-            if (EXECUTIONS.equals(tr)) {
+            if (EXECUTIONS.equals(tr) || (tr.isEmpty() && "1".equals(json.at("/body/rt_cd").asString("")))) {
                 connection.executionAck(json);
                 return;
             }

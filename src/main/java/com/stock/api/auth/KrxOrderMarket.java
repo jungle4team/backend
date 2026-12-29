@@ -1,9 +1,11 @@
 package com.stock.api.auth;
 
+import com.stock.api.market.model.NxtAfterMarket;
 import com.stock.api.kis.LiveMarketHealth;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketPhase;
 import com.stock.api.market.quote.KisQuoteSource;
+import com.stock.api.market.quote.QuoteClientProvider;
 import com.stock.api.market.quote.KrxSessions;
 import com.stock.api.order.guard.LiveOrderGuard.Market;
 import com.stock.api.order.port.OrderGateway.BrokerAccount;
@@ -21,10 +23,66 @@ record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<Live
 
     Supplier<Market> prepare(long user, BrokerAccount account, MarketKey key, long limit,
                              LiveOrderController.Server server) {
-        return prepare(user, account, key, limit, server, false);
+        return prepare(user, account, key, limit, server, false, server.rules().manualLimits());
+    }
+
+    Supplier<Market> prepareChange(long user, BrokerAccount account, MarketKey key, long limit,
+                                   LiveOrderController.Server server) {
+        return prepare(user, account, key, limit, server, false, false);
     }
 
     enum ViBlock { ACTIVE, NO_HISTORY, UNCONFIRMED }
+
+    // These failures are emitted only by pre-dispatch validation, never by broker submission.
+    static final class ManualBlocked extends IllegalStateException {
+        final String code;
+        ManualBlocked(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+    }
+
+    private static <T> T read(boolean manual, String code, String message, Supplier<T> operation) {
+        try {
+            return operation.get();
+        } catch (IllegalArgumentException | IllegalStateException failure) {
+            if (!manual) throw failure;
+            throw new ManualBlocked(code, message);
+        }
+    }
+
+    private QuoteClientProvider.Client calendarClient(MarketKey key, Clock clock, QuoteClientProvider.Client client) {
+        return key.venue() == MarketKey.Venue.NXT ? source.bind(key.symbol(), MarketKey.Venue.KRX, clock) : client;
+    }
+
+    private void calendar(MarketKey key, QuoteClientProvider.Client client, boolean manual) {
+        var calendar = read(manual, key.venue() + "_CALENDAR", "거래일 조회에 실패했어요.",
+                client::calendar);
+        if (calendar == null || !key.tradingDay().equals(calendar.date()) || !Boolean.TRUE.equals(calendar.openDay())) {
+            if (manual) throw new ManualBlocked(key.venue() + "_CALENDAR", "오늘 개장 여부를 확인할 수 없어요.");
+            throw new IllegalStateException("Exchange closed or calendar unknown");
+        }
+    }
+
+    // Validate the requested price against today's exchange bounds before showing a review.
+    // The calendar caches the day only. No price or order approval survives the request.
+    void validateManualDraft(MarketKey key, long limit, Clock clock) {
+        if (key.venue() == MarketKey.Venue.INTEGRATED || !key.tradingDay().equals(LocalDate.now(clock.withZone(SEOUL))))
+            throw new IllegalArgumentException();
+        var client = source.bind(key.symbol(), key.venue(), clock);
+        if (key.venue() == MarketKey.Venue.NXT && !NxtAfterMarket.active(clock.instant()))
+            throw new ManualBlocked("NXT_TIME", "NXT 애프터마켓 거래 시간을 확인하세요.");
+        calendar(key, calendarClient(key, clock, client), true);
+        var price = read(true, key.venue() + "_PRICE", key.venue() + " 가격 범위를 조회하지 못했어요.",
+                client::price);
+        if (price == null || price.venue() != key.venue() || !key.symbol().equals(price.symbol())
+                || price.tradingDay() != null && !key.tradingDay().equals(price.tradingDay())
+                || price.lowerLimitPrice() == null || price.upperLimitPrice() == null
+                || !Boolean.FALSE.equals(price.temporarilyHalted()))
+            throw new ManualBlocked(key.venue() + "_PRICE", key.venue() + " 가격 범위 또는 거래 상태를 확인할 수 없어요.");
+        if (limit <= 1 || limit < price.lowerLimitPrice() || limit > price.upperLimitPrice() || limit % LiveTradingRules.tick(limit) != 0)
+            throw new ManualBlocked(key.venue() + "_LIMIT", "지정가가 오늘의 가격 범위 또는 호가 단위에 맞지 않아요.");
+    }
 
     static final class InterruptedMarket extends IllegalStateException {
         final ViBlock reason;
@@ -33,31 +91,37 @@ record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<Live
 
     Supplier<Market> prepareMarketPrice(long user, BrokerAccount account, MarketKey key,
                                         LiveOrderController.Server server) {
-        return prepare(user, account, key, 0, server, true);
+        return prepare(user, account, key, 0, server, true, false);
     }
 
     private Supplier<Market> prepare(long user, BrokerAccount account, MarketKey key, long limit,
-                                     LiveOrderController.Server server, boolean marketPrice) {
+                                     LiveOrderController.Server server, boolean marketPrice, boolean manual) {
         var clock = server.clock();
         var day = key.tradingDay();
-        if (key.venue() != MarketKey.Venue.KRX || !day.equals(LocalDate.now(clock.withZone(SEOUL))))
-            throw new IllegalStateException("Invalid KRX trading date");
-        var client = source.bind(user, account.id(), key.symbol(), key.venue(), clock);
-        var calendar = client.calendar();
-        if (!day.equals(calendar.date()) || !Boolean.TRUE.equals(calendar.openDay()))
-            throw new IllegalStateException("Exchange closed or calendar unknown");
+        boolean nxt = key.venue() == MarketKey.Venue.NXT;
+        boolean supported = key.venue() == MarketKey.Venue.KRX || (nxt && manual && !marketPrice);
+        if (!supported || (manual && limit <= 1) || !day.equals(LocalDate.now(clock.withZone(SEOUL))))
+            throw new IllegalStateException("Invalid venue, order type or trading date");
+        var client = source.bind(key.symbol(), key.venue(), clock);
+        calendar(key, calendarClient(key, clock, client), manual);
         var hours = sessions.sessions().get(day);
         if (hours == null) throw new IllegalStateException("Trading hours unconfirmed");
-        var open = day.atTime(hours.open()).atZone(SEOUL).toInstant();
-        var end = day.atTime(hours.close()).atZone(SEOUL).toInstant();
+        var open = day.atTime(nxt ? NxtAfterMarket.OPEN : hours.open()).atZone(SEOUL).toInstant();
+        var end = day.atTime(nxt ? NxtAfterMarket.CLOSE : hours.close()).atZone(SEOUL).toInstant();
         var start = clock.instant();
-        if (start.isBefore(open) || !start.isBefore(end)) throw new IllegalStateException("Outside regular hours");
-        var price = client.price();
-        if (price == null || !Boolean.FALSE.equals(price.temporarilyHalted())
+        if (nxt && (!NxtAfterMarket.active(start) || hours.close().isAfter(NxtAfterMarket.OPEN)))
+            throw new ManualBlocked("NXT_TIME", "NXT 애프터마켓 거래 시간을 확인하세요.");
+        if (start.isBefore(open) || !start.isBefore(end)) throw new IllegalStateException("Outside configured trading hours");
+        var price = read(manual, key.venue() + "_PRICE", key.venue() + " 현재가 조회에 실패했어요.", client::price);
+        if (price == null || price.venue() != key.venue() || !key.symbol().equals(price.symbol()) || !Boolean.FALSE.equals(price.temporarilyHalted())
                 || price.tradingDay() != null && !day.equals(price.tradingDay())
                 || price.lowerLimitPrice() == null || price.upperLimitPrice() == null
-                || price.price() < price.lowerLimitPrice() || price.price() > price.upperLimitPrice())
+                || price.price() < price.lowerLimitPrice() || price.price() > price.upperLimitPrice()) {
+            if (manual) throw new ManualBlocked(key.venue() + "_PRICE", key.venue() + " 가격 또는 거래 정지 상태를 확인할 수 없어요.");
             throw new IllegalStateException("Price or trading status unavailable");
+        }
+        if (manual && (limit <= 1 || limit < price.lowerLimitPrice() || limit > price.upperLimitPrice()))
+            throw new ManualBlocked(key.venue() + "_LIMIT", "지정가가 오늘의 가격 범위를 벗어났어요.");
         if (marketPrice) {
             // Check before the local dispatch permit. Its age is bounded by the earlier start instant.
             com.stock.api.market.quote.QuoteController.ViStatus vi;
@@ -79,23 +143,55 @@ record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<Live
             if (vi.active() == null || vi.triggeredAt() == null || vi.releasedAt() == null)
                 throw new InterruptedMarket(ViBlock.UNCONFIRMED);
         }
-        var status = client.session();
-        if (status == null || status.phase() != MarketPhase.REGULAR || status.quoteTime() == null
-                || status.tradingDay() != null && !day.equals(status.tradingDay()))
-            throw new IllegalStateException("Regular market unconfirmed");
-        // KIS may omit the date. Require an active feed keyed by the same KST day even if REST has a date.
-        var quote = status.quoteTime().atDate(day).toInstant();
-        if (quote.isBefore(open) || quote.isAfter(status.fetchedAt().toInstant()))
-            throw new IllegalStateException("Invalid quote time");
+        var status = read(manual, key.venue() + "_SESSION", key.venue() + " 장 상태 조회에 실패했어요.", client::session);
+        // NX REST code 20 denotes continuous matching. The venue-specific WS print confirms the session.
+        if (status == null || (manual && status.venue() != key.venue()) || status.phase() != MarketPhase.REGULAR
+                || status.fetchedAt() == null || (!manual && status.quoteTime() == null)
+                || status.tradingDay() != null && !day.equals(status.tradingDay())) {
+            if (manual) throw new ManualBlocked(key.venue() + "_SESSION", "접속매매 상태나 조회 시각이 확인되지 않아요.");
+            throw new IllegalStateException("Continuous trading unconfirmed");
+        }
+        // A manual limit uses the fresh REST session and price, never a stale book as its price.
+        // Other paths also require the exchange timestamp of the last quote.
+        var fetched = status.fetchedAt().toInstant();
+        if (manual && fetched.isBefore(start))
+            throw new ManualBlocked(key.venue() + "_STALE", "장 상태를 다시 확인하세요.");
+        var quote = manual ? start : status.quoteTime().atDate(day).toInstant();
+        if (quote.isBefore(open) || quote.isAfter(fetched)) throw new IllegalStateException("Invalid quote time");
         var oldest = quote.isBefore(start) ? quote : start;
         return () -> {
             var limits = server.rules().limits(user, account, key, limit);
-            boolean current = health.isPresent() && health.get().eligible(user, account.id(), key);
+            boolean current;
+            if (manual) {
+                var readiness = health.map(h -> h.manualLimit(user, key))
+                        .orElse(LiveMarketHealth.ManualStatus.DISCONNECTED);
+                current = switch (readiness) {
+                    case READY, BOOK_STALE, BOOK_EMPTY -> true;
+                    default -> false;
+                };
+                if (!current) {
+                    String reason = switch (readiness) {
+                        case DISCONNECTED -> key.venue() + " 시세 구독이 연결되지 않았어요.";
+                        case WRONG_VIEW -> "현재 계좌의 종목과 거래소 선택을 확인하세요.";
+                        case TRADE_UNSAFE -> "체결 채널 복구 중이거나 거래 상태를 확인할 수 없어요.";
+                        case READY, BOOK_STALE, BOOK_EMPTY -> throw new IllegalStateException();
+                    };
+                    throw new ManualBlocked(key.venue() + "_" + readiness.name(), reason);
+                }
+            } else {
+                current = health.isPresent() && health.get().eligible(user, key);
+            }
             var now = clock.instant();
+            if (manual) {
+                if (!now.isBefore(end) || now.isBefore(status.fetchedAt().toInstant()))
+                    throw new ManualBlocked(key.venue() + "_TIME", "거래 시간과 서버 시각을 확인하세요.");
+                if (Duration.between(oldest, now).compareTo(server.maxAge()) >= 0)
+                    throw new ManualBlocked(key.venue() + "_STALE", key.venue() + " REST 시세의 유효 시간이 지났어요.");
+            }
             if (!current || now.isBefore(status.fetchedAt().toInstant()) || !now.isBefore(end)
                     || Duration.between(oldest, now).compareTo(server.maxAge()) >= 0)
                 throw new IllegalStateException("Stale or interrupted market");
-            return new Market(key, true, status.phase(), end, current, oldest, price.price(), limits.allowed(),
+            return new Market(key, true, nxt ? MarketPhase.AFTER_HOURS : status.phase(), end, current, oldest, price.price(), limits.allowed(),
                     price.lowerLimitPrice(), price.upperLimitPrice(), limits.tickSize(), limits.maxQuantity());
         };
     }

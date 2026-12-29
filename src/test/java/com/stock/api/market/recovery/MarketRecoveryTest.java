@@ -1,5 +1,6 @@
 package com.stock.api.market.recovery;
 
+import com.stock.api.market.model.MarketKey.Venue;
 import static com.stock.api.market.recovery.MarketRecovery.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -56,6 +57,22 @@ class MarketRecoveryTest {
         return snapshot;
     }
 
+    @ParameterizedTest
+    @CsvSource({"NXT,15:40,3,N,true", "NXT,19:59:59,3,N,true", "KRX,16:00,3,N,false",
+            "NXT,15:39:59,3,N,false", "NXT,20:00,3,N,false", "NXT,16:00,2,N,false", "NXT,16:00,3,Y,false"})
+    void afterMarketRequiresMatchingVenueAndPrint(Venue venue, LocalTime time, String code, String halt, boolean usable) {
+        var zone = ZoneId.of("Asia/Seoul");
+        var clock = Clock.fixed(DAY.atTime(time).atZone(zone).toInstant(), zone);
+        feed = new MarketRecovery(new Policy(5000, 10000, 30000, 5000), () -> now, DAY, Channel.TRADE, clock, venue);
+        long id = feed.poll().generation();
+        feed.subscribed(id, Channel.TRADE, true);
+        feed.snapshot(feed.poll(), 100);
+        if (venue == Venue.NXT) assertFalse(feed.synchronizedForLimit());
+        feed.trade(id, new TradeTick("000660", DAY, time, 15000, 1, 101, 15000,
+                "20", halt, "0", code, MarketPhase.AFTER_HOURS, null, null));
+        assertEquals(usable, feed.synchronizedForLimit());
+    }
+
     private void live() {
         Command snapshot = subscribe();
         assertFalse(feed.trade(1, tick(100, 1)));
@@ -92,6 +109,19 @@ class MarketRecoveryTest {
         var receipt = Clock.fixed(DAY.atTime(time).atZone(kst).toInstant(), kst);
         feed = new MarketRecovery(new Policy(5000, 10000, 30000, 5000), () -> now, DAY, receipt);
         feed.snapshot(subscribe(), 100);
+    }
+
+    @Test void snapshotBelowAnExpiredPrintCannotRestoreTheVolumeFence() {
+        atExchangeTime(LocalTime.NOON.plusSeconds(12));
+        assertFalse(feed.trade(1, tick(105, 1)));
+        var refresh = feed.poll();
+        assertNotNull(refresh);
+        assertEquals(Action.FETCH_SNAPSHOT, refresh.action());
+        assertFalse(feed.trade(1, tick(107, 1)));
+        assertNull(feed.poll());
+        feed.snapshot(refresh, 105);
+        assertEquals(State.BACKOFF, feed.state());
+        assertFalse(feed.canEvaluate(1));
     }
 
     @Test void delayedDeliveryConsumesTheRemainingFreshnessBudget() {

@@ -27,7 +27,9 @@ import org.springframework.web.bind.annotation.*;
 
 /** Exercise real HTTP session cookies, the upgrade and chart history with no external KIS connection. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"market.websocket.enabled=true", "server.address=127.0.0.1"})
+        properties = {"market.websocket.enabled=true", "market.executions.enabled=true",
+                "market.server.sharing-enabled=true", "market.server.app-key=server",
+                "market.server.app-secret=secret", "server.address=127.0.0.1"})
 @ActiveProfiles("local")
 @Import({MockKisConfig.class, MarketSessionTest.LoginFixture.class})
 class MarketSessionTest {
@@ -119,6 +121,12 @@ class MarketSessionTest {
             fail("missing " + type);
         }
 
+        void stillOpen() throws Exception {
+            socket.sendText("""
+                    {"type":"unsubscribe"}""", true).join();
+            expect("unsubscribed");
+        }
+
         void revoked() throws Exception { assertEquals(1008, closed.get(5, TimeUnit.SECONDS)); }
     }
 
@@ -128,23 +136,29 @@ class MarketSessionTest {
         assertEquals(status, handshake.getResponse().statusCode());
     }
 
-    @Test void rejectsSpoofingMissingConsentAndAmbiguousAccounts() throws Exception {
+    @Test void rejectsSpoofingAndAllowsQuotesWithoutSelectingAPersonalAccount() throws Exception {
         assertTrue(access.authorize(() -> Long.toString(user)).isEmpty());
         denied("", 401);
         post(browser, "session/" + user + "/false");
         denied("", 403);
         post(browser, "session/" + user + "/true");
         denied("?accountId=1", 400);
-        new Tab(browser, "").revoked();
+        var first = new Tab(browser, "");
+        first.expect("connected");
         link("1");
         link("2");
-        new Tab(browser, "").revoked();
-        verifyNoInteractions(attachment, market);
+        var second = new Tab(browser, "");
+        second.expect("connected");
+        first.stillOpen();
+        second.stillOpen();
+        first.socket.abort();
+        second.socket.abort();
     }
 
     @Test void sharesAccountAcrossLoginsAndRevokesOnlyTheExpiredLoginUntilDisconnect() throws Exception {
         long account = link("1");
-        try (var other = browser()) {
+        var other = browser();
+        try {
             post(browser, "session/" + user + "/true");
             post(other, "session/" + user + "/true");
             var first = new Tab(browser, "");
@@ -163,21 +177,28 @@ class MarketSessionTest {
             second.expect("history");
             accounts.disconnect(user, account);
             assertFalse(active.getValue().getAsBoolean());
-            second.revoked();
+            second.stillOpen();
+            second.socket.abort();
+        } finally {
+            other.shutdownNow();
         }
     }
 
-    @Test void replacingCredentialsRevokesOldProviderWithoutChangingAccountId() throws Exception {
+    @Test void replacingCredentialsRetiresOnlyThePrivateSocket() throws Exception {
         long account = link("1");
         post(browser, "session/" + user + "/true");
         var first = new Tab(browser, "");
         first.expect("connected");
+        var old = ArgumentCaptor.forClass(BooleanSupplier.class);
+        verify(attachment).attach(eq(user), eq(account), any(), eq("fixture"), old.capture());
         kis.reply(MockKisConfig.TOKEN);
         kis.reply(MockKisConfig.EMPTY);
         long next = accounts.connect(user, new KisCredentials("REAL", "new-key", "new-secret",
                 "00123451", "01", "new-hts")).accountId();
         assertEquals(account, next);
-        first.revoked();
+        assertFalse(old.getValue().getAsBoolean());
+        first.stillOpen();
+        first.socket.abort();
         var second = new Tab(browser, "");
         second.expect("connected");
         verify(attachment).attach(eq(user), eq(account), any(), eq("new-hts"), any());

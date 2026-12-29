@@ -4,6 +4,7 @@ import com.stock.api.kis.KisChartSubscription;
 import com.stock.api.market.candle.MinuteCandle;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.recovery.MarketRecovery.Freshness;
+import com.stock.api.market.stream.LatestTickSource;
 import com.stock.api.market.stream.MarketCandle;
 import com.stock.api.market.stream.MarketDataProvider;
 import com.stock.api.market.stream.MarketEvent;
@@ -43,6 +44,7 @@ final class ChartTab {
 
     private final WebSocketSession socket;
     private final MarketAccess.Scope scope;
+    private final MarketFanout fanout;
     private final Consumer<ChartTab> remove;
     private final ArrayBlockingQueue<Task> pending = new ArrayBlockingQueue<>(512);
     private final Thread writer = Thread.ofVirtual().unstarted(this::run);
@@ -64,8 +66,9 @@ final class ChartTab {
     private State state;
     private boolean recovering;
 
-    ChartTab(WebSocketSession socket, MarketAccess.Scope scope, Consumer<ChartTab> remove) {
+    ChartTab(WebSocketSession socket, MarketAccess.Scope scope, MarketFanout fanout, Consumer<ChartTab> remove) {
         this.socket = socket;
+        this.fanout = fanout;
         this.scope = scope;
         this.remove = remove;
     }
@@ -78,6 +81,7 @@ final class ChartTab {
     synchronized void stop(CloseStatus status) {
         if (reason != null) return;
         reason = status;
+        if (selected != null) fanout.leave(scope, selected.market(), this);
         closing.countDown();
     }
 
@@ -128,15 +132,15 @@ final class ChartTab {
 
     void offer(SubscriptionKey key, Object event) {
         var target = selected;
-        if (target == null || key.accountId() != scope.accountId() || key.source() != scope.source()
+        if (target == null || key.accountId() != scope.feedId() || key.source() != scope.source()
                 || !target.market().equals(key.market())) return;
         enqueue(() -> {
             if (target != selected) return;
             if (event instanceof MarketEvent.Trade trade && chart.accepts(trade)) {
-                lastTrade = trade;
-                recovering = false;
-                send("trade", Map.of("receivedAt", trade.receivedAt(), "status", trade.status(),
-                        "freshness", freshness(), "tick", trade.tick()));
+                // A trade queued while joining may already have been included in the initial snapshot.
+                if (lastTrade != null && lastTrade.generation() == trade.generation()
+                        && (lastTrade == trade || trade.receivedAt().isBefore(lastTrade.receivedAt()))) return;
+                pushTrade(trade);
             } else if (event instanceof MarketCandle update && chart.accepts(key, update.generation())) {
                 pushCandle(update);
             } else if (event instanceof MarketGap gap
@@ -211,13 +215,28 @@ final class ChartTab {
         }
     }
 
+    // Serialize index changes with stop(), including a close racing with openChart().
+    private synchronized boolean watch(MarketKey market) {
+        if (reason != null) return false;
+        unwatch();
+        selected = new Selection(++revision, market);
+        fanout.join(scope, market, this);
+        return true;
+    }
+
+    private synchronized void unwatch() {
+        var previous = selected;
+        selected = null;
+        if (previous != null) fanout.leave(scope, previous.market(), this);
+    }
+
     private void subscribe(MarketKey market) throws IOException {
         boolean reuse = selected != null && selected.market().symbol().equals(market.symbol());
         if (reuse) cancelHistory();
         else release();
         if (!authorized()) return;
         candles.clear();
-        selected = new Selection(++revision, market);
+        if (!watch(market)) return;
         state = null;
         lastBook = null;
         lastBookReceivedAt = null;
@@ -236,7 +255,10 @@ final class ChartTab {
             release();
             return;
         }
-        send("subscribed", Map.of());
+        // Initial state belongs to this revision, but is not a new trade or new candle volume.
+        lastTrade = chart.freshTick(market, scope.marketClock().instant(), scope.channelMs()).orElse(null);
+        send("subscribed", lastTrade == null ? Map.of() : Map.of("latestTrade", Map.of(
+                "receivedAt", lastTrade.receivedAt(), "freshness", freshness(), "tick", lastTrade.tick())));
         refresh();
         load(Optional.empty());
     }
@@ -268,21 +290,24 @@ final class ChartTab {
         });
     }
 
+    private void pushTrade(MarketEvent.Trade trade) throws IOException {
+        lastTrade = trade;
+        recovering = false;
+        send("trade", Map.of("receivedAt", trade.receivedAt(), "status", trade.status(),
+                "freshness", freshness(), "tick", trade.tick()));
+    }
+
     private Freshness freshness() {
         if (recovering) return Freshness.RECOVERING;
         if (lastTrade == null) return Freshness.UNAVAILABLE;
         if (!chart.accepts(lastTrade)) return Freshness.RECOVERING;
-        var now = scope.marketClock().instant();
-        var tradedAt = lastTrade.tick().date().atTime(lastTrade.tick().time()).atZone(MarketDataProvider.KST).toInstant();
-        if (tradedAt.isAfter(lastTrade.receivedAt()) || lastTrade.receivedAt().isAfter(now)
-                || !now.isBefore(tradedAt.plusMillis(scope.channelMs()))) return Freshness.STALE;
-        return lastTrade.status().freshness();
+        return LatestTickSource.freshness(lastTrade, scope.marketClock().instant(), scope.channelMs());
     }
 
     private void refresh() throws IOException {
         var view = chart.view();
         var book = view.book().filter(event -> event.key().market().equals(selected.market())
-                && event.key().accountId() == scope.accountId() && event.source() == scope.source()).orElse(null);
+                && event.key().accountId() == scope.feedId() && event.source() == scope.source()).orElse(null);
         // Keep the last displayed receipt through a gap, but don't send an extra status on every tick.
         if (book != null) lastBookReceivedAt = book.receivedAt();
         var trade = freshness();
@@ -305,7 +330,7 @@ final class ChartTab {
     }
 
     private void release() {
-        selected = null;
+        unwatch();
         candles.clear();
         cancelHistory();
         if (chart != null) chart.close();

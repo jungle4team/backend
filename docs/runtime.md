@@ -70,7 +70,18 @@ public ApiResponse<HealthResponse> health() {
 | 404 | NOT_FOUND | 리소스 없음. 타인·미존재·해제·기존 모의계좌도 동일하게 처리 |
 | 405 | METHOD_NOT_ALLOWED | 허용되지 않은 HTTP 메서드 |
 | 409 | CONFLICT | 이미 가입한 회원의 가입 재시도, 같은 주문 요청 ID로 다른 주문 제출 |
+| 409 | ORDER_UNAVAILABLE | 신규 지정가 초안에서 호가 단위가 맞지 않으면(예: 70,001원) 잔고 조회 전 `requireLimit()`에서 차단한다. 선택 필드 `reason`은 `INVALID_TICK`이다. 초안은 저장되지 않는다. 가격을 수정하고 다시 검토한다. |
 | 409 | ORDER_UNAVAILABLE | 실전 주문 조건·상태 불일치 또는 [접수 대조](live-receipt-recovery.md) 불가. 대조 실패 시 주문을 재전송하지 않는다 |
+| 409 | KRX_LIMIT, NXT_LIMIT | 지정가가 1원이거나 시장 검증에서 가격 범위·호가 단위를 벗어났다. 신규 초안의 호가 단위 사전 검사는 위의 ORDER_UNAVAILABLE을 참고한다. 가격을 수정하고 다시 검토한다 |
+| 409 | KRX_CALENDAR, NXT_CALENDAR | 거래일 조회 실패, 날짜 불일치 또는 휴장으로 당일 개장을 확인하지 못했다 |
+| 409 | NXT_TIME | 초안 검토 또는 전송 시 NXT 애프터마켓 지원 시간(한국 시각 15:40 이상 20:00 미만)을 벗어났거나 서버 시각을 확인할 수 없다 |
+| 409 | KRX_TIME | 전송 직전 거래 시간이 끝났거나 서버 시각이 장 상태 조회 시각보다 이르다 |
+| 409 | KRX_PRICE, NXT_PRICE | 현재가·가격 범위 조회 실패, 종목·거래소·거래일 불일치 또는 거래 정지 여부를 확인하지 못했다. 거래 정지 중에도 차단한다 |
+| 409 | KRX_SESSION, NXT_SESSION | 장 상태 조회에 실패했거나 해당 거래소의 접속매매 상태와 조회 시각을 확인하지 못했다 |
+| 409 | KRX_STALE, NXT_STALE | 전송 직전 REST 시세의 유효 시간이 지났다. 최신 시세로 주문 조건을 다시 검토한다 |
+| 409 | KRX_DISCONNECTED, NXT_DISCONNECTED | 선택한 거래소의 시세 연결 또는 구독이 끊겼다. 연결과 재구독을 확인한다 |
+| 409 | KRX_WRONG_VIEW, NXT_WRONG_VIEW | 본인 차트의 종목·거래소 선택이나 활성 호가 구독이 주문과 일치하지 않는다. 등록 거절·만료 시 다시 구독한다 |
+| 409 | KRX_TRADE_UNSAFE, NXT_TRADE_UNSAFE | 체결 누계 복구 중이거나 거래 정지 등으로 체결 채널의 거래 가능 상태가 확인되지 않았다. 동기화와 거래 재개를 기다린다 |
 | 409 | VI_ACTIVE | KRX 시장가 신규·정정의 초안 생성 또는 제출 시 VI 발동 중으로 확인돼 전송 차단 |
 | 409 | VI_UNCONFIRMED | 같은 시장가 요청에서 당일 VI 이력이 비었거나(`output=[]`) 조회 실패·불완전한 응답 등으로 해제를 확인하지 못해 전송 차단. [주문 화면 처리](live-order-preview.md#프론트-연동-시-시장가-제한) |
 | 415 | UNSUPPORTED_MEDIA_TYPE | 요청 Content-Type 오류 |

@@ -12,6 +12,19 @@ import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.json.JsonMapper;
 
 class KisGatewayLoggingTests {
+    @Test void dailyLookupTreatsLedgerLimitAsTemporaryUnavailability() throws Exception {
+        var config = new MockKisConfig();
+        try (var stub = config.stub()) {
+            var gateway = config.localGateway(new JsonMapper(), stub);
+            var input = new KisCredentials("REAL", "fixture-key", "fixture-secret", "00123456", "01", "user");
+            var token = new KisGateway.Token("fixture-token", Instant.now().plusSeconds(120));
+            stub.reply("{\"rt_cd\":\"1\",\"msg_cd\":\"EGW00215\"}");
+            var error = assertThrows(ResponseStatusException.class,
+                    () -> gateway.dailyOrders(input, token, java.time.LocalDate.now(), "", "", false));
+            assertEquals(503, error.getStatusCode().value());
+        }
+    }
+
     @Test void onlyTransactionAndSafeErrorCodesReachLogs() throws Exception {
         var config = new MockKisConfig();
         var logger = (Logger) LoggerFactory.getLogger(KisGateway.class);

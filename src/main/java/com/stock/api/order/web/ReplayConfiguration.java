@@ -16,8 +16,10 @@ import org.springframework.web.servlet.HandlerInterceptor;
 import org.springframework.web.servlet.config.annotation.*;
 
 @Configuration(proxyBeanMethods = false)
-@Profile("demo & mock-orders & !prod")
+@Profile(ReplayConfiguration.PROFILE)
 class ReplayConfiguration implements WebMvcConfigurer {
+    static final String PROFILE = "demo & mock-orders & !prod";
+
     @Bean
     @DependsOnDatabaseInitialization // The constructor restores alerts from the replay schema.
     ReplayRoom replayRoom(@Value("${demo.tape}") String tape,

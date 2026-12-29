@@ -66,6 +66,10 @@ class KisGateway {
 
     Token issue(KisCredentials input) {
         if (!KisCredentials.REAL.equals(input.environment())) throw new IllegalArgumentException();
+        return issueKey(new KisServerQuotes.Keys(input.appKey(), input.appSecret()));
+    }
+
+    Token issueKey(KisServerQuotes.Keys input) {
         byte[] payload = json.writeValueAsBytes(Map.of("grant_type", "client_credentials",
                 "appkey", input.appKey(), "appsecret", input.appSecret()));
         var request = request(origin.resolve("/oauth2/tokenP"))
@@ -109,6 +113,19 @@ class KisGateway {
         return read(uri, "TTTC0081R", input, token, next);
     }
 
+    Page tradeProfit(KisCredentials input, Token token, LocalDate date, String symbol,
+                     String fk, String nk, boolean next) {
+        String day = date.format(DateTimeFormatter.BASIC_ISO_DATE);
+        URI uri = UriComponentsBuilder.fromUri(origin)
+                .path("/uapi/domestic-stock/v1/trading/inquire-period-trade-profit")
+                .queryParam("CANO", input.accountNumber()).queryParam("ACNT_PRDT_CD", input.productCode())
+                .queryParam("SORT_DVSN", "02").queryParam("CBLC_DVSN", "00")
+                .queryParam("INQR_STRT_DT", day).queryParam("INQR_END_DT", day)
+                .queryParam("PDNO", symbol).queryParam("CTX_AREA_FK100", "{fk}")
+                .queryParam("CTX_AREA_NK100", "{nk}").encode().buildAndExpand(fk, nk).toUri();
+        return read(uri, "TTTC8715R", input, token, next);
+    }
+
     Page buyableAmount(KisCredentials input, Token token, String symbol, Long limitPriceKrw) {
         URI uri = UriComponentsBuilder.fromUri(origin)
                 .path("/uapi/domestic-stock/v1/trading/inquire-psbl-order")
@@ -129,7 +146,7 @@ class KisGateway {
         return read(uri, "TTTC8408R", input, token, false);
     }
 
-    Page currentPrice(KisCredentials input, Token token, KisReadRequest.Market market, String symbol) {
+    Page currentPrice(KisServerQuotes.Keys input, Token token, KisReadRequest.Market market, String symbol) {
         String code = switch (market) {
             case KRX -> "J";
             case NXT -> "NX";
@@ -142,7 +159,7 @@ class KisGateway {
         return read(uri, "FHKST01010100", input, token, false);
     }
 
-    Page quote(KisCredentials input, Token token, KisReadRequest.QuotePage page) {
+    Page quote(KisServerQuotes.Keys input, Token token, KisReadRequest.QuotePage page) {
         var builder = UriComponentsBuilder.fromUri(origin).path(page.endpoint().path());
         page.query().forEach((name, value) -> builder.queryParam(name, value));
         return read(builder.build().encode().toUri(), page.endpoint().trId(), input, token, false);
@@ -150,6 +167,10 @@ class KisGateway {
 
     private Page read(URI uri, String transaction, KisCredentials input, Token token, boolean next) {
         if (!KisCredentials.REAL.equals(input.environment())) throw new IllegalArgumentException();
+        return read(uri, transaction, new KisServerQuotes.Keys(input.appKey(), input.appSecret()), token, next);
+    }
+
+    private Page read(URI uri, String transaction, KisServerQuotes.Keys input, Token token, boolean next) {
         var request = request(uri).header("authorization", "Bearer " + token.value())
                 .header("appkey", input.appKey()).header("appsecret", input.appSecret())
                 .header("tr_id", transaction).header("custtype", "P")
@@ -205,7 +226,7 @@ class KisGateway {
         boolean parsed = body != null && body.isObject();
         String code = parsed ? body.path("msg_cd").asString(body.path("error_code").asString("")) : "";
         boolean rejected = "EGW00121".equals(code) || "EGW00123".equals(code);
-        boolean limited = "EGW00201".equals(code) || "EGW00133".equals(code);
+        boolean limited = KisRestExecutor.RateLimited.throughputExceeded(code) || "EGW00133".equals(code);
         boolean denied = "EGW00122".equals(code) || "EGW00102".equals(code) || "EGW00103".equals(code);
         boolean success = parsed && (issuance ? body.hasNonNull("access_token")
                 : "0".equals(body.path("rt_cd").asString("")));

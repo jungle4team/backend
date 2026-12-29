@@ -18,29 +18,31 @@
 
 | 경로 | 활성화 조건 | 연결 수명과 제한 |
 | --- | --- | --- |
-| [차트](market-websocket.md) | local에서 `market.websocket.enabled=true`, prod·demo 제외 | /ws/market은 기존 로그인 세션과 필수 동의를 요구한다. 활성 한투 실계좌가 정확히 하나일 때만 허용한다. 여러 종목과 탭이 계좌별 공급자를 공유한다. |
-| [개인 통보](kis-executions.md) | 위 조건에 `market.executions.enabled=true` 추가 | H0STCNI0이 구독 한 칸을 사용한다. 서버에 저장된 HTS ID로만 요청한다. 마지막 인증 시세 세션이 종료되면 수신도 끝난다. |
+| [차트](market-websocket.md) | local에서 시세 전용 키와 공유 설정, `market.websocket.enabled=true`, prod·demo 제외 | /ws/market은 기존 로그인 세션과 필수 동의를 요구한다. 회원들이 서버 공통 시세 공급자를 공유한다. 개인 계좌 연결은 필요하지 않다. |
+| [개인 통보](kis-executions.md) | 위 조건에 `market.executions.enabled=true` 추가 | 활성 실계좌가 하나인 회원의 개인 소켓에 H0STCNI0을 등록한다. 서버에 저장된 HTS ID로만 요청한다. 해당 회원의 마지막 인증 시세 세션이 종료되면 수신도 끝난다. |
 | [실전 주문](live-order-guard.md) | local에서 `orders.live.enabled=true`, prod·demo·mock-orders 제외 | 서버가 LiveOrderController.Server 빈을 제공하고 Rules.mode()가 LIVE여야 한다. LiveTradingConfiguration이 서버 설정과 주문 채널을 제공한다. |
 
-기본 설정은 모두 꺼져 있다. 실전 주문에는 실제 로그인으로 발급한 AccountSession, 유효한 KRX 시세, 거래일별 시간표와 [서버 정책](live-order-guard.md)이 필요하다. V12 적용만으로 주문 권한을 얻을 수 없다. 거래 버튼 활성화나 운영 전환의 근거로 모의 시험 결과를 사용하지 않는다.
+기본 설정은 모두 꺼져 있다. 실전 주문에는 실제 로그인으로 발급한 AccountSession, 주문 거래소의 유효한 시세, 거래일별 시간표와 [서버 정책](live-order-guard.md)이 필요하다. V12 적용만으로 주문 권한을 얻을 수 없다. 거래 버튼 활성화나 운영 전환의 근거로 모의 시험 결과를 사용하지 않는다.
 
-- [로그인 상태](google-login.md)의 `GET /api/auth/me`는 현재 `orderLocked`를 항상 `true`로 반환한다. 세션의 30분 미사용 잠금과 계좌별 권한 검사는 주문 경로에서 수행한다. 화면에 실제 잠금 상태를 표시하려면 인증 API와 별도로 연동해야 한다.
+- [로그인 상태](google-login.md)의 `GET /api/auth/me`는 `orderLocked`를 항상 `true`로 반환한다. 주문 화면은 [GET /api/trading/status](trading-status.md)로 현재 세션의 잠금과 계좌별 주문 권한을 확인한다.
 - [주문 초안](live-order-preview.md)은 예상 금액과 체결 후 비중을 저장한다. 취소 또는 잔고 정보 부족으로 값이 null이면 화면에서도 미확인으로 구분한다.
 - [접수 대조](live-receipt-recovery.md)는 응답 유실 시 주문을 재전송하지 않고 사용자가 요청한 주문을 당일 내역과 비교한다.
 - [실전 알림](minhee-storage.md#실전-체결거부-알림)은 확정한 체결과 거부를 알림함과 SSE로 전달한다. 알림 연결 자체가 한투 개인 통보 구독을 생성하지 않는다.
 
 ## 사용자 확인과 전송
 
+[프론트 연동 규격과 재연결 절차](krx-live-frontend.md)에서 주문 상세, 체결 알림, 차단 사유와 요청 예시를 확인한다.
+
 기본 경로는 `/api/accounts/{accountId}/live-orders`다. accountId는 서비스 내부 계좌 ID다. 모든 POST에 로그인 쿠키와 X-CSRF-TOKEN이 필요하다.
 
 | 요청 | 동작 |
 | --- | --- |
-| POST /drafts | clientOrderId, tradingDay, kind, symbol, side, quantity를 받는다. LIMIT과 REVISE_LIMIT만 limitPrice가 필요하다. REVISE_LIMIT, REVISE_MARKET, CANCEL은 originalClientOrderId도 필요하다. 신규 시장가는 MARKET이다. |
+| POST /drafts | clientOrderId, tradingDay, kind, symbol, side, quantity를 받는다. LIMIT과 REVISE_LIMIT만 limitPrice가 필요하다. REVISE_LIMIT, REVISE_MARKET, CANCEL은 originalClientOrderId도 필요하다. CANCEL은 추가로 당일 목록에서 선택한 orderNo를 originalOrderNo 문자열로 전달한다. 신규 시장가는 MARKET이다. |
 | POST /{id}/submit | 사용자가 확인한 data.review 전체를 review에 담고 confirmed를 true로 전달한다. 초안 생성 후 5분 이내에 계좌·원주문·조건·위험 평가 단가를 대조한다. |
 | GET /{id} | 저장된 review와 state를 조회한다. 접수 결과가 불명확하면 이 경로로 확인한다. |
 
 - **시장가 신규·정정은 당일 VI 해제 기록이 확인된 경우에만 가능하다.** 이력이 비어 있으면 409 `VI_UNCONFIRMED`로 차단한다. [프론트 표시와 오류 처리](live-order-preview.md#프론트-연동-시-시장가-제한)를 참고한다.
-- 신규 지정가는 KisLiveOrders를 거친다. 시장가 및 정정·취소는 KisLiveActions를 거친다. 둘 다 KRX 현금 주문만 지원한다. 계좌별로 전송을 직렬화하고 가능 수량 확인과 호출 한도 대기가 끝난 후 권한과 시세를 재검사한다.
+- 신규 지정가는 KisLiveOrders를 거친다. 시장가 및 정정·취소는 KisLiveActions를 거친다. KRX 현금 주문과 [NXT 애프터마켓 신규 현금 지정가](live-order-guard.md#nxt-애프터마켓)를 지원한다. 계좌별로 전송을 직렬화하고 가능 수량 확인과 호출 한도 대기가 끝난 후 권한과 시세를 재검사한다.
 - 시장가는 서버가 제공한 당일 상한가로 위험 금액을 평가하고 한투 주문 단가는 0으로 전송한다. 매수 정정은 원주문과 정정분을 모두 한도에 보수적으로 반영한다. 취소 요청은 매수 한도를 추가로 사용하지 않는다. 취소도 정규장·시세·잠금 조건을 검사한다.
 - [V10](../src/main/resources/db/migration/V10__live_order_actions.sql)는 원주문과 변경 주문을 연결한다. 저장된 잔량과 한투 변경 가능 수량으로 요청 수량을 검증한다. 접수되면 OPEN이다. 실제 체결과 취소 확정은 당일 조회를 대조한 후에 반영한다.
 - 매도 정정에는 이미 원주문에 묶인 주식을 신규 매도 가능 수량으로 다시 요구하지 않는다. 매수 정정의 계좌 여력은 원주문에 지정가가 확인되면 `max(새 위험 단가 − 원지정가, 0) × 정정 수량`만큼의 추가 현금을 미수 없는 매수 가능 금액과 비교한다. 원주문이 시장가면 상한가를 예치 금액으로 추정할 수 없어 전체 금액과 수량을 확인한다. 서비스 자체 매수 한도는 위와 같이 별도로 적용한다.
@@ -52,7 +54,7 @@
 
 실전 주문을 활성화하면 [기동 검사](kis-rate-limit.md#실전-주문-기동-검사)가 공유 큐와 신선도 설정을 먼저 대조한다. `liveStartupChecksActualOrderLaneBeforeAnyRead`에서 초당 1·2건과 3초, 초당 3건과 2초 조합은 조회 전에 거절했고, 초당 3건과 3초 조합은 기동했다.
 
-아래 주문 경로 테스트는 기동 검사와 별개로 전송 직전 차단을 검증하기 위해 컨트롤러를 직접 생성한다. `newLimitBuyWithSharedRestBudget`에서 70,000원 지정가 1주 매수를 확인한 뒤 제출했다. 초당 1건에서는 제출 시 GET 7건 뒤 POST 없이 원장에 `REJECTED/BLOCKED`가 기록됐다. 초당 3건에서는 GET 7건과 POST 1건으로 `OPEN`이 됐다.
+아래 주문 경로 테스트는 기동 검사와 별개로 전송 직전 차단을 검증하기 위해 컨트롤러를 직접 생성한다. `newLimitBuyWithSharedRestBudget`에서 70,000원 지정가 1주 매수를 확인한 뒤 제출했다. 거래일과 가격 범위를 초안에서 확인한 후 제출 시 현재가·장 상태·시장가 가능량·지정가 가능량을 조회했다. 모의 상한가는 90,000원, 주문 가능 현금은 80,000원이고 시장가 0주와 지정가 1주가 반환됐다. 초당 1건에서는 제출 시 GET 4건 뒤 시세가 만료돼 POST 없이 원장에 `REJECTED/BLOCKED`가 기록됐다. 초당 3건에서는 GET 4건과 POST 1건으로 `OPEN`이 됐다.
 
 [주문 경로 테스트](../src/test/java/com/stock/api/auth/KisOrderFlowTest.java)의 `revisionWithRealMarketReadsSharesOneBudgetAndBlocksStaleDispatch`에서 주문 컨트롤러와 로컬 한투 대역을 연결했다. 시세 조회, 계좌 조회, 주문 전송이 한도 하나를 공유한다. 지정가 매수 3주를 70,000원에서 71,000원으로 정정하고 신선도는 3초로 고정했다.
 

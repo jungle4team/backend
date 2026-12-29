@@ -13,7 +13,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
-/** The HTS ID and credentials must come from the same authenticated real account as the market socket. */
+/** The HTS ID and credentials must come from the authenticated real account that owns this private socket. */
 @Component
 @Profile("local & !prod & !demo")
 @ConditionalOnProperty(name = "market.executions.enabled", havingValue = "true")

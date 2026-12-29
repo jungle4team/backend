@@ -1,10 +1,12 @@
 package com.stock.api.auth;
 
+import com.stock.api.kis.ExecutionFeedStatus;
 import com.stock.api.kis.KisOrderChannels;
 import com.stock.api.kis.KisTokenProvider;
 import com.stock.api.kis.KisVault;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Optional;
 import java.util.Set;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -31,6 +33,12 @@ class LiveTradingConfiguration {
             if (refusalCodes.stream().anyMatch(code -> !code.matches("[A-Z0-9]{1,20}")))
                 throw new IllegalArgumentException("Invalid broker refusal code");
         }
+    }
+
+    @Bean
+    TradingStatusController.Live liveStatus(LiveOrderController.Server server, KisAccountResolver accounts,
+                                            Optional<ExecutionFeedStatus> feed) {
+        return new TradingStatusController.Live(server, accounts, feed);
     }
 
     @Bean(destroyMethod = "close")

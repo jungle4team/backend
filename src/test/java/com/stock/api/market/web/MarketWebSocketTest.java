@@ -515,7 +515,10 @@ class MarketWebSocketTest {
         assertEquals(OPEN.plusSeconds(1).toString(), trade.at("/data/receivedAt").asString());
         assertEquals("FRESH", second.next("status").at("/data/trade").asString());
         first.send(SUB);
-        assertEquals(3, first.next("subscribed").path("revision").asInt());
+        var rejoined = first.next("subscribed");
+        assertEquals(3, rejoined.path("revision").asInt());
+        assertEquals(OPEN.plusSeconds(1).toString(), rejoined.at("/data/latestTrade/receivedAt").asString());
+        assertEquals("FRESH", rejoined.at("/data/latestTrade/freshness").asString());
         first.next("status");
         first.next("book");
         first.next("history");
@@ -527,6 +530,41 @@ class MarketWebSocketTest {
         verify(first.socket, timeout(3000)).close(any());
         provider.advance(Duration.ofSeconds(1));
         assertEquals(3, published.size());
+    }
+
+    @Test void sameLiveMarketFansOutWithinOneAccountOnlyAndRetiresEmptyRoutes() throws Exception {
+        handler.close();
+        var chart = mock(KisChartSubscription.class);
+        when(chart.view()).thenReturn(new KisChartSubscription.View(MarketKey.Venue.KRX,
+                KisChartSubscription.BookState.WAITING, Optional.empty()));
+        when(chart.accepts(any(MarketEvent.Trade.class))).thenReturn(true);
+        handler = new MarketWebSocket(principal -> Optional.of(new MarketAccess.Scope(
+                principal.getName().equals("other") ? 55 : 42, TRADES.source(), DAY, provider.clock(),
+                10000, market -> chart, history, authorized::get)));
+        var first = new Tab();
+        var second = new Tab();
+        var other = new Tab("other", "");
+        other.next("connected");
+        first.subscribe(SUB);
+        second.subscribe(SUB);
+        other.subscribe(SUB);
+        assertEquals(2, handler.activeRoutes());
+        handler.quote(trade(0, 101, 1));
+        for (var same : List.of(first, second)) {
+            assertEquals(101, same.next("trade").at("/data/tick/price").asLong());
+            same.next("status");
+        }
+        handler.quote(trade(new SubscriptionKey(55L, SAMSUNG, Channel.TRADE), 1, 0, 202, 1, LIVE));
+        assertEquals(202, other.next("trade").at("/data/tick/price").asLong());
+        other.next("status");
+        first.send(UNSUB);
+        first.next("unsubscribed");
+        assertEquals(2, handler.activeRoutes());
+        second.send(UNSUB);
+        second.next("unsubscribed");
+        assertEquals(1, handler.activeRoutes());
+        handler.afterConnectionClosed(other.socket, CloseStatus.NORMAL);
+        assertEquals(0, handler.activeRoutes());
     }
 
     @Test void logoutAndResubscriptionDoNotClearAnotherAccountsQuotes() throws Exception {

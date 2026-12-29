@@ -8,14 +8,14 @@ import org.springframework.web.server.ResponseStatusException;
 import static com.stock.api.market.quote.QuoteController.*;
 import static org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE;
 
-/** Resolve the verified session, consent and owned account on each request.
- * Reject missing login (401) or consent (403). Empty means no available account.
+/** Resolve the verified session and consent on each request.
+ * Reject missing login (401) or consent (403). Empty means no available feed.
  */
 @FunctionalInterface
 public interface QuoteClientProvider {
     Optional<Client> forCurrentUser(String symbol, Venue venue);
 
-    /** Bound to one authorized account. A price-only adapter must not invent missing data. */
+    /** Bound to the authorized market feed. A price-only adapter must not invent missing data. */
     @FunctionalInterface
     interface Client {
         Price price();

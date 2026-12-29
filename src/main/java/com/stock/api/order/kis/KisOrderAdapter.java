@@ -309,7 +309,7 @@ public final class KisOrderAdapter {
         Key original = change.original();
         Attempt parent = attempts.get(original);
         if (parent == null || !(parent.result() instanceof Accepted(var reference))
-                || parent.command() instanceof Cancel || !reference.tradingDay().equals(change.tradingDay())
+                || parent.command().venue() != change.venue() || parent.command() instanceof Cancel || !reference.tradingDay().equals(change.tradingDay())
                 || unresolvedChanges.containsKey(original))
             throw new IllegalStateException("Original order unavailable");
         long cap = remainingCaps.get(original);
@@ -335,7 +335,7 @@ public final class KisOrderAdapter {
     static Request cashRequest(BrokerAccount account, Cash order) {
         boolean sell = order.side() == Side.SELL;
         return new Request(account, PATH + "order-cash", sell ? "TTTC0011U" : "TTTC0012U",
-                Map.of("EXCG_ID_DVSN_CD", "KRX", "PDNO", order.symbol(),
+                Map.of("EXCG_ID_DVSN_CD", order.venue().name(), "PDNO", order.symbol(),
                         "ORD_DVSN", division(order.price()), "ORD_UNPR", price(order.price()),
                         "ORD_QTY", Long.toString(order.quantity()), "SLL_TYPE", sell ? "01" : "",
                         "CNDT_PRIC", ""));

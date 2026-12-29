@@ -19,6 +19,10 @@ import java.util.function.LongFunction;
 public final class KisLiveOrders {
     /** Server-owned state. Read the current principal and locks anew on each check. */
     public interface Policy {
+        default boolean manualLimits() { return false; }
+        default Supplier<Market> prepareNewLimit(long user, BrokerAccount account, MarketKey key, long price) {
+            return prepareMarket(user, account, key, price);
+        }
         default Mode mode() { return Mode.DISABLED; }
         long currentUserId();
         boolean tradingLocked(long userId, BrokerAccount account);
@@ -77,7 +81,7 @@ public final class KisLiveOrders {
             throw new SecurityException("Broker account required");
         accounts.requireOwnedAccount(user, account.id());
         if (policy.tradingLocked(user, account)) throw new SecurityException("Trading locked");
-        var key = new MarketKey(order.symbol(), MarketKey.Venue.KRX, order.tradingDay());
+        var key = new MarketKey(order.symbol(), order.venue(), order.tradingDay());
         policy.draftLimits(user, account, key, order.limitPrice()).requireLimit(order);
         var preview = LiveOrderPreview.NONE;
         if (includePreview) {
@@ -97,6 +101,7 @@ public final class KisLiveOrders {
         long user = principal();
         var saved = journal.find(user, draftId).orElseThrow(() -> new SecurityException("Unknown draft"));
         Checks checks = new Checks() {
+            public boolean manualLimits() { return policy.manualLimits(); }
             public Mode mode() { return policy.mode(); }
             public long currentUserId() { return policy.currentUserId(); }
             public Access access(long id, BrokerAccount account) {
@@ -104,10 +109,10 @@ public final class KisLiveOrders {
                 return new Access(id, true, policy.tradingLocked(id, account));
             }
             public Market market(long id, BrokerAccount account, MarketKey key, long price) {
-                return policy.market(id, account, key, price);
+                return policy.prepareNewLimit(id, account, key, price).get();
             }
             public Supplier<Market> prepareMarket(long id, BrokerAccount account, MarketKey key, long price) {
-                return policy.prepareMarket(id, account, key, price);
+                return policy.prepareNewLimit(id, account, key, price);
             }
             public BuyLimits buyLimits(long id, MarketKey key) { return journal.buyLimits(id, key); }
         };

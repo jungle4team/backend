@@ -1,7 +1,5 @@
 package com.stock.api.auth;
 
-import com.stock.api.kis.KisAuthenticatedClient;
-import com.stock.api.kis.KisReadRequest;
 import com.stock.api.kis.LiveMarketHealth;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketPhase;
@@ -29,20 +27,17 @@ class KrxOrderMarketTest {
     private String openDay = "Y", code = "20", halt = "N", bookTime = "100000";
     private String priceDate = "20261224", bookDate = "20261224";
     private String viRows = "[]";
+    private boolean manual;
+    private LiveMarketHealth.ManualStatus readiness = LiveMarketHealth.ManualStatus.DISCONNECTED;
     private boolean marketPrice;
     private boolean connected = true;
     private int calls;
     private KrxSessions sessions = new KrxSessions(Map.of(DAY,
             new KrxSessions.Hours(LocalTime.of(10,0),LocalTime.of(14,0))));
 
-    private final KisAuthenticatedClient reads = new KisAuthenticatedClient() {
-        @SuppressWarnings("unchecked")
-        public <T> T executeRead(long user, long account, KisReadRequest<T> request) {
-            assertEquals(35,user);
-            assertEquals(11,account);
+    private final KisQuoteSource.Reads reads = page -> {
             calls++;
-            var page = assertInstanceOf(KisReadRequest.QuotePage.class,request);
-            return (T) json.readTree(switch (page.endpoint()) {
+            return json.readTree(switch (page.endpoint()) {
                 case HOLIDAY -> """
                         {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"%s","bzdy_yn":"Y"}]}
                         """.formatted(openDay);
@@ -58,19 +53,27 @@ class KrxOrderMarketTest {
                         """.formatted(code,bookTime,bookDate);
                 default -> throw new AssertionError();
             });
-        }
     };
 
     private Supplier<Market> prepare(MarketKey key, LocalTime time) {
         var clock = Clock.fixed(DAY.atTime(time).atZone(KST).toInstant(),ZoneOffset.UTC);
         var rules = new LiveOrderController.Rules() {
+            public boolean manualLimits() { return manual; }
             public boolean locked(long user, BrokerAccount target) { return false; }
             public LiveOrderController.Limits limits(long user, BrokerAccount target, MarketKey instrument, long limit) {
                 return new LiveOrderController.Limits(true,100,50);
             }
         };
-        LiveMarketHealth health = (user, account, market) ->
-                connected && user == 35 && account == ACCOUNT.id() && KEY.equals(market);
+        LiveMarketHealth health = new LiveMarketHealth() {
+            public boolean eligible(long user, MarketKey market) {
+                return connected && user == 35 && KEY.equals(market);
+            }
+            public ManualStatus manualLimit(long user, MarketKey market) {
+                assertEquals(35,user);
+                assertEquals(key,market);
+                return readiness;
+            }
+        };
         var service = new KrxOrderMarket(new KisQuoteSource(reads,sessions),sessions,Optional.of(health));
         if (marketPrice) return service.prepareMarketPrice(35,ACCOUNT,key,
                 new LiveOrderController.Server(rules,clock,Duration.ofSeconds(3),null));
@@ -80,6 +83,42 @@ class KrxOrderMarketTest {
 
     private Market at(int hour, int minute, int second) {
         return prepare(KEY,LocalTime.of(hour,minute,second)).get();
+    }
+
+    @Test void manualLimitToleratesQuietBookButStillChecksTransportAndSession() {
+        connected = false;
+        readiness = LiveMarketHealth.ManualStatus.READY;
+        assertThrows(IllegalStateException.class,() -> at(10,0,0));
+        manual = true;
+        assertTrue(at(10,0,0).liveAndFresh());
+        var key = new MarketKey(KEY.symbol(),MarketKey.Venue.KRX,DAY);
+        var check = prepare(key,LocalTime.of(10,0,0));
+        assertTrue(check.get().liveAndFresh());
+        for (var status : LiveMarketHealth.ManualStatus.values()) {
+            readiness = status;
+            if (status == LiveMarketHealth.ManualStatus.READY || status == LiveMarketHealth.ManualStatus.BOOK_STALE
+                    || status == LiveMarketHealth.ManualStatus.BOOK_EMPTY) {
+                assertTrue(check.get().liveAndFresh());
+                continue;
+            }
+            assertEquals("KRX_" + status.name(),assertThrows(KrxOrderMarket.ManualBlocked.class,check::get).code);
+        }
+        readiness = LiveMarketHealth.ManualStatus.READY;
+        assertTrue(prepare(key,LocalTime.of(10,1,0)).get().liveAndFresh());
+        manual = false;
+        connected = true;
+        assertThrows(IllegalStateException.class, () -> at(10,1,0));
+    }
+
+    @Test void manualDraftValidatesDailyBoundsBeforeReview() {
+        var service = new KrxOrderMarket(new KisQuoteSource(reads,sessions),sessions,Optional.empty());
+        var key = new MarketKey(KEY.symbol(),MarketKey.Venue.KRX,DAY);
+        var clock = Clock.fixed(DAY.atTime(10,0).atZone(KST).toInstant(),ZoneOffset.UTC);
+        for (long price : List.of(1L, 49900L, 70001L, 90100L))
+            assertEquals("KRX_LIMIT", assertThrows(KrxOrderMarket.ManualBlocked.class,
+                    () -> service.validateManualDraft(key, price, clock)).code);
+        service.validateManualDraft(key, 70000, clock);
+        assertEquals(6,calls);
     }
 
     @Test void usesSeoulSchedulePriceBoundsAndChecksFeedAgainAfterWaiting() {
