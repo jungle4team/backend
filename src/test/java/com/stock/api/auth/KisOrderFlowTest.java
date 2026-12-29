@@ -58,6 +58,11 @@ class KisOrderFlowTest {
         }
 
         @Bean
+        ExecutionFeedStatus testExecutions() {
+            return org.mockito.Mockito.mock(ExecutionFeedStatus.class);
+        }
+
+        @Bean
         LiveMarketHealth testFeed() {
             return new LiveMarketHealth() {
                 public boolean eligible(long user, MarketKey key) {
@@ -1755,6 +1760,61 @@ class KisOrderFlowTest {
                 .contentType("application/json").content(terms))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("DRAFT"));
         assertEquals(3,kis.requests.size());
+    }
+
+    @Test void statusUsesSessionAndExistingFeedWithoutRefreshingOrderActivity(
+            @Autowired ExecutionFeedStatus feed) throws Exception {
+        String path = "/api/trading/status";
+        var session = new MockHttpSession();
+        mvc.perform(get(path)).andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", "no-store"));
+        session.setAttribute(AccountSession.ATTRIBUTE, new AccountSession(owner, false));
+        mvc.perform(get(path).session(session)).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("CONSENT_REQUIRED"));
+        session.setAttribute(AccountSession.ATTRIBUTE, new AccountSession(Long.MAX_VALUE, true));
+        mvc.perform(get(path).session(session).param("accountId", Long.toString(account.id())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.reason").value("ACCOUNT_REQUIRED"))
+                .andExpect(jsonPath("$.data.accountId").doesNotExist())
+                .andExpect(jsonPath("$.data.accountConnected").value(false))
+                .andExpect(jsonPath("$.data.orderEnabled").value(false));
+
+        var ticker = new java.util.concurrent.atomic.AtomicLong();
+        session.setAttribute(AccountSession.ATTRIBUTE, new AccountSession(owner, true, ticker::get));
+        mvc.perform(get(path).session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.mode").value("LIVE"))
+                .andExpect(jsonPath("$.data.accountConnected").value(true))
+                .andExpect(jsonPath("$.data.reason").value("NO_PERMISSION"))
+                .andExpect(jsonPath("$.data.orderEnabled").value(false))
+                .andExpect(jsonPath("$.data.executionFeedConnected").value(false));
+        allowInstrument();
+        org.mockito.Mockito.when(feed.connected(owner, account.id())).thenReturn(true);
+        ticker.set(Duration.ofMinutes(29).toNanos());
+        mvc.perform(get(path).session(session)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.accountId").value(account.id()))
+                .andExpect(jsonPath("$.data.reason").value("READY"))
+                .andExpect(jsonPath("$.data.orderEnabled").value(true))
+                .andExpect(jsonPath("$.data.orderLocked").value(false))
+                .andExpect(jsonPath("$.data.executionFeedConnected").value(true));
+        ticker.set(Duration.ofMinutes(30).toNanos());
+        mvc.perform(get(path).session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reason").value("ORDER_LOCKED"))
+                .andExpect(jsonPath("$.data.orderLocked").value(true))
+                .andExpect(jsonPath("$.data.orderEnabled").value(false));
+        assertTrue(kis.requests.isEmpty());
+    }
+
+    @Test void tradingStatusNeverSelectsTheFirstOfMultipleAccounts() throws Exception {
+        allowInstrument();
+        kis.reply(MockKisConfig.TOKEN);
+        kis.reply(MockKisConfig.EMPTY);
+        accounts.connect(owner, new KisCredentials("REAL", "other-key", "other-secret", "00123457", "01", "demo-user"));
+        kis.reset();
+        mvc.perform(get("/api/trading/status").sessionAttr(AccountSession.ATTRIBUTE, new AccountSession(owner, true)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.reason").value("MULTIPLE_ACCOUNTS"))
+                .andExpect(jsonPath("$.data.accountId").doesNotExist())
+                .andExpect(jsonPath("$.data.orderEnabled").value(false));
+        assertTrue(kis.requests.isEmpty());
     }
 
     @Test void oneWonDraftIsRejectedWithoutBrokerReads() throws Exception {

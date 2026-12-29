@@ -24,7 +24,7 @@
 
 기본 설정은 모두 꺼져 있다. 실전 주문에는 실제 로그인으로 발급한 AccountSession, 유효한 KRX 시세, 거래일별 시간표와 [서버 정책](live-order-guard.md)이 필요하다. V12 적용만으로 주문 권한을 얻을 수 없다. 거래 버튼 활성화나 운영 전환의 근거로 모의 시험 결과를 사용하지 않는다.
 
-- [로그인 상태](google-login.md)의 `GET /api/auth/me`는 현재 `orderLocked`를 항상 `true`로 반환한다. 세션의 30분 미사용 잠금과 계좌별 권한 검사는 주문 경로에서 수행한다. 화면에 실제 잠금 상태를 표시하려면 인증 API와 별도로 연동해야 한다.
+- [로그인 상태](google-login.md)의 `GET /api/auth/me`는 `orderLocked`를 항상 `true`로 반환한다. 주문 화면은 [GET /api/trading/status](trading-status.md)로 현재 세션의 잠금과 계좌별 주문 권한을 확인한다.
 - [주문 초안](live-order-preview.md)은 예상 금액과 체결 후 비중을 저장한다. 취소 또는 잔고 정보 부족으로 값이 null이면 화면에서도 미확인으로 구분한다.
 - [접수 대조](live-receipt-recovery.md)는 응답 유실 시 주문을 재전송하지 않고 사용자가 요청한 주문을 당일 내역과 비교한다.
 - [실전 알림](minhee-storage.md#실전-체결거부-알림)은 확정한 체결과 거부를 알림함과 SSE로 전달한다. 알림 연결 자체가 한투 개인 통보 구독을 생성하지 않는다.

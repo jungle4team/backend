@@ -1349,8 +1349,10 @@ class KisMarketProviderTest {
         var batch = encrypted(KEY, "002", one + "^" + two + "^");
         receive(batch);
         receive(noticeAck("wrong", KEY));
+        assertFalse(feed.executionFeedConnected());
         receive(batch);
         receive(noticeAck("testHts", KEY).replace("\"Y\"", "\"" + flag + "\""));
+        assertTrue(feed.executionFeedConnected());
         receive("1|H0STCNI0|001|invalid!");
         receive("0|H0STCNI0|001|" + one);
         receive(batch.replace("CNI0", "CNI9"));
@@ -1400,6 +1402,7 @@ class KisMarketProviderTest {
         feed.tick();
         sent.remove();
         receive(noticeAck("testHts", "short"));
+        assertFalse(feed.executionFeedConnected());
         var row = "old" + "^0".repeat(25);
         var old = encrypted(KEY, "001", row);
         receive(old);
@@ -1417,11 +1420,13 @@ class KisMarketProviderTest {
         feed.tick();
         feed.tick();
         assertTrue(sent.remove().contains("H0STCNI0"));
+        assertFalse(feed.executionFeedConnected());
         oldPeer.onText(oldSocket, noticeAck("testHts", KEY), true);
         oldPeer.onText(oldSocket, old, true);
         receive(old);
         var current = "b".repeat(32);
         receive(noticeAck("testHts", current));
+        assertTrue(feed.executionFeedConnected());
         receive(old);
         var next = "new" + "^1".repeat(25);
         receive(encrypted(current, "001", next));

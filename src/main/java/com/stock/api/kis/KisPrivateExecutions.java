@@ -20,7 +20,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 @Component
 @Profile("local & !prod & !demo")
 @ConditionalOnProperty(name = "market.executions.enabled", havingValue = "true")
-final class KisPrivateExecutions implements AutoCloseable {
+final class KisPrivateExecutions implements ExecutionFeedStatus, AutoCloseable {
     private final KisAccountResolver accounts;
     private final KisVault vault;
     private final KisMarketClient client;
@@ -39,6 +39,17 @@ final class KisPrivateExecutions implements AutoCloseable {
         this.executions = executions;
         this.events = events;
         this.serverKey = serverKey;
+    }
+
+    @Override public boolean connected(long userId, long accountId) {
+        KisMarketProvider socket;
+        synchronized (this) {
+            var watch = watches.get(userId);
+            if (closed || watch == null) return false;
+            socket = watch.connection;
+        }
+        // Do not hold the shared watch lock while inspecting a single provider.
+        return socket != null && socket.accountId() == accountId && socket.executionFeedConnected();
     }
 
     Runnable join(Member member) {

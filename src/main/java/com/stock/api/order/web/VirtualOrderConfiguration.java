@@ -14,7 +14,7 @@ import org.springframework.context.annotation.Profile;
 
 /** No default owner, account, credentials, market permission or live-order fallback. */
 @Configuration(proxyBeanMethods = false)
-@Profile("mock-orders & !prod")
+@Profile(ReplayConfiguration.PROFILE)
 public class VirtualOrderConfiguration {
     @Bean
     VirtualOrderService virtualOrderService(VirtualOrderService.Access access, MarketDataProvider feed,

@@ -13,7 +13,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@Profile("demo & mock-orders & !prod")
+@Profile(ReplayConfiguration.PROFILE)
 class ReplayController {
     private final ReplayRoom room;
     private final VirtualOrderService service;

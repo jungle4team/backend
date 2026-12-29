@@ -46,6 +46,10 @@ final class KisExecutionFeed implements AutoCloseable {
         return !closed && active.getAsBoolean() && LocalDate.now(clock).equals(session.scope().day());
     }
 
+    boolean subscribed() {
+        return keys != null && current();
+    }
+
     boolean needsSubscription(long now) {
         return keys == null && now >= retryAt;
     }

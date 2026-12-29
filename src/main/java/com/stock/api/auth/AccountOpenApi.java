@@ -16,6 +16,8 @@ class AccountOpenApi {
     @Bean
     OpenApiCustomizer accountResponses() {
         return api -> {
+            var trading = api.getPaths().get("/api/trading/status");
+            if (trading != null && trading.getGet() != null) protectedOperation(trading.getGet());
             var accounts = api.getPaths().get("/api/accounts");
             if (accounts != null && accounts.getGet() != null) {
                 protectedOperation(accounts.getGet());
