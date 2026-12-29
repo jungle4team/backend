@@ -56,8 +56,11 @@ java scripts/SetupKisKeys.java
 | `depositKrw` | 예수금 | `output2[0].dnca_tot_amt` |
 | `d2EstimatedDepositKrw` | D+2 추정 예수금 | `output2[0].prvs_rcdl_excc_amt` (가수도정산금액) |
 | `totalAssetsKrw` | 국내주식 계좌 총자산 | `output2[0].tot_evlu_amt` (총평가금액) |
+| `netAssetsKrw` | 국내주식 계좌 순자산금액 | `output2[0].nass_amt` |
+| `totalPurchaseAmountKrw` | 보유 종목 매입금액 합계 | `output2[0].pchs_amt_smtl_amt` |
 | `holdingsValueKrw` | 종목 평가금액 합계 | `output2[0].evlu_amt_smtl_amt` |
 | `evaluationPnlKrw` | 종목 평가손익 합계 | `output2[0].evlu_pfls_smtl_amt` |
+| `holdings[].purchaseAmountKrw` | 개별 종목 매입금액 | `output1[].pchs_amt` |
 | `holdings[].evaluationAmountKrw` | 개별 종목 평가금액 | `output1[].evlu_amt` |
 | `holdings[].weightPct` | 총자산 대비 비중(%) | 종목 평가금액 × 100 ÷ 총평가금액 |
 
@@ -68,7 +71,7 @@ java scripts/SetupKisKeys.java
 금액이 누락되거나 숫자로 해석되지 않으면 502 `BAD_GATEWAY`를 반환한다. 보유 종목은 각 페이지에서 수량이 양수인 종목만 합친다. 반복 커서·중복 종목·100페이지 초과·중간 실패 시 부분 응답을 버린다. `fetchedAt`은 조회 완료 시각이며 비율 5는 5%다.
 
 ```json
-{"data":{"accountId":42,"environment":"REAL","fetchedAt":"2026-12-25T06:30:00Z","depositKrw":1250000,"d2EstimatedDepositKrw":1200000,"totalAssetsKrw":1935000,"holdingsValueKrw":735000,"evaluationPnlKrw":35000,"holdings":[{"symbol":"005930","name":"삼성전자","quantity":10,"averagePriceKrw":70000,"currentPriceKrw":73500,"dayChangePct":-0.4,"evaluationPnlKrw":35000,"returnPct":5.0,"evaluationAmountKrw":735000,"weightPct":37.98}]}}
+{"data":{"accountId":42,"environment":"REAL","fetchedAt":"2026-12-25T06:30:00Z","depositKrw":1250000,"d2EstimatedDepositKrw":1200000,"totalAssetsKrw":1935000,"netAssetsKrw":1935000,"totalPurchaseAmountKrw":700000,"holdingsValueKrw":735000,"evaluationPnlKrw":35000,"holdings":[{"symbol":"005930","name":"삼성전자","quantity":10,"averagePriceKrw":70000,"purchaseAmountKrw":700000,"currentPriceKrw":73500,"dayChangePct":-0.4,"evaluationPnlKrw":35000,"returnPct":5.0,"evaluationAmountKrw":735000,"weightPct":37.98}]}}
 ```
 
 ### 당일 주문 내역
@@ -200,6 +203,34 @@ var seed = mockOrderAccount.initialSnapshot("005930", 70000L);
 
 이 예시는 미체결 주문이 이미 있는 상태다. 예약 금액·수량이 0이어야 하는 Mock 서버에서는 총액과 보유 수량으로 초기화한 뒤 주문을 접수해 예약을 만든다. 예시의 예약분을 초기 잔고에 직접 넣거나 이중으로 차감하지 않는다.
 
+### 가상 체결 전후 잔고 대조
+
+[VirtualBalanceReconciliationTest](../src/test/java/com/stock/api/integration/VirtualBalanceReconciliationTest.java)는 로컬 Mock Server의 주문별 누적 체결 내역과 계좌 잔고를 HTTP로 각각 조회한다. 한투 인증 정보, DB, 녹화 파일 없이 실행할 수 있다.
+
+```sh
+./gradlew --offline test --tests 'com.stock.api.integration.VirtualBalanceReconciliationTest'
+```
+
+매수와 매도는 각각 위 예시와 같은 새 계좌에서 시작한다. 기존 미체결 주문으로 20만 원과 2주를 예약한 뒤, 같은 방향으로 7만 원에 2주와 4주를 주문한다. 두 주문에서 총 4주를 체결하고 같은 주문과 호가를 다시 보낸다. 이후 1주를 추가 체결하고 마지막 1주를 취소한다.
+
+| 시점 | 매수 시 예수금 / 보유량 | 매도 시 예수금 / 보유량 |
+|---|---|---|
+| 주문 전과 접수 직후 | 1,000,000원 / 10주 | 1,000,000원 / 10주 |
+| 4주 체결 후와 중복 전송 후 | 720,700원 / 14주 | 1,280,700원 / 6주 |
+| 5주 체결 후와 잔량 취소 후 | 650,800원 / 15주 | 1,350,800원 / 5주 |
+
+매수 체결가는 69,800원 3주와 69,900원 2주, 매도 체결가는 70,200원 3주와 70,100원 2주다. 수수료와 세금은 제외한다. 각 단계에서 주문별 최신 누적 내역을 한 번씩만 합산해 주문 전 잔고와 비교한다. 마지막 취소는 해당 주문의 예약만 풀고 기존 20만 원과 2주는 유지해야 한다.
+
+불일치가 발생하면 테스트 보고서의 주문 방향·단계·누적 체결량·예상값·실제값을 기준으로 아래 항목을 확인한다. 원인이 확인되면 재현 단계와 수정 범위를 함께 기록한다.
+
+| 차이가 난 항목 | 확인할 원인과 보정 범위 |
+|---|---|
+| 예수금 | 지정가로 대금을 계산했는지 확인하고 해당 가상 체결의 가격별 대금 합산을 점검한다. |
+| 보유 수량 | 주문별 체결 ID 중복·누락을 확인한다. 서로 다른 주문에서 같은 ID를 쓸 수 있다. |
+| 예약금·예약 수량·매매 가능량 | 미체결 잔량과 취소한 주문의 예약 해제분을 확인한다. 다른 주문의 예약은 유지한다. |
+
+테스트는 잔고를 직접 덮어쓰지 않는다. 검증 결과와 가상 체결은 실전계좌 조회나 총자산 저장에 사용하지 않는다.
+
 ### 인증 흐름
 
 ```mermaid
@@ -228,6 +259,19 @@ sequenceDiagram
 - 연결 후에는 [KisAccountResolver](../src/main/java/com/stock/api/auth/KisAccountResolver.java)가 매 요청마다 회원과 계좌를 함께 확인한다. 캐시 적중 시에도 소유권과 암호문을 검증한다. `users.kis_connected_at`으로 권한을 판단하지 않는다.
 - [KisGateway](../src/main/java/com/stock/api/kis/KisGateway.java)가 [실전 호스트](https://github.com/koreainvestment/open-trading-api/blob/main/kis_devlp.yaml) `https://openapi.koreainvestment.com:9443`와 인증 헤더를 관리한다. 호출자가 URL, 헤더, 거래 ID를 지정할 수 없다. REST 접근 토큰과 WebSocket 접속키는 별개다. 실시간 접속키와 호출량 제어는 민희 담당이다.
 - 조회를 추가할 때는 `KisReadRequest` 안에 결과 타입과 요청 레코드를 선언한다. `KisGateway`에 고정된 GET 경로·거래 ID를 추가하고 `KisReadSession`에서 도메인 값으로 변환한다. HTTP 대역으로 경로, 토큰 재사용, 권한 거부와 오류 처리를 확인한다. 주문 요청을 이 목록에 추가하지 않는다.
+
+## 장마감 자동 저장
+
+`local`에서 `ASSET_SNAPSHOT_ENABLED=true`로 실행할 때만 [예약 작업](../src/main/java/com/stock/api/account/AssetSnapshotJob.java)이 동작한다. 기본값은 `false`이고 `prod`, `demo`, `order-mock`, `mock-orders` 중 하나라도 활성화하면 실행하지 않는다. 켜면 로그인 세션 없이도 실제 한투 조회가 발생한다.
+
+1. [날짜별 KRX 정규장 시간표](../src/main/resources/krx-regular-sessions.properties)에 한국 날짜가 있고 한투 개장일 조회에서도 당일 개장이 확인돼야 한다. 시간표는 확인된 날짜를 계속 추가해야 한다. 미등록일과 휴장일에는 저장하지 않는다.
+2. 마감 5분 후부터 30분이 되기 전까지 한국 시각 5분 단위로 실행한다. 15시 30분 마감일이면 15시 35분부터 15시 55분까지 최대 5회다. 서버가 꺼져 있던 날은 다음 날 잔고로 채우지 않는다.
+3. 가입을 마친 회원(`ACTIVE`)의 연결된 한투 실전계좌 중 인증 정보가 있고 당일 기록이 없는 계좌만 조회한다. 가상 체결과 가상 잔고는 사용하지 않는다. 조회가 허용 시간을 넘기거나 계좌 연결이 해제되면 저장하지 않는다.
+4. 조회 완료 후 [계좌 요약과 종목 내역](database.md#일별-실전계좌-잔고)을 계좌별 한 트랜잭션으로 저장한다. 종목코드를 활성 종목 하나로 확정할 수 없거나 저장에 실패하면 해당 계좌만 취소한다. 다음 실행 때 미저장 계좌를 다시 시도한다. 동시 실행 시 먼저 커밋된 기록을 보존한다.
+
+보유 종목의 매입금액·평가금액·평가손익 합계를 한투 계좌 요약의 세 값과 각각 대조한다. 일치하면 `CONFIRMED`, 다르면 `MISMATCH`로 원본을 보존하고 스냅샷 ID와 불일치 항목을 로그에 남긴다. 이 상태는 같은 응답 안의 합계 검증만 나타낸다. 전일 대비 체결·입출금 검증은 포함하지 않는다.
+
+총자산은 한투 총평가금액을 그대로 사용한다. 마감 뒤 조회한 잔고라서 마감과 조회 사이의 변동이 반영될 수 있다. `fetched_at`에는 마지막 페이지 조회 완료 시각을 저장하고, 한투 평가 기준 시각이 제공되지 않아 `valuation_at`은 비워 둔다.
 
 ## 저장과 갱신
 

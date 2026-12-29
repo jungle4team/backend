@@ -24,7 +24,8 @@ final class KrxCalendar {
 
     synchronized MarketCalendar lookup(OffsetDateTime now, Function<LocalDate, JsonNode> load) {
         var date = now.toLocalDate();
-        if (cached == null || !cached.date().equals(date)) {
+        if (cached == null || !cached.date().equals(date)
+                || (cached.openDay() == null && !now.isBefore(cached.fetchedAt().plusMinutes(5)))) {
             var rows = load.apply(date);
             if (!rows.isArray()) throw new IllegalArgumentException("Expected calendar rows");
             var days = new HashMap<LocalDate, Boolean>();

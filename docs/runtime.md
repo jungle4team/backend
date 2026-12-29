@@ -18,6 +18,7 @@ cp -n .env.example .env
 | DB_PASSWORD | stock | 로컬 개발용 비밀번호 |
 | SERVER_PORT | 8080 | 변경하면 프론트 개발 프록시도 맞춘다 |
 | KIS_KEYS_FILE | 미설정 | 로컬 한투 실전계좌 인증 정보 암호화용 [키 파일 경로](accounts.md). 키가 없으면 인증 정보를 저장·복원할 수 없다 |
+| ASSET_SNAPSHOT_ENABLED | false | `true`로 설정하면 [장마감 자동 저장](accounts.md#장마감-자동-저장)을 위해 한투 거래일과 실전 잔고를 조회한다 |
 
 배포 시 `SPRING_PROFILES_ACTIVE=prod`를 지정하고 DB 변수 세 개를 모두 배포 환경에서 주입한다. 로컬 프로필을 함께 켜지 않는다. HTTPS에서 Secure 세션 쿠키를 사용한다.
 
@@ -75,7 +76,7 @@ public ApiResponse<HealthResponse> health() {
 | 409 | VI_UNCONFIRMED | 같은 시장가 요청에서 당일 VI 이력이 비었거나(`output=[]`) 조회 실패·불완전한 응답 등으로 해제를 확인하지 못해 전송 차단. [주문 화면 처리](live-order-preview.md#프론트-연동-시-시장가-제한) |
 | 415 | UNSUPPORTED_MEDIA_TYPE | 요청 Content-Type 오류 |
 | 500 | INTERNAL_SERVER_ERROR | 처리하지 못한 서버 오류, 저장 키 누락·복호화 검증 실패 |
-| 502 | BAD_GATEWAY | 한투 통신·업무 실패, 필수 응답 누락 또는 형식 오류(예수금·D+2 추정 예수금·총평가금액 포함), 현재가 응답의 종목코드 누락·공백·불일치, 당일 주문 날짜 불일치·중복 주문번호, 매매 가능량 응답의 종목 불일치·잘못된 수량, 반복 커서, 무효·만료 토큰으로 재시도 후 재거부 |
+| 502 | BAD_GATEWAY | 한투 통신·업무 실패, 필수 응답 누락 또는 형식 오류(예수금·D+2 추정 예수금·총평가금액·순자산금액·매입금액 합계·종목별 매입금액 포함), 현재가 응답의 종목코드 누락·공백·불일치, 당일 주문 날짜 불일치·중복 주문번호, 매매 가능량 응답의 종목 불일치·잘못된 수량, 반복 커서, 무효·만료 토큰으로 재시도 후 재거부 |
 | 503 | SERVICE_UNAVAILABLE | 종목 검색의 최초 적재 전(활성 종목 없음), 한투 호출량 제한, 토큰 재시도 대기 중 유효 토큰 없음, 서비스 일시 중단 |
 | 504 | GATEWAY_TIMEOUT | 한투 요청 시간 초과 |
 

@@ -27,7 +27,8 @@ public class MockKisConfig {
             """;
     public static final String EMPTY = """
             {"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"123456","prvs_rcdl_excc_amt":"0",
-            "tot_evlu_amt":"0","evlu_amt_smtl_amt":"0","evlu_pfls_smtl_amt":"0"}]}
+            "tot_evlu_amt":"0","nass_amt":"0","pchs_amt_smtl_amt":"0",
+            "evlu_amt_smtl_amt":"0","evlu_pfls_smtl_amt":"0"}]}
             """;
 
     public static KisTokenProvider tokenExpiringAt(java.time.Instant expiry) {

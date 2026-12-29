@@ -5,6 +5,8 @@ import com.stock.api.kis.KisReadRequest;
 import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.model.StockSymbol;
 import java.time.Clock;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.Map;
 import java.util.stream.Collectors;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -28,8 +30,17 @@ public final class KisQuoteSource {
     }
 
     public QuoteClientProvider.Client bind(long user, long account, String symbol, Venue venue, Clock clock) {
-        if (user <= 0 || account <= 0 || !StockSymbol.valid(symbol)) throw new IllegalArgumentException();
-        return new KisQuotes((endpoint, query) -> reads.executeRead(user, account,
-                new KisReadRequest.QuotePage(endpoint, query)), symbol, venue, calendar, clock);
+        if (!StockSymbol.valid(symbol)) throw new IllegalArgumentException();
+        return new KisQuotes(transport(user, account), symbol, venue, calendar, clock);
+    }
+
+    public QuoteController.MarketCalendar krxCalendar(long user, long account, Clock clock) {
+        return KisQuotes.calendar(transport(user, account), calendar,
+                OffsetDateTime.ofInstant(clock.instant(), ZoneId.of("Asia/Seoul")));
+    }
+
+    private KisQuotes.Transport transport(long user, long account) {
+        if (user <= 0 || account <= 0) throw new IllegalArgumentException();
+        return (endpoint, query) -> reads.executeRead(user, account, new KisReadRequest.QuotePage(endpoint, query));
     }
 }

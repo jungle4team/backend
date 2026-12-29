@@ -4,14 +4,14 @@
 
 | 구분 | SQL에 정의된 범위 | 확인 기준 |
 | --- | --- | --- |
-| [Flyway V1~V16](../src/main/resources/db/migration) | 기본 스키마에 테이블 23개, 외래키 22개 | 애플리케이션 테이블만 집계한다. V16은 접수번호를 기다리는 통보를 보관한다. |
+| [Flyway V1~V16, V20](../src/main/resources/db/migration) | 기본 스키마에 테이블 25개, 외래키 25개 | 이 브랜치의 애플리케이션 테이블만 집계한다. V17~V19는 [별도 PR](https://github.com/jungle4team/backend/pull/45)에 있다. |
 | [가상 주문 SQL](../src/main/resources/db/order/virtual_orders.sql) | 가상 주문·체결·이벤트 테이블 3개, 외래키 2개 | 녹화용 스키마에 별도로 적용하며 기본 스키마 집계에서 제외한다. |
 
 특정 DB에 적용된 버전은 해당 DB의 `flyway_schema_history`에서 확인한다. 앞의 두 물리 ERD에서 연결선은 SQL 외래키를 나타낸다. [팀 논리 설계](#팀-논리-설계와-구현-후보)에는 구현 후보와 업무상 연결도 포함된다.
 
 ## 회원·계좌·분봉과 가상 주문의 물리 ERD
 
-아래 그림은 기본 스키마에서 회원·소셜 로그인·가입 정보·계좌(V1~V2, V13~V14)와 분봉(V4)의 주요 열을 발췌하고, 녹화용 스키마의 가상 주문 테이블 3개를 함께 표시한다.
+아래 그림은 기본 스키마에서 회원·소셜 로그인·가입 정보·계좌(V1~V2, V13~V14), 분봉(V4), 일별 잔고(V20)의 주요 열을 발췌하고, 녹화용 스키마의 가상 주문 테이블 3개를 함께 표시한다.
 
 ```mermaid
 erDiagram
@@ -20,6 +20,39 @@ erDiagram
     users ||--o{ user_consents : records
     users ||--o{ broker_accounts : owns
     broker_accounts ||--o| broker_account_credentials : authenticates
+    broker_accounts ||--o{ asset_snapshots : closes
+    asset_snapshots ||--o{ asset_snapshot_positions : contains
+    stocks ||--o{ asset_snapshot_positions : identifies
+    asset_snapshots {
+        bigint id PK
+        bigint broker_account_id FK
+        date trading_date
+        numeric total_assets_krw
+        numeric net_assets_krw
+        numeric deposit_krw
+        numeric d2_estimated_deposit_krw
+        numeric holdings_value_krw
+        numeric purchase_amount_krw
+        numeric evaluation_pnl_krw
+        timestamptz valuation_at
+        timestamptz fetched_at
+        varchar status
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    asset_snapshot_positions {
+        bigint id PK
+        bigint asset_snapshot_id FK
+        bigint stock_id FK
+        varchar symbol
+        bigint quantity
+        numeric average_price_krw
+        numeric purchase_amount_krw
+        numeric valuation_price_krw
+        numeric evaluation_amount_krw
+        numeric evaluation_pnl_krw
+        timestamptz created_at
+    }
     users {
         bigint id PK
         varchar status
@@ -88,7 +121,15 @@ erDiagram
 - [V4의 `minute_candles`](../src/main/resources/db/migration/V4__minute_candles.sql)는 종목·거래 시장(`KRX`, `NXT`, `INTEGRATED`)·거래일·분 시작 시각으로 분봉을 구분한다. 같은 분의 진행 중 봉과 확정 봉은 동일한 키를 사용한다.
 - 가상 계좌 ID는 UUID다. 실계좌의 `broker_accounts.id`와 연결하지 않는다. 가상 주문은 계좌와 `client_order_id` 조합으로 중복을 막고, 한 주문에 여러 체결을 기록할 수 있다.
 
-## V1~V16 기본 스키마의 물리 ERD
+### 일별 실전계좌 잔고
+
+- [V20](../src/main/resources/db/migration/V20__create_asset_snapshots.sql) 적용 후 [장마감 자동 저장](accounts.md#장마감-자동-저장)을 켜면 일별 기록을 생성한다. 일반 잔고 조회는 기록을 생성하지 않는다. 가상 체결·잔고는 수집 대상에서 제외한다.
+- 계좌 요약을 추가하거나 수정할 때 연결 중인 한투 실전계좌인지 확인한다. 해제 이후 기존 이력은 남는다. 저장 서비스는 같은 거래일의 요약과 종목 내역을 한 트랜잭션으로 처리하고, 보유 종목이 없으면 요약만 남긴다.
+- `trading_date`는 한국 거래일, `fetched_at`은 조회 완료 시각이다. 평가 시점을 확인할 수 없으면 `valuation_at`은 NULL로 둔다. 확인한 시각은 조회 완료 시각보다 늦을 수 없다. 요약 수정 시 트리거가 `updated_at`을 갱신한다.
+- 금액은 원 단위 NUMERIC(24,4), 두 단가는 NUMERIC(24,8)이다. 총자산은 한투 총평가금액을 그대로 저장한다. 순자산 미확인은 NULL이며, 예수금·D+2 추정 예수금과 평가손익은 음수를 허용한다. 요약의 매입금액은 계좌 합계, 상세의 매입금액은 종목별 금액이다.
+- 기본 상태는 `PENDING`이다. 대조 결과가 일치하면 `CONFIRMED`, 불일치하면 `MISMATCH`로 구분한다. 상태 판정은 저장 서비스가 담당한다. 종목코드는 입력 시 종목 ID와 대조하고 이후 종목 마스터가 바뀌어도 기록된 값을 유지한다. 평가단가를 공식 종가로 간주하지 않는다.
+
+## 기본 스키마의 물리 ERD
 
 아래 그림은 기본 스키마의 전체 테이블과 외래키를 표시한다. 열은 일부만 표시하며 복합 외래키는 연결선 하나로 그린다.
 
@@ -103,6 +144,7 @@ erDiagram
 | [V14](../src/main/resources/db/migration/V14__signup_profile_and_consent.sql) | 회원 프로필과 약관 버전·항목별 동의 기록 |
 | [V15](../src/main/resources/db/migration/V15__live_change_baseline.sql) | 정정·취소 전 원주문 취소 누계 기준값 |
 | [V16](../src/main/resources/db/migration/V16__pending_execution_notices.sql) | 접수번호 확인 전 주문 후보별 통보 보관 |
+| [V20](../src/main/resources/db/migration/V20__create_asset_snapshots.sql) | 일별 실전계좌 자산과 보유 종목. 공유 DB는 [V17~V19 적용 순서](../README.md#flyway-마이그레이션-순서)를 확인한다. |
 
 ```mermaid
 erDiagram
@@ -111,6 +153,9 @@ erDiagram
     users ||--o{ user_consents : records
     users ||--o{ broker_accounts : owns
     broker_accounts ||--o| broker_account_credentials : authenticates
+    broker_accounts ||--o{ asset_snapshots : closes
+    asset_snapshots ||--o{ asset_snapshot_positions : contains
+    stocks ||--o{ asset_snapshot_positions : identifies
     sectors |o--o{ stocks : classifies
     stocks ||--o| etf_profiles : describes
     sectors |o--o{ etf_profiles : classifies
@@ -219,6 +264,8 @@ erDiagram
     order_drafts o|--o{ order_events : validates
     orders o|--o{ notifications : rejects
     broker_accounts ||--o{ asset_snapshots : closes
+    asset_snapshots ||--o{ asset_snapshot_positions : contains
+    stocks ||--o{ asset_snapshot_positions : identifies
     broker_accounts ||--o{ holding_snapshots : holds
     stocks ||--o{ holding_snapshots : contains
     users ||--o{ notification_channels : connects
@@ -237,6 +284,8 @@ erDiagram
 | user_consents | 동연 | user_id, version, kind, accepted, decided_at | 회원·약관 버전·항목 복합 PK. 가입할 때 필수 2건과 선택 3건을 저장한다. 선택 항목은 생략하면 false다 |
 | social_accounts | 동연 | provider, provider_user_id, user_id | PK(provider, provider_user_id). user_id는 users.id를 참조한다. 구글은 검증된 sub로 구분하며 이메일로 계정을 합치지 않는다 |
 | broker_accounts | 동연 | user_id, broker, is_mock, account_ref, disconnected_at? | UNIQUE(user_id, broker, is_mock, account_ref). account_ref는 원문과 무관한 임의 UUID |
+| asset_snapshots | 동연 | broker_account_id, trading_date, total_assets_krw, net_assets_krw?, deposit_krw, d2_estimated_deposit_krw, holdings_value_krw, purchase_amount_krw, evaluation_pnl_krw, valuation_at?, fetched_at, status, updated_at | UNIQUE(broker_account_id, trading_date). [일별 실전계좌 잔고](#일별-실전계좌-잔고) |
+| asset_snapshot_positions | 동연 | asset_snapshot_id, stock_id, symbol, quantity, average_price_krw, purchase_amount_krw, valuation_price_krw, evaluation_amount_krw, evaluation_pnl_krw | UNIQUE(asset_snapshot_id, stock_id). stock_id에 별도 인덱스 |
 | broker_account_credentials | 동연 | broker_account_id, account_fingerprint, key_version, nonce, ciphertext | 별도 id 없이 계좌 FK를 PK로 사용한다. UNIQUE(account_fingerprint), UNIQUE(key_version, nonce). 연결 해제 시 삭제한다 |
 | sectors | 동연 | code, name | UNIQUE(code). 팀 섹터 분류 |
 | etf_profiles | 동연 | stock_id, isin, listing_name, index_name?, multiplier?, asset_type, region, strategy, sector_id?, basis, needs_review, as_of? | [V9](../src/main/resources/db/migration/V9__create_etf_profiles.sql). stock_id는 stocks.id를 참조하는 PK 겸 FK다. sector_id는 sectors.id를 참조한다. |
@@ -262,7 +311,7 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 
 마스터 갱신 시 활성 ETF의 프로필을 같은 트랜잭션에서 갱신한다. 분류표와 불일치하면 `UNMAPPED`로 덮어써서 이전 매핑을 제거한다. 같은 시장·코드가 다른 유형의 활성 종목에 재사용되면 마스터 갱신과 ETF 단독 동기화 모두 기존 프로필을 삭제한다. 비활성 ETF의 프로필은 유지하고 검색에서 제외한다.
 
-배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 V1~V16를 순서대로 적용한다.
+배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 이 브랜치의 마이그레이션을 순서대로 적용한다.
 
 ## 추가 설계 대상
 
@@ -275,7 +324,6 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 | order_drafts | 민희 | broker_account_id, stock_id, side, quantity, order_type, limit_price?, expires_at, version | 수정 시 버전을 증가시키고 제출 시 현재 버전과 만료 확인 |
 | conditional_orders | 민희 | broker_account_id, stock_id, side, direction, trigger_price, limit_price, quantity, expires_at, status, confirmed_at | 사용자 확인 후 지정가만 저장. 조건과 주문값은 변경 불가. 만료 후 재개 금지 |
 | order_events | 민희 | order_id?, draft_id?, event_type, result_code, occurred_at | 주문 또는 초안 참조 필수. 제출 전 검사·접수 불명·정정·취소·체결을 시간순으로 기록 |
-| asset_snapshots | 동연 | broker_account_id, trading_date, cash, equity_value, realized_pnl, fee, tax | UNIQUE(broker_account_id, trading_date). 장 마감 후 저장 |
 | holding_snapshots | 동연 | broker_account_id, stock_id, quantity, average_price, as_of | UNIQUE(broker_account_id, stock_id). 최신 감시용 잔고이며 주문 직전에는 다시 조회 |
 | notification_channels | 동연 | user_id, channel_type, destination_ref, verified_at?, revoked_at? | 발송 대상은 보호된 저장소의 참조값으로 관리. 해제된 대상은 전송 제외 |
 | ai_usage_logs | 공통 | user_id, request_id, model, cost, currency, latency_ms, outcome | UNIQUE(user_id, request_id). 사용량만 기록하고 질문·도구 결과 원문은 제외 |
