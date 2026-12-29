@@ -44,11 +44,11 @@ final class KisMarketAccess implements MarketAccess, LiveMarketHealth, AutoClose
 
     /** Account ownership is checked by the order service. Another viewer's selection is not sufficient.
      * Keep the selected lease and the health check under the same provider lock. */
-    private KisChartSubscription displayed(long userId, MarketKey key) {
+    private KisChartSubscription selectedChart(long userId, MarketKey key) {
         for (var viewer : viewers.values()) {
             var chart = viewer.chart;
             if (viewer.feed == feed && viewer.member.userId() == userId && viewer.valid()
-                    && chart != null && chart.displays(key)) return chart;
+                    && chart != null && chart.holdsSelectedBook(key)) return chart;
         }
         return null;
     }
@@ -56,8 +56,8 @@ final class KisMarketAccess implements MarketAccess, LiveMarketHealth, AutoClose
     @Override public synchronized boolean eligible(long userId, MarketKey key) {
         if (closed || feed == null || !feed.active()) return false;
         synchronized (feed.provider) {
-            var chart = displayed(userId, key);
-            return chart != null && feed.provider.eligible(key)
+            var chart = selectedChart(userId, key);
+            return chart != null && chart.displays(key) && feed.provider.eligible(key)
                     && chart.freshTick(key, feed.provider.clock().instant(), 3000).isPresent();
         }
     }
@@ -65,8 +65,12 @@ final class KisMarketAccess implements MarketAccess, LiveMarketHealth, AutoClose
     @Override public synchronized ManualStatus manualLimit(long userId, MarketKey key) {
         if (closed || feed == null || !feed.active()) return ManualStatus.DISCONNECTED;
         synchronized (feed.provider) {
-            if (displayed(userId, key) == null) return ManualStatus.WRONG_VIEW;
-            return feed.provider.manualLimit(key);
+            var chart = selectedChart(userId, key);
+            if (chart == null) return ManualStatus.WRONG_VIEW;
+            var status = feed.provider.manualLimit(key);
+            if (status != ManualStatus.READY) return status;
+            // The slot can be healthy while the tab's cached event is stale or from a prior generation.
+            return chart.displays(key) ? ManualStatus.READY : ManualStatus.BOOK_STALE;
         }
     }
 

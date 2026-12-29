@@ -89,12 +89,14 @@ public final class MockMarketUplink {
         listener.onText(socket, "0|H0STCNT0|001|" + String.join("^", row), true);
     }
 
-    public void book() {
+    public void book() { book(101); }
+
+    void book(long ask) {
         var row = new String[63];
         Arrays.fill(row, "0");
         row[0] = "000660";
         row[1] = ZonedDateTime.now(KST).format(DateTimeFormatter.ofPattern("HHmmss"));
-        row[3] = "101"; row[13] = "99"; row[23] = "10"; row[33] = "10";
+        row[3] = Long.toString(ask); row[13] = "99"; row[23] = "10"; row[33] = "10";
         row[62] = "2";
         listener.onText(socket, "0|H0STASP0|001|" + String.join("^", row), true);
     }

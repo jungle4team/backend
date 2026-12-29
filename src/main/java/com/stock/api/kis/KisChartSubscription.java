@@ -90,12 +90,17 @@ public final class KisChartSubscription implements AutoCloseable, LatestTickSour
         }
     }
 
+    boolean holdsSelectedBook(MarketKey market) {
+        synchronized (feed) {
+            // Selection survives a failed switch. Only this chart's promoted lease counts.
+            return !closed && state == BookState.READY && selected == market.venue()
+                    && active != null && active.key().market().equals(market);
+        }
+    }
+
     boolean displays(MarketKey market) {
         synchronized (feed) {
-            // Selection survives a failed switch. Only this chart's live book lease counts.
-            return !closed && state == BookState.READY && selected == market.venue()
-                    && active != null && active.key().market().equals(market)
-                    && registry.latestBook(active).isPresent();
+            return holdsSelectedBook(market) && registry.latestBook(active).isPresent();
         }
     }
 

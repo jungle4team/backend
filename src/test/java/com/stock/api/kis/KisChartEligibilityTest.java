@@ -48,6 +48,13 @@ class KisChartEligibilityTest {
                     assertTrue(rejected.view().book().isEmpty());
                     assertFalse(access.eligible(11, market), "B's shared book cannot authorize A");
 
+                    uplink.book(0);
+                    assertEquals(LiveMarketHealth.ManualStatus.BOOK_EMPTY, access.manualLimit(12, market));
+                    assertEquals(LiveMarketHealth.ManualStatus.WRONG_VIEW, access.manualLimit(11, market));
+                    assertFalse(access.eligible(12, market));
+                    assertTrue(accepted.view().book().isEmpty());
+                    uplink.book();
+                    assertEquals(LiveMarketHealth.ManualStatus.READY, access.manualLimit(12, market));
                     assertEquals(BookState.READY, rejected.select(market.venue()).state());
                     assertTrue(access.eligible(11, market));
                 }
