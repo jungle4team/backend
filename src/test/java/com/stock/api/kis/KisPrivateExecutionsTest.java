@@ -31,6 +31,7 @@ class KisPrivateExecutionsTest {
         var login = mock(Member.class);
         when(login.userId()).thenReturn(user);
         when(login.valid()).thenReturn(true);
+        when(login.permits(user+100)).thenReturn(true);
         var auth = new KisAccountResolver.Authorized(new KisVault.Owner(user, UUID.randomUUID()),
                 new KisVault.Sealed(1, new byte[12], new byte[16], new byte[32]));
         when(accounts.requireSingleActive(user)).thenReturn(user + 100);
@@ -221,6 +222,35 @@ class KisPrivateExecutionsTest {
             service.join(unlinked);
             service.revalidate();
             verifyNoInteractions(notices, client);
+        }
+    }
+
+    @Test void notificationStreamOwnsAnIndependentAccountBoundLease() {
+        try (var service = new KisPrivateExecutions(accounts,vault,client,notices,e -> {}, "public")) {
+            var chart = login(1, "first");
+            var stream = login(1, "first");
+            var releaseStream = service.subscribe(stream);
+            var releaseChart = service.join(chart);
+            var active = ArgumentCaptor.forClass(BooleanSupplier.class);
+            verify(notices).attach(eq(1L),eq(101L),any(),eq("owner1"),active.capture());
+            releaseChart.run();
+            service.revalidate();
+            assertTrue(active.getValue().getAsBoolean());
+            when(stream.valid()).thenReturn(false);
+            assertFalse(active.getValue().getAsBoolean());
+            service.revalidate();
+            releaseStream.run();
+            verify(client, times(1)).release(any());
+        }
+    }
+
+    @Test void notificationLeaseCannotFollowAChangedAccount() {
+        try (var service = new KisPrivateExecutions(accounts,vault,client,notices,e -> {}, "public")) {
+            var member = login(1,"first");
+            when(member.permits(101L)).thenReturn(false);
+            service.subscribe(member);
+            service.revalidate();
+            verifyNoInteractions(notices,client);
         }
     }
 }

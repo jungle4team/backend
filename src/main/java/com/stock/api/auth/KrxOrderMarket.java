@@ -133,17 +133,18 @@ record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<Live
                 throw new InterruptedMarket(ViBlock.UNCONFIRMED);
         }
         var status = read(manual, "KRX_SESSION", "KRX 장 상태 조회에 실패했어요.", client::session);
-        if (status == null || (manual && status.venue() != key.venue()) || status.phase() != MarketPhase.REGULAR || status.quoteTime() == null
+        if (status == null || (manual && status.venue() != key.venue()) || status.phase() != MarketPhase.REGULAR || status.fetchedAt() == null || (!manual && status.quoteTime() == null)
                 || status.tradingDay() != null && !day.equals(status.tradingDay())) {
-            if (manual) throw new ManualBlocked("KRX_SESSION", "KRX 접속매매 상태나 호가 시각이 확인되지 않아요.");
+            if (manual) throw new ManualBlocked("KRX_SESSION", "접속매매 상태나 조회 시각이 확인되지 않아요.");
             throw new IllegalStateException("Continuous trading unconfirmed");
         }
-        // KIS may omit the date. Require an active feed keyed by the same KST day even if REST has a date.
-        var quote = status.quoteTime().atDate(day).toInstant();
-        if (quote.isBefore(open) || quote.isAfter(status.fetchedAt().toInstant())) {
-            if (manual) throw new ManualBlocked("KRX_BOOK_TIME", "KRX 호가 시각이 장 시간 또는 서버 시각과 맞지 않아요.");
-            throw new IllegalStateException("Invalid quote time");
-        }
+        // A manual limit uses the fresh REST session and price, never a stale book as its price.
+        // Other paths also require the exchange timestamp of the last quote.
+        var fetched = status.fetchedAt().toInstant();
+        if (manual && fetched.isBefore(start))
+            throw new ManualBlocked("KRX_STALE", "장 상태를 다시 확인하세요.");
+        var quote = manual ? start : status.quoteTime().atDate(day).toInstant();
+        if (quote.isBefore(open) || quote.isAfter(fetched)) throw new IllegalStateException("Invalid quote time");
         var oldest = quote.isBefore(start) ? quote : start;
         return () -> {
             var limits = server.rules().limits(user, account, key, limit);
@@ -151,15 +152,16 @@ record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<Live
             if (manual) {
                 var readiness = health.map(h -> h.manualLimit(user, key))
                         .orElse(LiveMarketHealth.ManualStatus.DISCONNECTED);
-                current = readiness == LiveMarketHealth.ManualStatus.READY;
+                current = switch (readiness) {
+                    case READY, BOOK_STALE, BOOK_EMPTY -> true;
+                    default -> false;
+                };
                 if (!current) {
                     String reason = switch (readiness) {
                         case DISCONNECTED -> "KRX 시세 구독이 연결되지 않았어요.";
                         case WRONG_VIEW -> "현재 계좌의 종목과 거래소 선택을 확인하세요.";
                         case TRADE_UNSAFE -> "체결 채널 복구 중이거나 거래 상태를 확인할 수 없어요.";
-                        case BOOK_STALE -> "3초 이내의 유효한 KRX 호가가 없어요.";
-                        case BOOK_EMPTY -> "KRX 매수·매도 가격 또는 잔량을 확인하세요.";
-                        case READY -> throw new IllegalStateException();
+                        case READY, BOOK_STALE, BOOK_EMPTY -> throw new IllegalStateException();
                     };
                     throw new ManualBlocked("KRX_" + readiness.name(), reason);
                 }

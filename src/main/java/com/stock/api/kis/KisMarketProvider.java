@@ -237,9 +237,17 @@ public final class KisMarketProvider implements MarketDataProvider {
                 // An abandoned switch may still have registered upstream. Its release is queued first.
                 pending = null;
             }
-            if ((pending != null || active.socket == null) && now >= deadline) { disconnect(); return; }
+            if ((pending != null || active.socket == null) && now >= deadline) {
+                if (executions != null) executions.failure("CONNECT_TIMEOUT");
+                disconnect();
+                return;
+            }
             if (active.socket == null) return;
-            if (now - active.lastFrame >= policy.silenceMs()) { disconnect(); return; }
+            if (now - active.lastFrame >= policy.silenceMs()) {
+                if (executions != null) executions.failure("SILENCE");
+                disconnect();
+                return;
+            }
             if (executions != null && now >= sendAt && executions.needsSubscription(now)) {
                 sendAt = now + 350;
                 active.sendExecutions(now);
@@ -508,7 +516,7 @@ public final class KisMarketProvider implements MarketDataProvider {
                     approval = key;
                     return client.connect(this);
                 }
-            }).whenComplete((ignored, err) -> { if (err != null) fail(); });
+            }).whenComplete((ignored, err) -> { if (err != null) fail(approval == null ? "APPROVAL_FAILED" : "CONNECT_FAILED"); });
         }
 
         void send(Request r) {
@@ -518,7 +526,7 @@ public final class KisMarketProvider implements MarketDataProvider {
 
         void sendExecutions(long now) {
             socket.sendText(executions.subscription(approval, now), true)
-                    .whenComplete((ignored, err) -> { if (err != null) fail(); });
+                    .whenComplete((ignored, err) -> { if (err != null) fail("SUBSCRIBE_SEND_FAILED"); });
         }
 
         public void executionAck(tools.jackson.databind.JsonNode ack) {
@@ -529,8 +537,13 @@ public final class KisMarketProvider implements MarketDataProvider {
             if (executions != null) executions.receive(count, payload);
         }
 
-        private void fail() {
-            synchronized (KisMarketProvider.this) { if (active == this) disconnect(); }
+        private void fail() { fail("TRANSPORT_FAILED"); }
+        private void fail(String stage) {
+            synchronized (KisMarketProvider.this) {
+                if (active != this) return;
+                if (executions != null) executions.failure(stage);
+                disconnect();
+            }
         }
 
         public void onOpen(WebSocket ws) {
@@ -575,7 +588,7 @@ public final class KisMarketProvider implements MarketDataProvider {
             }
         }
         public void onError(WebSocket ws, Throwable error) { fail(); }
-        public CompletionStage<?> onClose(WebSocket ws, int status, String reason) { fail(); return null; }
+        public CompletionStage<?> onClose(WebSocket ws, int status, String reason) { fail("CLOSE_" + status); return null; }
         public void ack(Channel channel, boolean ok) {
             if (pending != null && !ok) acknowledge(pending.slot, channel, true, false);
         }

@@ -20,7 +20,8 @@ import org.springframework.transaction.event.TransactionalEventListener;
 @Component
 @Profile("local & !prod & !demo")
 @ConditionalOnProperty(name = "market.executions.enabled", havingValue = "true")
-final class KisPrivateExecutions implements ExecutionFeedStatus, AutoCloseable {
+final class KisPrivateExecutions implements ExecutionFeedStatus, ExecutionSubscriptions, AutoCloseable {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(KisPrivateExecutions.class);
     private final KisAccountResolver accounts;
     private final KisVault vault;
     private final KisMarketClient client;
@@ -51,6 +52,8 @@ final class KisPrivateExecutions implements ExecutionFeedStatus, AutoCloseable {
         // Do not hold the shared watch lock while inspecting a single provider.
         return socket != null && socket.accountId() == accountId && socket.executionFeedConnected();
     }
+
+    @Override public Runnable subscribe(Member member) { return join(member); }
 
     Runnable join(Member member) {
         Watch watch;
@@ -128,6 +131,9 @@ final class KisPrivateExecutions implements ExecutionFeedStatus, AutoCloseable {
         }
 
         boolean valid() { return viewers.stream().anyMatch(Member::valid); }
+        boolean permitted(long account) {
+            return viewers.stream().anyMatch(m -> m.valid() && m.permits(account));
+        }
 
         private boolean stillValid(Object attempt) {
             if (inFlight != attempt) return false;
@@ -154,6 +160,7 @@ final class KisPrivateExecutions implements ExecutionFeedStatus, AutoCloseable {
                 String htsId;
                 synchronized (this) {
                     if (!stillValid(attempt)) return;
+                    if (!permitted(account)) { disconnect(); return; }
                     if (connection != null && connection.accountId() == account
                             && day.equals(LocalDate.now(connection.clock())) && owner.owner().equals(current.owner())
                             && owner.sealed().version() == current.sealed().version()
@@ -162,7 +169,10 @@ final class KisPrivateExecutions implements ExecutionFeedStatus, AutoCloseable {
                             && Arrays.equals(owner.sealed().fingerprint(), current.sealed().fingerprint())) return;
                     closeConnection();
                     var input = vault.open(current.owner(), current.sealed());
-                    if (!KisCredentials.REAL.equals(input.environment()) || serverKey.equals(input.appKey())) return;
+                    if (!KisCredentials.REAL.equals(input.environment()) || serverKey.equals(input.appKey())) {
+                        log.warn("KIS private WS stage=ACCOUNT_POLICY");
+                        return;
+                    }
                     htsId = input.htsId();
                     socket = new KisMarketProvider(client, account, input.appKey(), input.appSecret(),
                             new Policy(5000, 10000, 90000, 12000),
@@ -171,7 +181,7 @@ final class KisPrivateExecutions implements ExecutionFeedStatus, AutoCloseable {
                     pending = socket;
                 }
                 // Attachment also checks ownership in the database. Keep this socket inactive until it returns.
-                executions.attach(user, account, socket, htsId, () -> connection == socket && valid());
+                executions.attach(user, account, socket, htsId, () -> connection == socket && permitted(account));
                 synchronized (this) {
                     if (!stillValid(attempt)) return;
                     owner = current;
@@ -180,6 +190,8 @@ final class KisPrivateExecutions implements ExecutionFeedStatus, AutoCloseable {
                     connection = socket;
                 }
             } catch (RuntimeException unavailable) {
+                if (!(unavailable instanceof org.springframework.web.server.ResponseStatusException))
+                    log.warn("KIS private WS stage=ATTACH_FAILED type={}", unavailable.getClass().getSimpleName());
                 // A failed lookup from an invalidated attempt cannot revoke a replacement socket.
                 synchronized (this) {
                     if (inFlight == attempt) disconnect();

@@ -20,6 +20,7 @@ import tools.jackson.databind.JsonNode;
 
 /** Socket-side state is confined to the provider monitor. Only the worker touches recovery. */
 final class KisExecutionFeed implements AutoCloseable {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(KisExecutionFeed.class);
     private static final int WIDTH = 26;
     private static final long INTERVAL_MS = 30_000;
     private final String htsId;
@@ -55,24 +56,38 @@ final class KisExecutionFeed implements AutoCloseable {
     }
 
     String subscription(String approval, long now) {
+        if (pending) failure("ACK_TIMEOUT");
         pending = true;
         retryAt = now + INTERVAL_MS;
         return KisFrames.executionSubscription(approval, htsId);
     }
 
+    void failure(String stage) {
+        log.warn("KIS private WS stage={}", stage);
+    }
+
     void ack(JsonNode message) {
-        if (!pending || !current() || !htsId.equals(message.at("/header/tr_key").asString(""))) return;
+        if (!pending || !current()) return;
+        var code = message.at("/body/msg_cd").asString("");
+        if (!"0".equals(message.at("/body/rt_cd").asString("")) || !"OPSP0000".equals(code)) {
+            // Even a rejection without tr_key is useful. Never log the raw response or identity.
+            failure("ACK_REJECTED code=" + (code.matches("OPSP[0-9]{4}") ? code : "OTHER"));
+            pending = false;
+            return;
+        }
+        if (!htsId.equals(message.at("/header/tr_key").asString(""))) {
+            failure("ACK_ID_MISMATCH");
+            return;
+        }
         pending = false;
-        // Only the subscription response may be plain JSON. KisFrames requires encrypted private data.
         String flag = message.at("/header/encrypt").asString("");
-        if (!("N".equals(flag) || "Y".equals(flag))
-                || !"0".equals(message.at("/body/rt_cd").asString(""))
-                || !"OPSP0000".equals(message.at("/body/msg_cd").asString(""))) return;
+        if (!("N".equals(flag) || "Y".equals(flag))) { failure("ACK_FORMAT"); return; }
         var key = message.at("/body/output/key").asString("").getBytes(StandardCharsets.UTF_8);
         var iv = message.at("/body/output/iv").asString("").getBytes(StandardCharsets.UTF_8);
-        if (key.length != 32 || iv.length != 16) return;
+        if (key.length != 32 || iv.length != 16) { failure("ACK_KEY_FORMAT"); return; }
         keys = new Keys(key, iv);
         refreshAt = Long.MIN_VALUE;
+        log.info("KIS private WS stage=SUBSCRIBED");
     }
 
     void disconnected() {
@@ -96,9 +111,11 @@ final class KisExecutionFeed implements AutoCloseable {
 
     private void refresh() {
         try {
-            if (current()) session.refresh();
+            if (!current()) return;
+            var report = session.refresh();
+            if (report == null || !report.complete()) failure("REST_INCOMPLETE");
         } catch (RuntimeException unavailable) {
-            // A failed lookup never implies a fill. Retry on the next interval.
+            failure("REST_FAILED");
         } finally {
             refreshing = false;
         }
@@ -112,6 +129,7 @@ final class KisExecutionFeed implements AutoCloseable {
         try {
             worker.execute(() -> decode(generation, records, payload));
         } catch (RejectedExecutionException full) {
+            failure("QUEUE_FULL");
             refreshAt = Long.MIN_VALUE;
         }
     }
@@ -125,13 +143,14 @@ final class KisExecutionFeed implements AutoCloseable {
             for (int i = 0; i < expected; i += WIDTH) {
                 if (generation != keys || !current()) return;
                 try {
-                    session.onNotice(String.join("^", Arrays.asList(fields).subList(i, i + WIDTH)));
+                    var report = session.onNotice(String.join("^", Arrays.asList(fields).subList(i, i + WIDTH)));
+                    if (report != null && !report.complete()) failure("NOTICE_PENDING");
                 } catch (RuntimeException invalidOrUnavailable) {
-                    // One HTS ID can receive notices for other accounts. Never log customer fields.
+                    failure("NOTICE_UNMAPPED_OR_UNAVAILABLE");
                 }
             }
         } catch (GeneralSecurityException | IOException | IllegalArgumentException malformed) {
-            // Do not send private decoding errors to market listeners.
+            failure("DECODE_FAILED");
         }
     }
 

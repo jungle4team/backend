@@ -20,13 +20,20 @@ public final class AccountMarketHandshake extends DefaultHandshakeHandler implem
         private final HttpSession session;
         private final AccountSession login;
 
-        private Member(HttpSession session, AccountSession login) {
+        private final Long account;
+
+        private Member(HttpSession session, AccountSession login) { this(session, login, null); }
+
+        Member(HttpSession session, AccountSession login, Long account) {
+            this.account = account;
             this.session = session;
             this.login = login;
         }
 
         @Override public String getName() { return "market-member"; }
         public long userId() { return login.userId(); }
+
+        public boolean permits(long accountId) { return account == null || account == accountId; }
 
         public boolean valid() {
             try {

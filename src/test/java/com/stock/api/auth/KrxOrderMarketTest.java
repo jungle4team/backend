@@ -85,7 +85,7 @@ class KrxOrderMarketTest {
         return prepare(KEY,LocalTime.of(hour,minute,second)).get();
     }
 
-    @Test void onlyServerSelectedManualLimitsUseTheBookAndRecheckBeforeDispatch() {
+    @Test void manualLimitToleratesQuietBookButStillChecksTransportAndSession() {
         connected = false;
         readiness = LiveMarketHealth.ManualStatus.READY;
         assertThrows(IllegalStateException.class,() -> at(10,0,0));
@@ -95,13 +95,19 @@ class KrxOrderMarketTest {
         var check = prepare(key,LocalTime.of(10,0,0));
         assertTrue(check.get().liveAndFresh());
         for (var status : LiveMarketHealth.ManualStatus.values()) {
-            if (status == LiveMarketHealth.ManualStatus.READY) continue;
             readiness = status;
+            if (status == LiveMarketHealth.ManualStatus.READY || status == LiveMarketHealth.ManualStatus.BOOK_STALE
+                    || status == LiveMarketHealth.ManualStatus.BOOK_EMPTY) {
+                assertTrue(check.get().liveAndFresh());
+                continue;
+            }
             assertEquals("KRX_" + status.name(),assertThrows(KrxOrderMarket.ManualBlocked.class,check::get).code);
         }
         readiness = LiveMarketHealth.ManualStatus.READY;
-        assertEquals("KRX_STALE",assertThrows(KrxOrderMarket.ManualBlocked.class,
-                () -> prepare(key,LocalTime.of(10,0,3)).get()).code);
+        assertTrue(prepare(key,LocalTime.of(10,1,0)).get().liveAndFresh());
+        manual = false;
+        connected = true;
+        assertThrows(IllegalStateException.class, () -> at(10,1,0));
     }
 
     @Test void manualDraftValidatesDailyBoundsBeforeReview() {

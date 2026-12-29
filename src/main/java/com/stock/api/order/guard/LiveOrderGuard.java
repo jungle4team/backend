@@ -7,6 +7,7 @@ import com.stock.api.order.guard.LiveOrderSender.Decision;
 import com.stock.api.order.port.AccountReader.Capacity;
 import com.stock.api.order.port.AccountReader;
 import com.stock.api.order.port.OrderGateway.*;
+import com.stock.api.order.guard.OrderBlock.Reason;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
@@ -46,9 +47,11 @@ public final class LiveOrderGuard {
         long maxQuantity();
 
         default void requireLimit(LimitOrder order) {
-            if (order.limitPrice() <= 1 || !allowed() || tickSize() <= 0 || order.limitPrice() % tickSize() != 0
-                    || order.quantity() > maxQuantity())
-                throw new IllegalStateException("Invalid symbol, price or quantity");
+            String detail = "Invalid symbol, price or quantity";
+            if (!allowed()) throw new OrderBlock(Reason.SYMBOL_NOT_ALLOWED, detail);
+            if (order.limitPrice() <= 1 || tickSize() <= 0 || order.limitPrice() % tickSize() != 0)
+                throw new OrderBlock(Reason.INVALID_TICK, detail);
+            if (order.quantity() > maxQuantity()) throw new OrderBlock(Reason.QUANTITY_LIMIT, detail);
         }
     }
 
@@ -97,7 +100,7 @@ public final class LiveOrderGuard {
         LimitOrder order = draft.order();
         if (userId != draft.userId() || !(order.key().account() instanceof BrokerAccount account))
             throw new SecurityException("Invalid live order owner or account");
-        if (!confirmed || !order.equals(reviewed)) throw new IllegalStateException("Review the order");
+        if (!confirmed || !order.equals(reviewed)) throw new OrderBlock(Reason.REVIEW_MISMATCH, "Review the order");
         checkTime(draft, clock.instant());
         long amount = Math.multiplyExact(order.limitPrice(), order.quantity());
         var key = new MarketKey(order.symbol(), MarketKey.Venue.KRX, order.tradingDay());
@@ -110,12 +113,12 @@ public final class LiveOrderGuard {
         checkMarket(initial, key, order, clock.instant());
         boolean manualBuy = manualMarket != null && order.side() == Side.BUY;
         if (order.side() == Side.BUY && !checks.buyLimits(userId, key).allows(amount))
-            throw new IllegalStateException("Buy limit exceeded");
+            throw new OrderBlock(Reason.BUY_LIMIT, "Buy limit exceeded");
 
         requireLive(userId);
         Instant now = clock.instant();
         checkTime(draft, now);
-        if (!journal.claim(draft, now)) throw new IllegalStateException("Order unavailable");
+        if (!journal.claim(draft, now)) throw new OrderBlock(Reason.ORDER_STATE_CHANGED, "Order unavailable");
         boolean dispatching = false;
         try {
             requireLive(userId);
@@ -140,13 +143,13 @@ public final class LiveOrderGuard {
                     checkAccess(userId, account);
                     journal.requireClaim(draft);
                     if (order.side() == Side.BUY && !journal.limitsForClaim(draft).allows(amount))
-                        throw new IllegalStateException("Buy limit changed");
+                        throw new OrderBlock(Reason.BUY_LIMIT, "Buy limit changed");
                     requireLive(userId);
                     Instant dispatch = clock.instant();
                     checkTime(draft, dispatch);
                     checkMarket(market, key, order, dispatch);
                     if (manualBuy && market.maxPrice() != initial.maxPrice())
-                        throw new IllegalStateException("Upper price changed");
+                        throw new OrderBlock(Reason.PRICE_RANGE, "Upper price changed");
                     checkCapacity(capacity, order, amount, dispatch);
                     dispatching = true;
                     try {
@@ -194,7 +197,7 @@ public final class LiveOrderGuard {
 
     private void checkTime(Draft draft, Instant now) {
         if (!validAt(draft, now))
-            throw new IllegalStateException("Invalid draft time or trading date");
+            throw new OrderBlock(Reason.DRAFT_EXPIRED, "Invalid draft time or trading date");
     }
 
     private boolean fresh(Instant timestamp, Instant now) {
@@ -205,19 +208,19 @@ public final class LiveOrderGuard {
         if (!key.equals(market.key()) || !market.tradingDay() || market.phase() != MarketPhase.REGULAR
                 || !now.isBefore(market.sessionEnd()) || !market.liveAndFresh()
                 || !fresh(market.quotedAt(), now) || market.lastPrice() <= 0)
-            throw new IllegalStateException("Live market unavailable");
+            throw new OrderBlock(Reason.MARKET_UNAVAILABLE, "Live market unavailable");
         market.requireLimit(order);
         if (market.minPrice() <= 0 || order.limitPrice() < market.minPrice() || order.limitPrice() > market.maxPrice())
-            throw new IllegalStateException("Invalid symbol, price or quantity");
+            throw new OrderBlock(Reason.PRICE_RANGE, "Invalid symbol, price or quantity");
     }
 
     private void checkCapacity(Capacity capacity, LimitOrder order, long amount, Instant now) {
-        if (!fresh(capacity.asOf(), now)) throw new IllegalStateException("Invalid capacity timestamp");
+        if (!fresh(capacity.asOf(), now)) throw new OrderBlock(Reason.CAPACITY_STALE, "Invalid capacity timestamp");
         boolean sufficient = switch (order.side()) {
             case BUY -> capacity.maxBuyQuantity() >= order.quantity()
                     && capacity.buyingPower().compareTo(BigDecimal.valueOf(amount)) >= 0;
             case SELL -> capacity.sellableQuantity() >= order.quantity();
         };
-        if (!sufficient) throw new IllegalStateException("Insufficient capacity");
+        if (!sufficient) throw new OrderBlock(order.side() == Side.BUY ? Reason.INSUFFICIENT_BUYING_POWER : Reason.INSUFFICIENT_SELLABLE, "Insufficient capacity");
     }
 }

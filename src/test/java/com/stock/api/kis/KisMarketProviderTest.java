@@ -1578,4 +1578,27 @@ class KisMarketProviderTest {
         verify(session, never()).onNotice(any());
         verify(session).refresh();
     }
+
+    @Test void rejectedPrivateSubscriptionLogsOnlyDiagnosticCode() {
+        var log = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(KisExecutionFeed.class);
+        var events = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        events.start();
+        log.addAppender(events);
+        try {
+            feed.bindExecutions(CREDENTIALS,session(42),()->true);
+            feed.tick();
+            feed.tick();
+            assertTrue(sent.remove().contains("H0STCNI0"));
+            receive("""
+                    {"header":{},"body":{"rt_cd":"1","msg_cd":"OPSP0017","msg1":"sensitive-account-id"}}
+                    """);
+            assertFalse(feed.executionFeedConnected());
+            var messages=events.list.stream().map(e->e.getFormattedMessage()).toList();
+            assertTrue(messages.contains("KIS private WS stage=ACK_REJECTED code=OPSP0017"));
+            assertTrue(messages.stream().noneMatch(line->line.contains("sensitive-account-id") || line.contains("testHts")));
+        } finally {
+            log.detachAppender(events);
+            events.stop();
+        }
+    }
 }

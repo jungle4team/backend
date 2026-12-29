@@ -1,5 +1,7 @@
 package com.stock.api.auth;
 
+import com.stock.api.order.guard.OrderBlock;
+import com.stock.api.order.guard.OrderBlock.Reason;
 import com.stock.api.common.response.ApiError;
 import com.stock.api.common.response.ApiResponse;
 import com.stock.api.kis.*;
@@ -138,8 +140,8 @@ public final class LiveOrderController {
     private static final String ORDER_ACCESS = "주문 활동이 30분 이상 없으면 ORDER_LOCKED. 다시 인증해 주세요. "
             + "주문 권한이 없으면 FORBIDDEN, CSRF 검증에 실패하면 CSRF_INVALID입니다.";
     private static final String LIMIT_CONFLICT = "지정가 전송 전 차단 사유는 KRX_LIMIT, KRX_CALENDAR, KRX_TIME, "
-            + "KRX_PRICE, KRX_SESSION, KRX_BOOK_TIME, KRX_STALE, KRX_DISCONNECTED, KRX_WRONG_VIEW, "
-            + "KRX_TRADE_UNSAFE, KRX_BOOK_STALE, KRX_BOOK_EMPTY입니다. ";
+            + "KRX_PRICE, KRX_SESSION, KRX_STALE, KRX_DISCONNECTED, KRX_WRONG_VIEW, "
+            + "KRX_TRADE_UNSAFE입니다. 수동 지정가의 호가 지연·한쪽 잔량 부재는 경고만 표시합니다. ORDER_UNAVAILABLE의 선택 필드 reason은 조건별 사유입니다. 재전송 허가는 아닙니다. ";
     private static final String VI_CONFLICT = "시장가 신규·정정 시 VI 발동 중이면 VI_ACTIVE, "
             + "당일 이력이 없는 빈 배열(output=[])이거나 조회 실패 등으로 해제를 확인할 수 없으면 VI_UNCONFIRMED. "
             + "두 경우 모두 주문을 전송하지 않습니다.";
@@ -166,7 +168,7 @@ public final class LiveOrderController {
         var existing = actions.find(user, key);
         if (existing.isPresent()) {
             var result = response(request.load(existing.get().id()));
-            if (!terms.equals(result.data().review().terms())) throw new IllegalStateException();
+            if (!terms.equals(result.data().review().terms())) throw new OrderBlock(Reason.REVIEW_MISMATCH);
             return result;
         }
         if (terms.kind() == Kind.LIMIT) {
@@ -205,9 +207,10 @@ public final class LiveOrderController {
         var request = new Request(http, accountId);
         var saved = request.load(id);
         var reviewed = response(saved).data().review();
-        if (!input.confirmed() || saved.state() != State.DRAFT || !reviewed.equals(input.review())
+        if (saved.state() != State.DRAFT) throw new OrderBlock(Reason.ORDER_STATE_CHANGED);
+        if (!input.confirmed() || !reviewed.equals(input.review())
                 || (reviewed.terms().kind() != Kind.CANCEL && reviewed.estimatedPrice() == null))
-            throw new IllegalStateException();
+            throw new OrderBlock(Reason.REVIEW_MISMATCH);
         if (saved.review().command() instanceof KisOrder.Cash cash && cash.price() instanceof KisOrder.Limit price) {
             request.orders.submit(id, new LimitOrder(cash.key(), cash.symbol(), cash.tradingDay(), cash.side(),
                     price.won(), cash.quantity()), true);
@@ -264,6 +267,14 @@ public final class LiveOrderController {
                     "오늘 조회된 VI 이력이 없어 시장가 주문을 중단했습니다. 지정가 주문을 검토해 주세요.");
             case UNCONFIRMED -> new ApiError(409, "VI_UNCONFIRMED", "VI 상태를 확인할 수 없어 시장가 주문을 중단했습니다.");
         };
+    }
+
+    @ExceptionHandler(OrderBlock.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    ApiError blocked(OrderBlock failure) {
+        var reason = failure.reason();
+        org.slf4j.LoggerFactory.getLogger(LiveOrderController.class).warn("Live order blocked reason={}", reason);
+        return new ApiError(409, "ORDER_UNAVAILABLE", reason.message(), reason.name());
     }
 
     @ExceptionHandler(IllegalStateException.class)

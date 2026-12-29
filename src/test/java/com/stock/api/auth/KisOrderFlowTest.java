@@ -43,7 +43,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @AutoConfigureMockMvc
-@SpringBootTest(properties={"orders.live.enabled=true", "market.server.sharing-enabled=true",
+@SpringBootTest(properties={"orders.live.enabled=true","orders.live.recovery-initial-delay=3600000", "market.server.sharing-enabled=true",
         "market.server.app-key=market-key", "market.server.app-secret=market-secret", "market.krx.sessions[2026-12-24].open=09:00",
         "market.krx.sessions[2026-12-24].close=15:30"})
 @ActiveProfiles("local")
@@ -56,6 +56,9 @@ class KisOrderFlowTest {
                                       KisTokenProvider tokens, ObjectMapper json) {
             return kis.channels(resolver, vault, tokens, json, Clock.fixed(NOW, ZoneOffset.UTC));
         }
+
+        @Bean
+        StreamLease testSubscriptions() { return new StreamLease(); }
 
         @Bean
         ExecutionFeedStatus testExecutions() {
@@ -82,6 +85,18 @@ class KisOrderFlowTest {
     }
 
     @Autowired MockMvc mvc;
+    @Autowired LiveExecutionRecovery recovery;
+    @Autowired StreamLease lease;
+
+    static class StreamLease implements ExecutionSubscriptions {
+        volatile AccountMarketHandshake.Member member;
+        volatile boolean released;
+        @Override public Runnable subscribe(AccountMarketHandshake.Member member) {
+            this.member=member;
+            released=false;
+            return () -> released=true;
+        }
+    }
     @Autowired LiveOrderController.Server wired;
     @Autowired KrxOrderMarket marketData;
     @Autowired BrokerAccountService accounts;
@@ -1190,7 +1205,9 @@ class KisOrderFlowTest {
         mvc.perform(post("/api/accounts/"+account.id()+"/live-orders/drafts")
                 .session(session).header("X-CSRF-TOKEN",member.csrfToken())
                 .contentType("application/json").content(json.writeValueAsBytes(terms)))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ORDER_UNAVAILABLE"));
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ORDER_UNAVAILABLE"))
+                .andExpect(jsonPath("$.reason").value(quantity > 1 ? "QUANTITY_LIMIT"
+                        : price == 70001 ? "INVALID_TICK" : "SYMBOL_NOT_ALLOWED"));
         assertTrue(kis.requests.isEmpty());
         assertTrue(journal.find(owner,new Key(account,terms.clientOrderId())).isEmpty());
     }
@@ -1885,6 +1902,120 @@ class KisOrderFlowTest {
                     Long.class,review.id()));
             assertEquals(1,alerts.size());
             assertEquals(1,inbox.list(owner,account).size());
+        }
+    }
+
+    @Test void offlinePrivateFeedRecoversWithoutChartAndReplaysExactlyOneFillToSse() throws Exception {
+        var draft = service.draft(order);
+        capacity(11,10);
+        service.submit(draft.id(),order,true);
+        kis.reply(200,"{\"rt_cd\":\"0\",\"output1\":[]}","D");
+        assertFalse(recovery.reconcile(new LiveExecutionRecovery.Target(owner,account.id(),DAY)));
+        assertEquals(State.OPEN,journal.find(owner,draft.id()).orElseThrow().state());
+        assertTrue(inbox.list(owner, account).isEmpty());
+        assertFalse(recovery.reconcile(new LiveExecutionRecovery.Target(owner+1000,account.id(),DAY)));
+        assertFalse(recovery.reconcile(new LiveExecutionRecovery.Target(owner,account.id(),DAY.minusDays(1))));
+        kis.reply(200,page("00012",10),"D");
+        recovery.scan();
+        for (int i=0; i<100 && inbox.list(owner,account).isEmpty(); i++) Thread.sleep(50);
+        assertEquals(State.FILLED,journal.find(owner,draft.id()).orElseThrow().state());
+        assertEquals(1,inbox.list(owner,account).size());
+        // A delayed private notice must not add a second fill or repeat a submission.
+        kis.reply(200,page("00012",10),"D");
+        EncryptedNoticeFixture.deliver(session(owner),fixed,notice(),"N");
+        assertEquals(1,inbox.list(owner,account).size());
+        var http=new MockHttpSession();
+        http.setAttribute(AccountSession.ATTRIBUTE,new AccountSession(owner,true));
+        var stream=mvc.perform(get("/api/accounts/"+account.id()+"/live-notifications/stream")
+                .session(http)).andExpect(request().asyncStarted()).andReturn();
+        try {
+            for(int i=0; i<100 && !stream.getResponse().getContentAsString().contains("cumulative"); i++)
+                Thread.sleep(50);
+            assertTrue(lease.member.valid());
+            assertEquals(owner,lease.member.userId());
+            assertTrue(lease.member.permits(account.id()));
+            assertFalse(lease.member.permits(account.id()+1));
+            String data=stream.getResponse().getContentAsString();
+            assertEquals(1,data.lines().filter("event:live-notification"::equals).count());
+            assertTrue(data.contains(draft.id().toString()));
+            assertTrue(data.contains("\"cumulative\":10"));
+        } finally {
+            http.invalidate();
+            stream.getAsyncResult(5000);
+        }
+        assertTrue(lease.released);
+        assertFalse(lease.member.valid());
+        assertEquals(1,sent);
+    }
+
+    @Test void restReconciliationRejectsStaleRowsAndNeverRollsPartialFillBack() {
+        var draft=service.draft(order);
+        capacity(11,10);
+        service.submit(draft.id(),order,true);
+        kis.reply(200,page("00012",3),"D");
+        assertTrue(recovery.reconcile(new LiveExecutionRecovery.Target(owner,account.id(),DAY)));
+        kis.reply(200,page("00012",1),"D");
+        assertFalse(recovery.reconcile(new LiveExecutionRecovery.Target(owner,account.id(),DAY)));
+        assertEquals(State.PARTIALLY_FILLED,journal.find(owner,draft.id()).orElseThrow().state());
+        assertEquals(List.of(3L),inbox.list(owner,account).stream().map(JdbcLiveInbox.Notice::cumulative).toList());
+        kis.reply(503,"{}","");
+        assertFalse(recovery.reconcile(new LiveExecutionRecovery.Target(owner,account.id(),DAY)));
+        assertEquals(1,sent);
+    }
+
+    @org.springframework.test.annotation.DirtiesContext
+    @Test void oneShareSellBlockedThenNewReviewAndRestFillWithoutPrivateSocket() throws Exception {
+        allowInstrument();
+        var member=new AccountSession(owner,true);
+        var http=new MockHttpSession();
+        http.setAttribute(AccountSession.ATTRIBUTE,member);
+        String base="/api/accounts/"+account.id()+"/live-orders";
+        openDayAndPrice();
+        for (int attempt=0; attempt<2; attempt++) {
+            if (attempt==1) price();
+            kis.reply(PORTFOLIO);
+            var terms=new LiveOrderController.Terms(UUID.randomUUID(),DAY,LiveOrderController.Kind.LIMIT,
+                    order.symbol(),Side.SELL,1,70000L,null);
+            var draft=mvc.perform(post(base+"/drafts").session(http).header("X-CSRF-TOKEN",member.csrfToken())
+                    .contentType("application/json").content(json.writeValueAsBytes(terms)))
+                    .andExpect(status().isOk()).andReturn();
+            var review=json.readTree(draft.getResponse().getContentAsString()).at("/data/review");
+            var id=UUID.fromString(review.path("id").asString());
+            var submit=post(base+"/"+id+"/submit").session(http).header("X-CSRF-TOKEN",member.csrfToken())
+                    .contentType("application/json").content("{\"review\":"+review+",\"confirmed\":true}");
+            quote("20");
+            if (attempt==0) {
+                kis.reply("""
+                        {"rt_cd":"0","output":{"pdno":"0001A0","ord_psbl_qty":"0"}}
+                        """);
+                mvc.perform(submit).andExpect(status().isConflict())
+                        .andExpect(jsonPath("$.code").value("ORDER_UNAVAILABLE"))
+                        .andExpect(jsonPath("$.reason").value("INSUFFICIENT_SELLABLE"));
+                var blocked=journal.find(owner,id).orElseThrow();
+                assertEquals("BLOCKED",blocked.rejectionCode());
+                assertNull(blocked.brokerOrderNo());
+                assertTrue(kis.requests.stream().noneMatch(r->r.startsWith("POST ")));
+                continue;
+            }
+            sellingPower();
+            accepted(7);
+            mvc.perform(submit).andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("OPEN"));
+            kis.reply(200, """
+                    {"rt_cd":"0","ctx_area_fk100":"","ctx_area_nk100":"","output1":[
+                     {"ord_dt":"20261224","ord_gno_brno":"00012","odno":"0000000007","orgn_odno":"0000000000",
+                      "pdno":"0001A0","sll_buy_dvsn_cd":"01","ord_qty":"1","tot_ccld_qty":"1",
+                      "rmn_qty":"0","rjct_qty":"0","cncl_cfrm_qty":"0","cncl_yn":""}]}
+                    ""","D");
+            recovery.scan();
+            for(int i=0; i<100 && journal.find(owner,id).orElseThrow().state()!=State.FILLED; i++)
+                Thread.sleep(50);
+            mvc.perform(get(base+"/"+id).session(http)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.state").value("FILLED"));
+            mvc.perform(submit).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.reason").value("ORDER_STATE_CHANGED"));
+            assertEquals(1,kis.requests.stream().filter(r->r.contains("TTTC0011U")).count());
+            assertEquals(1,inbox.list(owner,account).stream().filter(row->id.equals(row.orderId())
+                    && row.cumulative()==1).count());
         }
     }
 }
