@@ -442,9 +442,12 @@ public final class KisMarketProvider implements MarketDataProvider {
     private void acknowledge(Slot slot, Channel channel, boolean registering, boolean ok) {
         if (pending == null || pending.slot != slot || slot.key.channel() != channel) return;
         if (!ok) {
-            if (!pending.register || slots.size() == 1) { disconnect(); return; }
+            if (!pending.register) { disconnect(); return; }
             pending = null;
             queue.removeIf(r -> r.slot == slot);
+            // A retired request can share its route and key with a new, still queued slot.
+            if (slots.get(slot.route) != slot) return;
+            if (slots.size() == 1) { disconnect(); return; }
             slot.retryAfter = millis.getAsLong() + 5000;
             slot.retry = true;
             charts.rejected(slot.key);
@@ -453,7 +456,10 @@ public final class KisMarketProvider implements MarketDataProvider {
         if (pending.register != registering) return;
         pending = null;
         slot.registered = registering;
-        if (slot.current()) slot.poll();
+        if (slot.current()) {
+            if (channel == Channel.BOOK) charts.bookAcknowledged(slot.key);
+            slot.poll();
+        }
         if (queue.isEmpty()) failures = 0;
     }
 

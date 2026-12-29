@@ -19,7 +19,8 @@ final class KisChartRegistry {
     private final Set<KisChartSubscription> charts = new HashSet<>();
     private final Map<SubscriptionKey, Set<KisChartSubscription>> waiting = new HashMap<>();
     // One send per shared live book. Queued and disconnected channels have no send time.
-    private final Map<SubscriptionKey, Long> bookSentAt = new HashMap<>();
+    private record BookRegistration(long sentAt, boolean acknowledged) {}
+    private final Map<SubscriptionKey, BookRegistration> registrations = new HashMap<>();
     private record CachedBook(MarketEvent.Book event, long seenAt) {}
     private final Map<SubscriptionKey, CachedBook> latest = new HashMap<>();
 
@@ -39,16 +40,22 @@ final class KisChartRegistry {
     void remove(KisChartSubscription chart) { charts.remove(chart); }
     long now() { return millis.getAsLong(); }
 
-    void bookSent(SubscriptionKey key, long now) { bookSentAt.put(key, now); }
+    void bookSent(SubscriptionKey key, long now) {
+        registrations.put(key, new BookRegistration(now, false));
+    }
 
-    void disconnected() { bookSentAt.clear(); }
+    void bookAcknowledged(SubscriptionKey key) {
+        registrations.computeIfPresent(key, (k, request) -> new BookRegistration(request.sentAt(), true));
+    }
+
+    void disconnected() { registrations.clear(); }
 
     boolean timedOut(SubscriptionKey key, long selectedAt, long now) {
         if (feed.source() == MarketDataProvider.Source.LIVE) {
-            var sent = bookSentAt.get(key);
-            if (sent == null) return false;
-            // A new viewer joining an already registered channel gets its own first-book wait.
-            selectedAt = Math.max(selectedAt, sent);
+            var request = registrations.get(key);
+            if (request == null) return false;
+            // Joining cannot extend the shared ACK deadline. Once accepted, each tab waits for its first book.
+            selectedAt = request.acknowledged() ? Math.max(selectedAt, request.sentAt()) : request.sentAt();
         }
         return now - selectedAt >= policy.responseMs();
     }
@@ -77,7 +84,7 @@ final class KisChartRegistry {
     }
 
     void rejected(SubscriptionKey key) {
-        bookSentAt.remove(key);
+        registrations.remove(key);
         for (var chart : candidates(key)) chart.rejected(key);
     }
 
@@ -87,7 +94,7 @@ final class KisChartRegistry {
     }
 
     void forget(SubscriptionKey key) {
-        bookSentAt.remove(key);
+        registrations.remove(key);
         latest.remove(key);
     }
 
@@ -108,7 +115,7 @@ final class KisChartRegistry {
 
     void close() {
         List.copyOf(charts).forEach(KisChartSubscription::close);
-        bookSentAt.clear();
+        registrations.clear();
         latest.clear();
     }
 }
