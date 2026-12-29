@@ -336,9 +336,10 @@ class BrokerAccountTests {
 
     @Test void nonPositiveAssetsHaveNoWeightAndMissingValuationFails() throws Exception {
         String path = API + "/" + link() + "/balance";
-        kis.reply(FIRST.replace("826000", "0"));
+        kis.reply(FIRST.replace("826000", "0").replace("806000", "0"));
         mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalAssetsKrw").value(0))
+                .andExpect(jsonPath("$.data.netAssetsKrw").value(0))
                 .andExpect(jsonPath("$.data.holdings[0].weightPct").value(nullValue()));
         for (String field : List.of("tot_evlu_amt", "evlu_amt_smtl_amt", "evlu_pfls_smtl_amt", "evlu_amt")) {
             kis.reply(FIRST.replace("\"" + field + "\"", "\"missing\""));
@@ -348,8 +349,26 @@ class BrokerAccountTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"nass_amt", "pchs_amt_smtl_amt", "pchs_amt"})
-    void missingOrMalformedNetAssetsAndPurchaseAmountsFail(String field) throws Exception {
+    @ValueSource(strings = {"", "\"nass_amt\":null,", "\"nass_amt\":\"   \","})
+    void absentNetAssetsPreserveTotalAssets(String field) throws Exception {
+        String path = API + "/" + link() + "/balance";
+        kis.reply(FIRST.replace("\"nass_amt\":\"806000\",", field));
+        mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalAssetsKrw").value(826000))
+                .andExpect(jsonPath("$.data.netAssetsKrw").hasJsonPath())
+                .andExpect(jsonPath("$.data.netAssetsKrw").value(nullValue()));
+    }
+
+    @Test void rejectsMalformedNetAssets() throws Exception {
+        String path = API + "/" + link() + "/balance";
+        kis.reply(FIRST.replace("806000", "invalid"));
+        mvc.perform(get(path).session(session(member))).andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.code").value("BAD_GATEWAY"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tot_evlu_amt", "pchs_amt_smtl_amt", "pchs_amt"})
+    void missingOrMalformedTotalAssetsAndPurchaseAmountsFail(String field) throws Exception {
         String path = API + "/" + link() + "/balance";
         String key = "\"" + field + "\":";
         for (String bad : List.of(FIRST.replace(key, "\"missing\":"), FIRST.replace(key + "\"", key + "\"invalid"))) {

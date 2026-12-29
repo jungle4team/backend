@@ -15,6 +15,8 @@ import static java.time.format.DateTimeFormatter.BASIC_ISO_DATE;
 
 /** Only exchange dates are shared. The account-bound loader is never retained. */
 final class KrxCalendar {
+    // 미확인 응답은 다음 5분 주기 장마감 작업 전에 만료한다.
+    private static final int UNKNOWN_DAY_CACHE_MINUTES = 4;
     private final Map<LocalDate, LocalTime> regularStarts;
     private MarketCalendar cached;
 
@@ -25,7 +27,7 @@ final class KrxCalendar {
     synchronized MarketCalendar lookup(OffsetDateTime now, Function<LocalDate, JsonNode> load) {
         var date = now.toLocalDate();
         if (cached == null || !cached.date().equals(date)
-                || (cached.openDay() == null && !now.isBefore(cached.fetchedAt().plusMinutes(5)))) {
+                || (cached.openDay() == null && !now.isBefore(cached.fetchedAt().plusMinutes(UNKNOWN_DAY_CACHE_MINUTES)))) {
             var rows = load.apply(date);
             if (!rows.isArray()) throw new IllegalArgumentException("Expected calendar rows");
             var days = new HashMap<LocalDate, Boolean>();

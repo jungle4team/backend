@@ -125,12 +125,50 @@ class AssetSnapshotJobTest {
                 """, Integer.class, account, day, clock.instant().atOffset(ZoneOffset.UTC), stock, SYMBOL));
     }
 
-    @Test void rollsBackMissingStockAndRetriesOnlyFailedAccount() {
+    @Test void keepsSummaryAndAllPositionsWhenStockLinksAndNetAssetsAreMissing() {
+        session(10, "Y");
+        registerStock();
+        var extraStocks = db.queryForList("""
+                INSERT INTO stocks(market, symbol, isin, name, stock_type, is_active) VALUES
+                ('KOSPI', 'ZZ9T02', 'KR7000000002', 'inactive', 'COMMON', false),
+                ('KOSPI', 'ZZ9T03', 'KR7000000003', 'ambiguous', 'COMMON', true),
+                ('KOSDAQ', 'ZZ9T03', 'KR7000000004', 'ambiguous', 'COMMON', true)
+                RETURNING id
+                """, Long.class);
+        try {
+            var holdings = List.of(SYMBOL, "ZZ9T02", "ZZ9T03", "ZZ9T04").stream()
+                    .map(code -> new Holding(code, "test", 1, BigDecimal.TEN, BigDecimal.TEN,
+                            BigDecimal.TEN, ZERO, ZERO, ZERO, BigDecimal.TEN, null)).toList();
+            var total = BigDecimal.valueOf(40);
+            when(reads.executeRead(user, account, BALANCE)).thenReturn(
+                    new Balance(clock.instant(), ZERO, ZERO, total, null, total, total, ZERO, holdings));
+            for (int minutes : List.of(0, 5, 10, 15, 20)) {
+                job.capture(Clock.offset(clock, Duration.ofMinutes(minutes)));
+            }
+            verify(reads).executeRead(user, account, BALANCE);
+            assertEquals(List.of(SYMBOL, "ZZ9T02", "ZZ9T03", "ZZ9T04"), db.queryForList("""
+                    SELECT p.symbol FROM asset_snapshots s JOIN asset_snapshot_positions p ON p.asset_snapshot_id=s.id
+                    WHERE s.broker_account_id=? AND s.trading_date=? AND s.status='CONFIRMED'
+                    AND s.total_assets_krw=40 AND s.net_assets_krw IS NULL AND p.evaluation_amount_krw=10
+                    AND ((p.symbol=? AND p.stock_id=?) OR (p.symbol<>? AND p.stock_id IS NULL))
+                    ORDER BY p.symbol
+                    """, String.class, account, day, SYMBOL, stock, SYMBOL));
+        } finally {
+            extraStocks.forEach(id -> db.update("DELETE FROM stocks WHERE id=?", id));
+        }
+    }
+
+    @Test void rollsBackInvalidPositionAndRetriesOnlyFailedAccount() {
         session(3, "Y");
         long other = newAccount();
         when(accounts.activeBindings()).thenReturn(List.of(new Binding(user, account), new Binding(user, other)));
         var later = Clock.offset(clock, Duration.ofMinutes(5));
-        when(reads.executeRead(user, account, BALANCE)).thenReturn(balance(clock, false), balance(later, true));
+        // 정상 종목과 연결되지 않아도 저장하지만, 유효하지 않은 종목코드는 DB에서 거부한다.
+        var invalid = new Holding("!", "invalid", 1, BigDecimal.ONE, BigDecimal.ONE,
+                BigDecimal.ONE, ZERO, ZERO, ZERO, BigDecimal.ONE, null);
+        when(reads.executeRead(user, account, BALANCE)).thenReturn(
+                new Balance(clock.instant(), ZERO, ZERO, BigDecimal.ONE, null, BigDecimal.ONE,
+                        BigDecimal.ONE, ZERO, List.of(invalid)), balance(later, true));
         when(reads.executeRead(user, other, BALANCE)).thenReturn(
                 new Balance(clock.instant(), ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, List.of()));
         job.capture(clock);
@@ -167,6 +205,19 @@ class AssetSnapshotJobTest {
         job.capture(clock);
         verify(serverQuotes, times(2)).quote(any());
         verifyNoInteractions(reads);
+    }
+
+    @Test void retriesUnknownDayEvenWhenNextRunIsSlightlyEarly() {
+        session(11, "");
+        job.capture(Clock.offset(clock, Duration.ofMillis(120)));
+        verifyNoInteractions(reads);
+        session(11, "Y");
+        var next = Clock.offset(clock, Duration.ofMinutes(5).plusMillis(40));
+        when(reads.executeRead(user, account, BALANCE)).thenReturn(balance(next, false));
+        job.capture(next);
+        verify(serverQuotes, times(2)).quote(any());
+        verify(reads).executeRead(user, account, BALANCE);
+        assertTrue(store.capturedAccounts(day).contains(account));
     }
 
     @Test void unavailableServerCalendarDoesNotFallBackToPersonalAccounts() {

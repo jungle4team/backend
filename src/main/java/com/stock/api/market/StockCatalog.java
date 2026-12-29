@@ -32,15 +32,16 @@ public class StockCatalog {
     }
 
     /** 시장 구분이 없는 잔고 응답은 종목코드가 하나의 활성 종목을 가리킬 때만 연결한다. */
-    public Map<String, Long> requireActiveIds(List<String> symbols) {
+    public Map<String, Long> findUnambiguousActiveIds(List<String> symbols) {
         if (symbols.isEmpty()) return Map.of();
         var ids = new HashMap<String, Long>();
-        jdbc.query("SELECT symbol, id FROM stocks WHERE is_active AND symbol IN (:symbols)",
-                Map.of("symbols", symbols), rs -> {
-                    if (ids.put(rs.getString(1), rs.getLong(2)) != null)
-                        throw new IllegalStateException("Ambiguous stock symbol");
-                });
-        if (!ids.keySet().containsAll(symbols)) throw new IllegalStateException("Missing active stock");
+        jdbc.query("""
+                SELECT symbol, min(id) FROM stocks
+                WHERE is_active AND symbol IN (:symbols)
+                GROUP BY symbol HAVING count(*) = 1
+                """, Map.of("symbols", symbols), rs -> {
+            ids.put(rs.getString(1), rs.getLong(2));
+        });
         return ids;
     }
 

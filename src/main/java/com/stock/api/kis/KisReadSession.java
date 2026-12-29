@@ -157,7 +157,7 @@ final class KisReadSession {
         var deposit = decimal(first, "dnca_tot_amt");
         var d2EstimatedDeposit = decimal(first, "prvs_rcdl_excc_amt");
         var totalAssets = decimal(first, "tot_evlu_amt");
-        var netAssets = decimal(first, "nass_amt");
+        var netAssets = missing(first, "nass_amt") ? null : decimal(first, "nass_amt");
         var totalPurchaseAmount = decimal(first, "pchs_amt_smtl_amt");
         var holdingsValue = decimal(first, "evlu_amt_smtl_amt");
         var evaluationPnl = decimal(first, "evlu_pfls_smtl_amt");

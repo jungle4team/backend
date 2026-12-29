@@ -66,7 +66,7 @@ java scripts/SetupKisKeys.java
 | `depositKrw` | 예수금 | `output2[0].dnca_tot_amt` |
 | `d2EstimatedDepositKrw` | D+2 추정 예수금 | `output2[0].prvs_rcdl_excc_amt` (가수도정산금액) |
 | `totalAssetsKrw` | 국내주식 계좌 총자산 | `output2[0].tot_evlu_amt` (총평가금액) |
-| `netAssetsKrw` | 국내주식 계좌 순자산금액 | `output2[0].nass_amt` |
+| `netAssetsKrw` | 국내주식 계좌 순자산금액 | `output2[0].nass_amt`가 없거나 null 또는 공백이면 `null` |
 | `totalPurchaseAmountKrw` | 보유 종목 매입금액 합계 | `output2[0].pchs_amt_smtl_amt` |
 | `holdingsValueKrw` | 종목 평가금액 합계 | `output2[0].evlu_amt_smtl_amt` |
 | `evaluationPnlKrw` | 종목 평가손익 합계 | `output2[0].evlu_pfls_smtl_amt` |
@@ -78,7 +78,7 @@ java scripts/SetupKisKeys.java
 
 예수금과 D+2 추정 예수금은 원 단위 숫자다. D+2는 국내주식 잔고 기준의 추정치로, 펀드 결제분과 융자금 자동상환분은 별도 반영하지 않는다. 0원과 음수도 그대로 표시한다. 두 값 모두 출금 한도나 매수 가능 금액으로 사용하지 않는다. 매수 가능 금액은 [별도 조회](#매수매도-가능량-조회)를 사용한다.
 
-금액이 누락되거나 숫자로 해석되지 않으면 502 `BAD_GATEWAY`를 반환한다. 보유 종목은 각 페이지에서 수량이 양수인 종목만 합친다. 반복 커서·중복 종목·100페이지 초과·중간 실패 시 부분 응답을 버린다. `fetchedAt`은 조회 완료 시각이며 비율 5는 5%다.
+순자산이 제공되지 않아도 총자산을 조회하고 저장한다. 그 밖의 필수 금액이 누락되거나 순자산을 포함해 제공된 금액이 숫자로 해석되지 않으면 502 `BAD_GATEWAY`를 반환한다. 보유 종목은 각 페이지에서 수량이 양수인 종목만 합친다. 반복 커서·중복 종목·100페이지 초과·중간 실패 시 부분 응답을 버린다. `fetchedAt`은 조회 완료 시각이며 비율 5는 5%다.
 
 ```json
 {"data":{"accountId":42,"environment":"REAL","fetchedAt":"2026-12-25T06:30:00Z","depositKrw":1250000,"d2EstimatedDepositKrw":1200000,"totalAssetsKrw":1935000,"netAssetsKrw":1935000,"totalPurchaseAmountKrw":700000,"holdingsValueKrw":735000,"evaluationPnlKrw":35000,"holdings":[{"symbol":"005930","name":"삼성전자","quantity":10,"averagePriceKrw":70000,"purchaseAmountKrw":700000,"currentPriceKrw":73500,"dayChangePct":-0.4,"evaluationPnlKrw":35000,"returnPct":5.0,"evaluationAmountKrw":735000,"weightPct":37.98}]}}
@@ -279,9 +279,9 @@ sequenceDiagram
 
 1. [날짜별 KRX 정규장 시간표](../src/main/resources/krx-regular-sessions.properties)에 한국 날짜가 있고 한투 개장일 조회에서도 당일 개장이 확인돼야 한다. 시간표는 확인된 날짜를 계속 추가해야 한다. 미등록일과 휴장일에는 저장하지 않는다.
 2. 마감 5분 후부터 30분이 되기 전까지 한국 시각 5분 단위로 실행한다. 15시 30분 마감일이면 15시 35분부터 15시 55분까지 최대 5회다. 서버가 꺼져 있던 날은 다음 날 잔고로 채우지 않는다.
-3. 가입을 마친 회원(`ACTIVE`)의 연결된 한투 실전계좌 중 인증 정보가 있고 당일 기록이 없는 계좌가 있으면 [서버 시세 인증](../README.md#한투-서버-시세)으로 개장일을 한 번 확인한다. 서버 시세 설정이 없거나 개장일 확인에 실패하면 개인 키로 대체하지 않고 이번 실행을 건너뛴다.
+3. 가입을 마친 회원(`ACTIVE`)의 연결된 한투 실전계좌 중 인증 정보가 있고 당일 기록이 없는 계좌가 있으면 [서버 시세 인증](../README.md#한투-서버-시세)으로 개장일을 한 번 확인한다. 서버 시세 설정이 없거나 개장일 확인에 실패하면 개인 키로 대체하지 않고 이번 실행을 건너뛴다. 개장 여부가 비어 있는 응답은 4분만 캐시해 다음 5분 주기에 재조회한다.
 4. 개장일이 확인되면 각 회원의 계좌 인증으로 잔고를 조회한다. 가상 체결과 가상 잔고는 사용하지 않는다. 조회가 허용 시간을 넘기거나 계좌 연결이 해제되면 저장하지 않는다.
-5. 조회 완료 후 [계좌 요약과 종목 내역](database.md#일별-실전계좌-잔고)을 계좌별 한 트랜잭션으로 저장한다. 종목코드를 활성 종목 하나로 확정할 수 없거나 저장에 실패하면 해당 계좌만 취소한다. 다음 실행 때 미저장 계좌를 다시 시도한다. 동시 실행 시 먼저 커밋된 기록을 보존한다.
+5. 조회 완료 후 [계좌 요약과 종목 내역](database.md#일별-실전계좌-잔고)을 계좌별 한 트랜잭션으로 저장한다. 활성 종목 하나로 연결할 수 없는 보유 종목도 `stock_id`만 비우고 종목코드와 수량·금액을 남긴다. 저장 실패 시 해당 계좌만 취소하고 다음 실행 때 다시 시도한다. 동시 실행 시 먼저 커밋된 기록을 보존한다.
 
 보유 종목의 매입금액·평가금액·평가손익 합계를 한투 계좌 요약의 세 값과 각각 대조한다. 일치하면 `CONFIRMED`, 다르면 `MISMATCH`로 원본을 보존하고 스냅샷 ID와 불일치 항목을 로그에 남긴다. 이 상태는 같은 응답 안의 합계 검증만 나타낸다. 전일 대비 체결·입출금 검증은 포함하지 않는다.
 

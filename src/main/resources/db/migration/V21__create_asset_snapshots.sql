@@ -41,7 +41,7 @@ FOR EACH ROW EXECUTE FUNCTION check_asset_snapshot_account();
 CREATE TABLE asset_snapshot_positions (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     asset_snapshot_id BIGINT NOT NULL REFERENCES asset_snapshots(id),
-    stock_id BIGINT NOT NULL REFERENCES stocks(id),
+    stock_id BIGINT REFERENCES stocks(id),
     symbol VARCHAR(6) NOT NULL CHECK (symbol ~ '^[0-9A-Z]{6}$'),
     quantity BIGINT NOT NULL CHECK (quantity > 0),
     average_price_krw NUMERIC(24,8) NOT NULL CHECK (average_price_krw > 0),
@@ -50,7 +50,7 @@ CREATE TABLE asset_snapshot_positions (
     evaluation_amount_krw NUMERIC(24,4) NOT NULL CHECK (evaluation_amount_krw >= 0),
     evaluation_pnl_krw NUMERIC(24,4) NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (asset_snapshot_id, stock_id)
+    UNIQUE (asset_snapshot_id, symbol)
 );
 
 CREATE INDEX asset_snapshot_positions_stock_idx ON asset_snapshot_positions(stock_id);
@@ -68,4 +68,4 @@ END;
 $$;
 
 CREATE TRIGGER asset_snapshot_stock BEFORE INSERT OR UPDATE OF stock_id, symbol ON asset_snapshot_positions
-FOR EACH ROW EXECUTE FUNCTION check_asset_snapshot_stock();
+FOR EACH ROW WHEN (NEW.stock_id IS NOT NULL) EXECUTE FUNCTION check_asset_snapshot_stock();

@@ -64,7 +64,7 @@ class AssetSnapshotStore {
         if (ids.isEmpty()) return;
         long id = ids.getFirst();
         if (!holdings.isEmpty()) {
-            var stockIds = stocks.requireActiveIds(holdings.stream().map(Holding::symbol).toList());
+            var stockIds = stocks.findUnambiguousActiveIds(holdings.stream().map(Holding::symbol).toList());
             db.batchUpdate("""
                     INSERT INTO asset_snapshot_positions (asset_snapshot_id, stock_id, symbol, quantity,
                         average_price_krw, purchase_amount_krw, valuation_price_krw, evaluation_amount_krw,

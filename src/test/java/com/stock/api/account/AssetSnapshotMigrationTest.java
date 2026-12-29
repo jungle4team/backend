@@ -27,7 +27,9 @@ class AssetSnapshotMigrationTest {
     @Test void upgradePreservesAccountsAndIsolatesDailyPositions() {
         db.execute("CREATE SCHEMA " + schema);
         try {
-            migration("20").migrate();
+            var base = migration("20");
+            base.migrate();
+            assertEquals("V20__execution_fill_amount.sql", base.info().current().getScript());
             long user = db.queryForObject("INSERT INTO " + schema + ".users DEFAULT VALUES RETURNING id", Long.class);
             long live = account(user, false);
             long other = account(user, false);
@@ -38,7 +40,8 @@ class AssetSnapshotMigrationTest {
                     """.formatted(schema), Long.class);
 
             var upgrade = migration("21");
-            upgrade.migrate();
+            assertEquals(1, upgrade.migrate().migrationsExecuted);
+            assertEquals("V21__create_asset_snapshots.sql", upgrade.info().current().getScript());
             upgrade.validate();
             assertEquals(0, upgrade.migrate().migrationsExecuted);
             assertThrows(DataIntegrityViolationException.class, () -> snapshot(mock, day));
@@ -53,6 +56,10 @@ class AssetSnapshotMigrationTest {
 
             position(first, stock, "005930", 10);
             position(next, stock, "005930", 8);
+            position(first, null, "000660", 3);
+            position(first, null, "000001", 1);
+            assertThrows(DuplicateKeyException.class, () -> position(first, null, "000660", 1));
+            assertThrows(DuplicateKeyException.class, () -> position(first, null, "005930", 1));
             assertThrows(DuplicateKeyException.class, () -> position(first, stock, "005930", 1));
             assertThrows(DataIntegrityViolationException.class, () -> position(-1, stock, "005930", 1));
             assertThrows(DataIntegrityViolationException.class, () -> position(otherSnapshot, stock, "000660", 1));
@@ -99,7 +106,7 @@ class AssetSnapshotMigrationTest {
                 date.atTime(15, 40).atZone(ZoneId.of("Asia/Seoul")).toOffsetDateTime());
     }
 
-    private void position(long snapshot, long stock, String symbol, long quantity) {
+    private void position(long snapshot, Long stock, String symbol, long quantity) {
         db.update("""
                 INSERT INTO %s.asset_snapshot_positions(asset_snapshot_id, stock_id, symbol, quantity,
                     average_price_krw, purchase_amount_krw, valuation_price_krw, evaluation_amount_krw, evaluation_pnl_krw)

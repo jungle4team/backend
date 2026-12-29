@@ -22,7 +22,7 @@ erDiagram
     broker_accounts ||--o| broker_account_credentials : authenticates
     broker_accounts ||--o{ asset_snapshots : closes
     asset_snapshots ||--o{ asset_snapshot_positions : contains
-    stocks ||--o{ asset_snapshot_positions : identifies
+    stocks o|--o{ asset_snapshot_positions : identifies
     asset_snapshots {
         bigint id PK
         bigint broker_account_id FK
@@ -43,7 +43,7 @@ erDiagram
     asset_snapshot_positions {
         bigint id PK
         bigint asset_snapshot_id FK
-        bigint stock_id FK
+        bigint stock_id FK "nullable"
         varchar symbol
         bigint quantity
         numeric average_price_krw
@@ -127,7 +127,8 @@ erDiagram
 - 계좌 요약을 추가하거나 수정할 때 연결 중인 한투 실전계좌인지 확인한다. 해제 이후 기존 이력은 남는다. 저장 서비스는 같은 거래일의 요약과 종목 내역을 한 트랜잭션으로 처리하고, 보유 종목이 없으면 요약만 남긴다.
 - `trading_date`는 한국 거래일, `fetched_at`은 조회 완료 시각이다. 평가 시점을 확인할 수 없으면 `valuation_at`은 NULL로 둔다. 확인한 시각은 조회 완료 시각보다 늦을 수 없다. 요약 수정 시 트리거가 `updated_at`을 갱신한다.
 - 금액은 원 단위 NUMERIC(24,4), 두 단가는 NUMERIC(24,8)이다. 총자산은 한투 총평가금액을 그대로 저장한다. 순자산 미확인은 NULL이며, 예수금·D+2 추정 예수금과 평가손익은 음수를 허용한다. 요약의 매입금액은 계좌 합계, 상세의 매입금액은 종목별 금액이다.
-- 기본 상태는 `PENDING`이다. 대조 결과가 일치하면 `CONFIRMED`, 불일치하면 `MISMATCH`로 구분한다. 상태 판정은 저장 서비스가 담당한다. 종목코드는 입력 시 종목 ID와 대조하고 이후 종목 마스터가 바뀌어도 기록된 값을 유지한다. 평가단가를 공식 종가로 간주하지 않는다.
+- 보유 내역은 스냅샷별로 한투 종목코드(`symbol`)가 고유하다. 활성 종목이 정확히 하나면 `stock_id`를 연결하고 트리거로 코드 일치를 검증한다. 미등록·비활성·중복으로 확정할 수 없으면 `stock_id`만 NULL로 두고 수량과 금액을 모두 저장한다. 마스터가 바뀌어도 당시 종목코드는 유지한다.
+- 기본 상태는 `PENDING`이다. 모든 보유 내역의 합계를 대조해 일치하면 `CONFIRMED`, 불일치하면 `MISMATCH`로 구분한다. 종목 ID 연결 여부는 판정에 영향을 주지 않는다. 평가단가를 공식 종가로 간주하지 않는다.
 
 ## V1~V21 기본 스키마의 물리 ERD
 
@@ -158,7 +159,7 @@ erDiagram
     broker_accounts ||--o| broker_account_credentials : authenticates
     broker_accounts ||--o{ asset_snapshots : closes
     asset_snapshots ||--o{ asset_snapshot_positions : contains
-    stocks ||--o{ asset_snapshot_positions : identifies
+    stocks o|--o{ asset_snapshot_positions : identifies
     users ||--o{ watchlists : saves
     stocks ||--o{ watchlists : appears_in
     watchlists {
@@ -276,7 +277,7 @@ erDiagram
     orders o|--o{ notifications : rejects
     broker_accounts ||--o{ asset_snapshots : closes
     asset_snapshots ||--o{ asset_snapshot_positions : contains
-    stocks ||--o{ asset_snapshot_positions : identifies
+    stocks o|--o{ asset_snapshot_positions : identifies
     broker_accounts ||--o{ holding_snapshots : holds
     stocks ||--o{ holding_snapshots : contains
     users ||--o{ notification_channels : connects
@@ -296,7 +297,7 @@ erDiagram
 | social_accounts | 동연 | provider, provider_user_id, user_id | PK(provider, provider_user_id). user_id는 users.id를 참조한다. 구글은 검증된 sub로 구분하며 이메일로 계정을 합치지 않는다 |
 | broker_accounts | 동연 | user_id, broker, is_mock, account_ref, disconnected_at? | UNIQUE(user_id, broker, is_mock, account_ref). account_ref는 원문과 무관한 임의 UUID |
 | asset_snapshots | 동연 | broker_account_id, trading_date, total_assets_krw, net_assets_krw?, deposit_krw, d2_estimated_deposit_krw, holdings_value_krw, purchase_amount_krw, evaluation_pnl_krw, valuation_at?, fetched_at, status, updated_at | UNIQUE(broker_account_id, trading_date). [일별 실전계좌 잔고](#일별-실전계좌-잔고) |
-| asset_snapshot_positions | 동연 | asset_snapshot_id, stock_id, symbol, quantity, average_price_krw, purchase_amount_krw, valuation_price_krw, evaluation_amount_krw, evaluation_pnl_krw | UNIQUE(asset_snapshot_id, stock_id). stock_id에 별도 인덱스 |
+| asset_snapshot_positions | 동연 | asset_snapshot_id, stock_id?, symbol, quantity, average_price_krw, purchase_amount_krw, valuation_price_krw, evaluation_amount_krw, evaluation_pnl_krw | UNIQUE(asset_snapshot_id, symbol). stock_id에 별도 인덱스 |
 | broker_account_credentials | 동연 | broker_account_id, account_fingerprint, key_version, nonce, ciphertext | 별도 id 없이 계좌 FK를 PK로 사용한다. UNIQUE(account_fingerprint), UNIQUE(key_version, nonce). 연결 해제 시 삭제한다 |
 | sectors | 동연 | code, name | UNIQUE(code). 팀 섹터 분류 |
 | etf_profiles | 동연 | stock_id, isin, listing_name, index_name?, multiplier?, asset_type, region, strategy, sector_id?, basis, needs_review, as_of? | [V9](../src/main/resources/db/migration/V9__create_etf_profiles.sql). stock_id는 stocks.id를 참조하는 PK 겸 FK다. sector_id는 sectors.id를 참조한다. |

@@ -89,8 +89,8 @@ class KisMarketFactsTest {
         assertNull(missing.openDay());
         assertNull(missing.nextTradingDay());
         assertNull(missing.nextRegularOpenAt());
-        assertNull(cal.lookup(NOW.plusDays(1).plusMinutes(4), d -> fail()).openDay());
-        assertTrue(cal.lookup(NOW.plusDays(1).plusMinutes(5), d -> JSON.readTree("""
+        assertNull(cal.lookup(NOW.plusDays(1).plusMinutes(4).minusNanos(1), d -> fail()).openDay());
+        assertTrue(cal.lookup(NOW.plusDays(1).plusMinutes(4), d -> JSON.readTree("""
                 [{"bass_dt":"20261017","opnd_yn":"Y"}]
                 """)).openDay());
     }
