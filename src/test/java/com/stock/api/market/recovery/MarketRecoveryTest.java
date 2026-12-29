@@ -94,6 +94,19 @@ class MarketRecoveryTest {
         feed.snapshot(subscribe(), 100);
     }
 
+    @Test void snapshotBelowAnExpiredPrintCannotRestoreTheVolumeFence() {
+        atExchangeTime(LocalTime.NOON.plusSeconds(12));
+        assertFalse(feed.trade(1, tick(105, 1)));
+        var refresh = feed.poll();
+        assertNotNull(refresh);
+        assertEquals(Action.FETCH_SNAPSHOT, refresh.action());
+        assertFalse(feed.trade(1, tick(107, 1)));
+        assertNull(feed.poll());
+        feed.snapshot(refresh, 105);
+        assertEquals(State.BACKOFF, feed.state());
+        assertFalse(feed.canEvaluate(1));
+    }
+
     @Test void delayedDeliveryConsumesTheRemainingFreshnessBudget() {
         atExchangeTime(LocalTime.NOON.plusSeconds(4));
         assertTrue(feed.trade(1, tick(101, 1)));

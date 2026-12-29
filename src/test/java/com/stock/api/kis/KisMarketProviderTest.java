@@ -143,7 +143,8 @@ class KisMarketProviderTest {
         int count = received.size();
         send("005930", true, 102);
         send("005930", false, 0);
-        assertEquals(count, received.size(), "ten-second-old quotes must not be republished");
+        assertEquals(List.of(new MarketGap(TRADES, first.generation(), clock.instant())),
+                received.subList(count, received.size()), "only the gap is published, never the expired quotes");
         peer.onText(socket, frame("005930", false, 0).replace("090001", "090011"), true);
         assertFalse(lease.canEvaluate(first.generation()));
         assertTrue(lease.isCurrent(first.generation()));
@@ -694,6 +695,32 @@ class KisMarketProviderTest {
             assertEquals(BookState.READY, chart.view().state());
         }
         return chart;
+    }
+
+    @Test void lateFirstTradeRequiresACoveringSnapshotButSilenceDoesNot() {
+        try (var chart = chart(5)) {
+            advance(11_000);
+            currentFrame(false, 0);
+            assertEquals(LiveMarketHealth.ManualStatus.READY, feed.manualLimit(SAMSUNG));
+            verify(client).snapshot(eq(SAMSUNG), any(), any(), any());
+
+            var pending = new CompletableFuture<Long>();
+            when(client.snapshot(eq(SAMSUNG), any(), any(), any())).thenReturn(pending);
+            send("005930", true, 105); // 12 seconds late, one share with a baseline of 100
+            currentFrame(false, 0);
+            assertEquals(LiveMarketHealth.ManualStatus.TRADE_UNSAFE, feed.manualLimit(SAMSUNG));
+            feed.tick();
+            feed.tick();
+            verify(client, times(2)).snapshot(eq(SAMSUNG), any(), any(), any());
+            assertEquals(LiveMarketHealth.ManualStatus.TRADE_UNSAFE, feed.manualLimit(SAMSUNG));
+            pending.complete(105L);
+            feed.tick();
+            assertEquals(LiveMarketHealth.ManualStatus.READY, feed.manualLimit(SAMSUNG));
+            assertTrue(chart.latestTick(SAMSUNG).isEmpty());
+            assertFalse(feed.eligible(SAMSUNG));
+            currentFrame(true, 106);
+            assertTrue(feed.eligible(SAMSUNG));
+        }
     }
 
     @Test void manualLimitCanUseFreshBookButCannotUseHaltRecoveryOrAnOldBook() {

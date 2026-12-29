@@ -265,12 +265,12 @@ public final class MarketRecovery {
     }
 
     /** No new prints is acceptable only on a synchronized, active trade channel.
-     * An initial REST baseline can precede the first print. After a gap or
-     * halt the provider additionally requires a new valid print. */
+     * Before the first accepted print, the REST baseline must cover every
+     * discarded print. A prior live gap or halt still requires a new print. */
     public synchronized boolean synchronizedForLimit() {
         expire(clock.getAsLong());
         if (channels.size() != 1 || !channels.contains(Channel.TRADE) || connection != Connection.CONNECTED
-                || needsSnapshot || fetching || volume < 0) return false;
+                || needsSnapshot || fetching || volume < 0 || discardedThrough > volume) return false;
         if (state == State.RECOVERING) return phase == MarketPhase.UNKNOWN && lastTradeTime == null;
         return (state == State.LIVE || state == State.STALE) && hasTrade
                 && phase == MarketPhase.REGULAR;
@@ -294,6 +294,14 @@ public final class MarketRecovery {
             needsSnapshot = channels.contains(Channel.TRADE);
         }
         return !needsSnapshot;
+    }
+
+    private void requireTradeSnapshot(long cumulative) {
+        hasTrade = false;
+        discardedThrough = Math.max(discardedThrough, cumulative);
+        needsSnapshot = true;
+        // Stale prints cannot resume a halt or an auction.
+        if (state != State.OBSERVING) state = State.RECOVERING;
     }
 
     public synchronized boolean trade(long id, TradeTick tick) {
@@ -322,8 +330,10 @@ public final class MarketRecovery {
             return false;
         }
         if (lag >= policy.channelMs()) {
-            hasTrade = false;
-            discardedThrough = Math.max(discardedThrough, cumulative);
+            // An expired print is not silence. Even before the first accepted trade it
+            // raises the minimum REST baseline. Keep an in-flight request and validate
+            // its response against the latest discarded volume in snapshot().
+            requireTradeSnapshot(cumulative);
             return false;
         }
         if (!regular()) {
@@ -339,9 +349,7 @@ public final class MarketRecovery {
             return false;
         }
         if (cumulative - volume != quantity) {
-            discardedThrough = Math.max(discardedThrough, cumulative);
-            state = State.RECOVERING;
-            needsSnapshot = channels.contains(Channel.TRADE);
+            requireTradeSnapshot(cumulative);
             return false;
         }
         // Rejected and buffered rows must not move the live ordering fence.
