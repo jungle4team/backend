@@ -78,6 +78,11 @@ final class KisChartRegistry {
         return group == null ? List.of() : List.copyOf(group);
     }
 
+    // Socket responses can arrive after a deadline but before the next scheduler tick.
+    void expireWaiters(SubscriptionKey key, long now) {
+        for (var chart : candidates(key)) chart.expire(now);
+    }
+
     void expire() {
         if (waiting.isEmpty()) return;
         long now = millis.getAsLong();

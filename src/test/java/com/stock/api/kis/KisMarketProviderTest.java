@@ -1168,6 +1168,42 @@ class KisMarketProviderTest {
         verify(sockets.getFirst(), never()).abort();
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void lateBookEventsCannotBeatTheNextExpiryTick(boolean lateAck) {
+        var first = feed.openChart(SAMSUNG);
+        feed.tick();
+        for (String tr : List.of("H0STCNT0", "H0NXCNT0", "H0UNCNT0")) assertEquals(tr, ack("005930", true));
+        advance(350);
+        assertTrue(sent.remove().contains("H0STASP0"));
+        String success = """
+                {"header":{"tr_id":"H0STASP0","tr_key":"005930"},"body":{"rt_cd":"0","msg_cd":"OPSP0000"}}
+                """;
+        if (!lateAck) receive(success);
+        advance(1_000);
+        var second = feed.openChart(SAMSUNG);
+        advance(10_999);
+        assertEquals(BookState.WAITING, first.view().state());
+        assertEquals(BookState.WAITING, second.view().state());
+
+        // The socket callback wins the race against the next scheduled tick.
+        ms.addAndGet(2);
+        clock.advanceTo(clock.instant().plusMillis(2));
+        if (lateAck) receive(success);
+        currentFrame(false, 0);
+        assertEquals(BookState.TIMED_OUT, first.view().state());
+        assertFalse(first.displays(SAMSUNG));
+        assertEquals(lateAck ? BookState.TIMED_OUT : BookState.READY, second.view().state());
+        assertEquals(!lateAck, second.displays(SAMSUNG));
+        if (lateAck) {
+            assertEquals(LiveMarketHealth.ManualStatus.DISCONNECTED, feed.manualLimit(SAMSUNG));
+            assertEquals("H0STASP0", ack("005930", false));
+        } else {
+            assertEquals(LiveMarketHealth.ManualStatus.READY, feed.manualLimit(SAMSUNG));
+        }
+        verify(sockets.getFirst(), never()).abort();
+    }
+
     @Test void missingSharedBookAckExpiresAllWaitersWithoutRestartingOtherChannels() {
         var first = chart(5);
         requestNxtBook(first);

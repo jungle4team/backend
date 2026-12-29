@@ -452,6 +452,9 @@ public final class KisMarketProvider implements MarketDataProvider {
         }
 
         public void book(OrderBook book) {
+            if (!current()) return;
+            charts.expireWaiters(key, millis.getAsLong());
+            // Expiry can release the last lease and retire this slot.
             if (!current() || !recovery.book(local, book)) return;
             twoSided = book.hasExecutableTop();
             var event = new MarketEvent.Book(key, generation, clock.instant(), status(), book);
@@ -466,6 +469,10 @@ public final class KisMarketProvider implements MarketDataProvider {
 
     private void acknowledge(Slot slot, Channel channel, boolean registering, boolean ok) {
         if (pending == null || pending.slot != slot || slot.key.channel() != channel) return;
+        // Check the shared registration deadline before an ACK switches to per-tab deadlines.
+        // A retired slot must never expire a replacement on the same route.
+        if (pending.register && channel == Channel.BOOK && slots.get(slot.route) == slot)
+            charts.expireWaiters(slot.key, millis.getAsLong());
         if (!ok) {
             if (!pending.register) { disconnect(); return; }
             pending = null;
