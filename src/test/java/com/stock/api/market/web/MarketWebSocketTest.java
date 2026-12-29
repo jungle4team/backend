@@ -4,8 +4,10 @@ import com.stock.api.kis.KisChartSubscription;
 import com.stock.api.kis.ReplayMarketProvider;
 import com.stock.api.market.candle.CandleHistory;
 import com.stock.api.market.candle.MinuteCandle;
+import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.recovery.MarketRecovery.Channel;
 import com.stock.api.market.recovery.MarketRecovery.Policy;
+import com.stock.api.market.stream.MarketCandle;
 import com.stock.api.market.stream.MarketEvent;
 import com.stock.api.market.stream.SubscriptionKey;
 import com.stock.api.market.subscription.MarketGap;
@@ -24,6 +26,7 @@ import org.springframework.web.socket.*;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import static com.stock.api.market.candle.MinuteCandle.State.*;
 import static com.stock.api.market.stream.MarketDataProvider.Source.REPLAY;
 import static com.stock.api.market.stream.MarketFixture.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -120,6 +123,7 @@ class MarketWebSocketTest {
     @Test void disabledByDefault() {
         try (var context = new AnnotationConfigWebApplicationContext()) {
             context.setServletContext(new MockServletContext());
+            context.getEnvironment().setActiveProfiles("local");
             context.register(MarketWebSocketConfig.class);
             context.refresh();
             assertTrue(context.getBeansOfType(MarketWebSocket.class).isEmpty());
@@ -129,6 +133,7 @@ class MarketWebSocketTest {
     @Test void enabledRouteUsesProviderEvents() throws Exception {
         try (var context = new AnnotationConfigWebApplicationContext()) {
             context.setServletContext(new MockServletContext());
+            context.getEnvironment().setActiveProfiles("local");
             context.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(
                     "test", Map.of("market.websocket.enabled", "true")));
             context.addBeanFactoryPostProcessor(factory -> factory.registerSingleton("access",
@@ -142,9 +147,129 @@ class MarketWebSocketTest {
             assertTrue(mapping.getHandlerMap().containsKey("/ws/market"));
             var tab = new Tab();
             tab.subscribe(SUB);
+            advanceToTrade(tab);
+            context.publishEvent(candleEvent(1, 1, PROVISIONAL));
+            assertEquals("PROVISIONAL", tab.next("candle").at("/data/candle/state").asString());
             context.publishEvent(new MarketGap(KEY, 1, OPEN));
             tab.next("gap");
         }
+    }
+
+    private void advanceToTrade(Tab tab) throws Exception {
+        provider.advance(Duration.ofSeconds(1));
+        tab.next("status");
+        tab.next("book");
+        tab.next("trade");
+        tab.next("status");
+    }
+
+    private MinuteCandle minute(MarketKey key, long volume, MinuteCandle.State state) {
+        return new MinuteCandle(key, LocalTime.of(9, 0), 100, 103, 97, 101, volume, state);
+    }
+
+    private MarketCandle candleEvent(int second, long volume, MinuteCandle.State state) {
+        return new MarketCandle(KEY, 1, OPEN.plusSeconds(second), minute(SAMSUNG, volume, state));
+    }
+
+    @Test void pushesFullSnapshotsSuppressesDuplicatesAndNeverRegressesAConfirmation() throws Exception {
+        var tab = new Tab();
+        tab.subscribe(SUB);
+        advanceToTrade(tab);
+        handler.candle(candleEvent(1, 4, PROVISIONAL));
+        var first = tab.next("candle");
+        assertEquals(1, first.path("revision").asLong());
+        assertEquals("REPLAY", first.path("source").asString());
+        assertEquals(DAY.toString(), first.path("tradingDay").asString());
+        assertEquals(first.path("market"), first.at("/data/candle/market"));
+        assertEquals(OPEN.plusSeconds(1).toString(), first.at("/data/receivedAt").asString());
+        assertEquals("09:00:00", first.at("/data/candle/start").asString());
+        assertEquals(4, first.at("/data/candle/volume").asLong());
+        handler.candle(candleEvent(1, 4, PROVISIONAL));
+        handler.candle(candleEvent(2, 7, PROVISIONAL));
+        assertEquals(7, tab.next("candle").at("/data/candle/volume").asLong());
+        handler.candle(candleEvent(1, 9, PROVISIONAL));
+        handler.candle(candleEvent(3, 5, PROVISIONAL));
+        handler.candle(candleEvent(62, 7, CONFIRMED));
+        assertEquals("CONFIRMED", tab.next("candle").at("/data/candle/state").asString());
+        handler.candle(candleEvent(63, 12, PROVISIONAL));
+        handler.candle(candleEvent(62, 7, CONFIRMED));
+        handler.candle(candleEvent(64, 11, CONFIRMED));
+        assertEquals(11, tab.next("candle").at("/data/candle/volume").asLong());
+        tab.send(UNSUB);
+        tab.next("unsubscribed");
+    }
+
+    @Test void inFlightHistoryCannotRollBackLivePreviewOrConfirmation() throws Exception {
+        var loading = new CountDownLatch(1);
+        var unblock = new CompletableFuture<Void>();
+        history = (market, before, limit) -> {
+            loading.countDown();
+            unblock.join();
+            return List.of(minute(market, 3, before.isPresent() ? CONFIRMED : PROVISIONAL));
+        };
+        var tab = new Tab();
+        try {
+            tab.send(SUB);
+            tab.next("subscribed");
+            tab.next("status");
+            assertTrue(loading.await(3, TimeUnit.SECONDS));
+            advanceToTrade(tab);
+            handler.candle(candleEvent(1, 4, PROVISIONAL));
+            tab.next("candle");
+        } finally {
+            unblock.complete(null);
+        }
+        assertEquals(4, tab.next("history").at("/data/candles/0/volume").asLong());
+        handler.candle(candleEvent(62, 10, CONFIRMED));
+        tab.next("candle");
+        tab.send("{\"type\":\"history\",\"before\":\"10:00\"}");
+        assertEquals(10, tab.next("history").at("/data/candles/0/volume").asLong());
+    }
+
+    @Test void confirmedHistoryPreventsLateProvisionalAndResetsOnSelection() throws Exception {
+        history = (market, before, limit) -> market.equals(SAMSUNG)
+                ? List.of(minute(market, 10, CONFIRMED)) : List.of();
+        var tab = new Tab();
+        tab.subscribe(SUB);
+        advanceToTrade(tab);
+        handler.candle(candleEvent(1, 4, PROVISIONAL));
+        tab.subscribe(SUB.replace("KRX", "NXT"));
+        var nxt = new MarketKey("005930", MarketKey.Venue.NXT, DAY);
+        handler.candle(new MarketCandle(new SubscriptionKey(42L, nxt, Channel.TRADE, REPLAY),
+                1, OPEN, minute(nxt, 1, PROVISIONAL)));
+        var update = tab.next("candle");
+        assertEquals(2, update.path("revision").asLong());
+        assertEquals("NXT", update.at("/market/venue").asString());
+    }
+
+    @Test void rejectsForeignSubscriptionsAndObsoleteGenerationsBeforeDelivery() throws Exception {
+        var tab = new Tab();
+        tab.subscribe(SUB);
+        advanceToTrade(tab);
+        for (var key : List.of(
+                new SubscriptionKey(55L, SAMSUNG, Channel.TRADE, REPLAY),
+                new SubscriptionKey(42L, SAMSUNG, Channel.TRADE),
+                new SubscriptionKey(42L, new MarketKey("000660", MarketKey.Venue.KRX, DAY), Channel.TRADE, REPLAY),
+                new SubscriptionKey(42L, new MarketKey("005930", MarketKey.Venue.NXT, DAY), Channel.TRADE, REPLAY),
+                new SubscriptionKey(42L, new MarketKey("005930", MarketKey.Venue.KRX, DAY.minusDays(1)), Channel.TRADE, REPLAY))) {
+            handler.candle(new MarketCandle(key, 1, OPEN, minute(key.market(), 99, CONFIRMED)));
+        }
+        handler.candle(new MarketCandle(KEY, 999, OPEN, minute(SAMSUNG, 99, CONFIRMED)));
+        handler.candle(candleEvent(1, 2, PROVISIONAL));
+        assertEquals(2, tab.next("candle").at("/data/candle/volume").asLong());
+        authorized.set(false);
+        handler.candle(candleEvent(62, 20, CONFIRMED));
+        verify(tab.socket, timeout(3000)).close(CloseStatus.POLICY_VIOLATION);
+        assertTrue(tab.frames.isEmpty());
+    }
+
+    @Test void candleRequiresMatchingTradeLease() {
+        var row = minute(SAMSUNG, 1, PROVISIONAL);
+        assertThrows(IllegalArgumentException.class, () -> new MarketCandle(KEY, 0, OPEN, row));
+        assertThrows(IllegalArgumentException.class, () -> new MarketCandle(
+                new SubscriptionKey(42L, SAMSUNG, Channel.BOOK, REPLAY), 1, OPEN, row));
+        assertThrows(IllegalArgumentException.class, () -> new MarketCandle(KEY, 1, OPEN,
+                minute(new MarketKey("005930", MarketKey.Venue.NXT, DAY), 1, PROVISIONAL)));
     }
 
     @Test void lateHistoryCannotOverwriteNewSelection() throws Exception {
@@ -276,6 +401,7 @@ class MarketWebSocketTest {
             tab.send(SUB.replace("KRX", "NXT"));
             tab.send(SUB);
             // Same key and still-current provider generation, but enqueued under revision 1.
+            handler.candle(candleEvent(1, 99, CONFIRMED));
             provider.advance(Duration.ofSeconds(1));
         } finally {
             unblock.complete(null);
@@ -287,6 +413,10 @@ class MarketWebSocketTest {
         tab.next("status");
         tab.next("book");
         tab.next("history");
+        handler.candle(candleEvent(2, 5, PROVISIONAL));
+        var candle = tab.next("candle");
+        assertEquals(3, candle.path("revision").asLong());
+        assertEquals(5, candle.at("/data/candle/volume").asLong());
         provider.advance(Duration.ofSeconds(1));
         var trade = tab.next("trade");
         assertEquals(3, trade.path("revision").asInt());
@@ -399,6 +529,54 @@ class MarketWebSocketTest {
         assertEquals(3, published.size());
     }
 
+    @Test void logoutAndResubscriptionDoNotClearAnotherAccountsQuotes() throws Exception {
+        handler.close();
+        try (var other = new ReplayMarketProvider(temp.resolve("synthetic.jsonl"), 55,
+                new Policy(5000, 10000, 90000, 12000), event -> handler.quote((MarketEvent) event))) {
+            handler = new MarketWebSocket(user -> switch (user.getName()) {
+                case "allowed" -> Optional.of(new MarketAccess.Scope(42, REPLAY, DAY, provider.clock(),
+                        10000, provider::openChart, history, authorized::get));
+                case "other" -> Optional.of(new MarketAccess.Scope(55, REPLAY, DAY, other.clock(),
+                        10000, other::openChart, history, () -> true));
+                default -> Optional.empty();
+            });
+            var a = new Tab();
+            var b = new Tab("other", "");
+            b.next("connected");
+            a.subscribe(SUB);
+            b.subscribe(SUB);
+            provider.advance(Duration.ofSeconds(1));
+            a.next("status");
+            a.next("book");
+            a.next("trade");
+            a.next("status");
+            // A command in the same writer queue fences all earlier callbacks from account 42.
+            b.send("{\"type\":\"history\",\"before\":\"10:00\"}");
+            b.next("history");
+            other.advance(Duration.ofSeconds(1));
+            b.next("status");
+            b.next("book");
+            b.next("trade");
+            b.next("status");
+            authorized.set(false);
+            a.send(SUB);
+            verify(a.socket, timeout(3000)).close(CloseStatus.POLICY_VIOLATION);
+            other.advance(Duration.ofSeconds(1));
+            assertEquals(12, b.next("trade").at("/data/tick/cumulativeVolume").asLong());
+            authorized.set(true);
+            var renewed = new Tab();
+            renewed.send(SUB);
+            renewed.next("subscribed");
+            renewed.next("status");
+            renewed.next("history");
+            other.advance(Duration.ofSeconds(1));
+            assertEquals(13, b.next("trade").at("/data/tick/cumulativeVolume").asLong());
+            renewed.send(UNSUB);
+            renewed.next("unsubscribed");
+            verify(b.socket, never()).close(any());
+        }
+    }
+
     @Test void dropsWrongScopeSourceGenerationSymbolAndVenue() throws Exception {
         var tab = new Tab();
         tab.subscribe(SUB);
@@ -462,9 +640,19 @@ class MarketWebSocketTest {
         var stale = tab.next("status");
         assertEquals("STALE", stale.at("/data/trade").asString());
         assertEquals("STALE", stale.at("/data/book").asString());
+        assertEquals(OPEN.plusSeconds(3).toString(), stale.at("/data/lastTradeReceivedAt").asString());
+        assertEquals(OPEN.toString(), stale.at("/data/lastBookReceivedAt").asString());
         handler.gap(new MarketGap(KEY, 1, provider.clock().instant()));
         tab.next("gap");
-        assertEquals("RECOVERING", tab.next("status").at("/data/trade").asString());
+        var gap = tab.next("status");
+        assertEquals("RECOVERING", gap.at("/data/trade").asString());
+        assertEquals(stale.at("/data/lastTradeReceivedAt"), gap.at("/data/lastTradeReceivedAt"));
+        assertEquals(stale.at("/data/lastBookReceivedAt"), gap.at("/data/lastBookReceivedAt"));
+        tab.send(SUB.replace("KRX", "NXT"));
+        tab.next("subscribed");
+        var next = tab.next("status");
+        assertTrue(next.at("/data/lastTradeReceivedAt").isNull());
+        assertTrue(next.at("/data/lastBookReceivedAt").isNull());
     }
 
     @Test void historyUsesExclusiveCursorAndRejectsForeignRows() throws Exception {

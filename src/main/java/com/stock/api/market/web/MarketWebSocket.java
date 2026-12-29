@@ -1,5 +1,6 @@
 package com.stock.api.market.web;
 
+import com.stock.api.market.stream.MarketCandle;
 import com.stock.api.market.stream.MarketEvent;
 import com.stock.api.market.subscription.MarketGap;
 import java.io.IOException;
@@ -24,22 +25,39 @@ final class MarketWebSocket extends TextWebSocketHandler implements AutoCloseabl
             session.close(CloseStatus.POLICY_VIOLATION);
             return;
         }
-        var scope = access.authorize(principal);
-        if (scope.isEmpty() || !scope.get().authorized().getAsBoolean()) {
+        var scope = access.authorize(principal).orElse(null);
+        if (scope == null) {
             session.close(CloseStatus.POLICY_VIOLATION);
             return;
         }
-        session.setTextMessageSizeLimit(1024);
-        var id = session.getId();
-        synchronized (this) {
-            if (!closed && session.isOpen() && !tabs.containsKey(id)) {
-                var tab = new ChartTab(session, scope.get(), owner -> tabs.remove(id, owner));
-                tabs.put(id, tab);
-                tab.start();
+        boolean started = false;
+        try {
+            if (!scope.authorized().getAsBoolean()) {
+                session.close(CloseStatus.POLICY_VIOLATION);
                 return;
             }
+            session.setTextMessageSizeLimit(1024);
+            var id = session.getId();
+            synchronized (this) {
+                if (!closed && session.isOpen() && !tabs.containsKey(id)) {
+                    var tab = new ChartTab(session, scope, owner -> {
+                        tabs.remove(id, owner);
+                        access.release(scope);
+                    });
+                    tabs.put(id, tab);
+                    try {
+                        tab.start();
+                        started = true;
+                    } finally {
+                        if (!started) tabs.remove(id, tab);
+                    }
+                    return;
+                }
+            }
+            if (session.isOpen()) session.close(CloseStatus.GOING_AWAY);
+        } finally {
+            if (!started) access.release(scope);
         }
-        if (session.isOpen()) session.close(CloseStatus.GOING_AWAY);
     }
 
     @Override protected void handleTextMessage(WebSocketSession session, TextMessage message) {
@@ -49,6 +67,10 @@ final class MarketWebSocket extends TextWebSocketHandler implements AutoCloseabl
 
     // Publishers hold the provider lock. Never call into the chart or write to a socket here.
     @EventListener public void quote(MarketEvent event) {
+        tabs.values().forEach(tab -> tab.offer(event.key(), event));
+    }
+
+    @EventListener public void candle(MarketCandle event) {
         tabs.values().forEach(tab -> tab.offer(event.key(), event));
     }
 

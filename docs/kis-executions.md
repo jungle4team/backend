@@ -1,5 +1,22 @@
 # 한투 국내 주문 체결 대조
 
+## 계좌별 대조 세션
+
+KisExecutionSession은 사용자와 내부 계좌 ID로 소유권을 다시 조회한다. 이미 복호화한 통보 한 건은 onNotice에 전달하고 재접속 또는 누락 점검 시 refresh를 호출한다. 당일 조회의 지점번호, 주문번호와 페이지 헤더를 모두 사용한다. 실시간 입력은 아래의 선택 기능으로 연결한다.
+
+## 실전 개인 통보 수신
+
+- 기본값은 꺼짐이다. local 프로필에서 prod와 demo를 제외하고 `market.websocket.enabled=true`와 `market.executions.enabled=true`를 함께 설정하면 인증된 시세 세션이 열려 있는 동안만 동작한다. 실전 주문 전송은 별도 설정이다.
+- 서버가 소유권과 저장된 실전 인증 정보를 확인한다. [한투 구독 예제](https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/domestic_stock/domestic_stock_examples_ws.py)에 따라 HTS ID로 H0STCNI0 한 건을 기존 시세 소켓에 추가한다. 이 기능을 켜면 기본 41개 중 시세용은 40개다.
+- [한투 수신 예제](https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/kis_auth.py)를 참고해 성공 응답의 key와 IV로 Base64 데이터를 AES-256-CBC 방식으로 복호화한다. 구독 응답의 HTS ID와 암호화 표시를 검증하고 26개 필드 단위로 분리한다. 재접속하면 이전 키와 대기 중이던 암호문을 폐기한다. 모의투자 TR과 평문 통보는 처리하지 않는다.
+- 계좌당 작업 스레드 하나가 최대 64개 작업을 순서대로 처리한다. 큐가 가득 차면 넘친 통보를 버리고 다음 가능한 시점에 당일 주문 내역을 대조한다. 시작 시와 구독 성공 직후, 이후 30초마다 대조하며 수신 실패 중에도 조회를 계속한다. 통보 중복 여부와 최종 체결 수량은 기존 원장의 주문별 누계로 판정한다. 한국 거래일 변경이나 계좌 권한 만료 시 수신을 멈춘다.
+- 현재 한투 실전 시세 연결은 `ws://`를 사용해 구독 응답의 키와 IV가 전송 중 노출될 수 있다. 신뢰할 수 없는 네트워크에서는 켜지 않는다. 가짜 소켓과 합성 메시지로 검증했다. 실제 장중에는 성공 응답의 HTS ID·암호화 표시 유무, 계좌번호 형식, 재접속 전후의 당일 누계 일치를 별도로 확인한다. 원문과 키는 로그나 캡처로 남기지 않는다.
+
+접수 응답보다 통보가 먼저 오면 계좌·거래일·종목·방향·수량·원주문번호가 일치하는 미확정 주문 후보별로 `live_pending_notices`에 보관한다. 지정가를 벗어난 체결과 취소 주문의 체결은 받지 않는다. 통보만으로 접수번호를 정하거나 주문을 확정하지 않는다.
+
+- 한투 접수 응답의 지점·주문번호를 저장하는 트랜잭션에서 일치하는 후보 통보만 `live_execution_notices`로 옮긴다. 그 후보의 나머지 통보는 지운다. 접수 전 차단·거부 시에도 후보 통보를 지운다. 접수번호를 끝내 확인하지 못한 주문의 후보 통보는 수동 확인을 위해 남긴다.
+- 접수번호 저장 후 `OPEN` 확정 전에 도착한 통보도 같은 주문 행을 잠그고 검증해 저장한다. 중복 통보는 한 번만 기록한다. 미확정 주문은 일반 조회 누계에 반영하지 않고 [접수 대조](live-receipt-recovery.md)에서 확인한다.
+
 ## 입력과 책임
 
 - [한국투자증권 실시간 예제의 ccnl_notice](https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/domestic_stock/domestic_stock_functions_ws.py) 기준으로 H0STCNI0 또는 H0STCNI9의 복호화된 26필드 한 건을 `KisExecutions.notice`에 전달한다. 외부 어댑터가 TR과 환경, 세션, 건수를 검증한다. 통보에는 거래일이 없으므로 수신 시점의 오늘 날짜로 추정하지 않는다.

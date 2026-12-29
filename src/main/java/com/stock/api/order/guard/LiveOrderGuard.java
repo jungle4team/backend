@@ -14,6 +14,7 @@ import java.time.InstantSource;
 import java.time.ZoneId;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /** Server-only entry point. No automatic registration or fallback from simulated orders. */
 public final class LiveOrderGuard {
@@ -38,10 +39,23 @@ public final class LiveOrderGuard {
         }
     }
 
+    /** Local KRX instrument policy shared by draft creation and dispatch. */
+    public interface InstrumentLimits {
+        boolean allowed();
+        long tickSize();
+        long maxQuantity();
+
+        default void requireLimit(LimitOrder order) {
+            if (!allowed() || tickSize() <= 0 || order.limitPrice() % tickSize() != 0
+                    || order.quantity() > maxQuantity())
+                throw new IllegalStateException("Invalid symbol, price or quantity");
+        }
+    }
+
     /** Server calendar and live feed for this account. Price rules are for the requested limit. */
     public record Market(MarketKey key, boolean tradingDay, MarketPhase phase, Instant sessionEnd,
                          boolean liveAndFresh, Instant quotedAt, long lastPrice, boolean allowed,
-                         long minPrice, long maxPrice, long tickSize, long maxQuantity) {}
+                         long minPrice, long maxPrice, long tickSize, long maxQuantity) implements InstrumentLimits {}
 
     public interface Checks {
         default Mode mode() { return Mode.DISABLED; }
@@ -49,6 +63,10 @@ public final class LiveOrderGuard {
         long currentUserId();
         Access access(long userId, BrokerAccount account);
         Market market(long userId, BrokerAccount account, MarketKey key, long limitPrice);
+        /** Complete broker reads before taking a send permit. Only local checks may run under the permit. */
+        default Supplier<Market> prepareMarket(long user, BrokerAccount account, MarketKey key, long price) {
+            return () -> market(user, account, key, price);
+        }
         BuyLimits buyLimits(long userId, MarketKey key);
     }
 
@@ -94,31 +112,39 @@ public final class LiveOrderGuard {
         boolean dispatching = false;
         try {
             requireLive(userId);
-            Channel channel = sender.channel(account);
-            if (!account.equals(channel.account())) throw new SecurityException("Wrong broker channel");
-            // A callback on the submitting thread would otherwise reenter the account monitor.
-            if (Thread.holdsLock(channel.monitor())) throw new IllegalStateException("Reentrant live order");
-            // Wait behind earlier submissions BEFORE sampling capacity, permissions and wall time.
             Decision decision;
-            synchronized (channel.monitor()) {
-                requireLive(userId);
-                checkTime(draft, clock.instant());
-                checkAccess(userId, account);
-                Capacity capacity = accounts.requireOwnedCapacity(userId, account.id(), key, order.limitPrice());
-                requireLive(userId);
-                Market market = checks.market(userId, account, key, order.limitPrice());
-                checkAccess(userId, account);
-                journal.requireClaim(draft);
-                if (order.side() == Side.BUY && !journal.limitsForClaim(draft).allows(amount))
-                    throw new IllegalStateException("Buy limit changed");
-                requireLive(userId);
-                Instant dispatch = clock.instant();
-                checkTime(draft, dispatch);
-                checkMarket(market, key, order, dispatch);
-                checkCapacity(capacity, order, amount, dispatch);
-                dispatching = true;
-                decision = channel.send().apply(order);
-                if (!order.equals(decision.order())) throw new IllegalStateException("Unexpected decision");
+            try (Channel channel = sender.channel(account)) {
+                if (!account.equals(channel.account())) throw new SecurityException("Wrong broker channel");
+                // A callback on the submitting thread would otherwise reenter the account monitor.
+                if (Thread.holdsLock(channel.monitor())) throw new IllegalStateException("Reentrant live order");
+                // Wait behind earlier submissions BEFORE sampling capacity, permissions and wall time.
+                synchronized (channel.monitor()) {
+                    requireLive(userId);
+                    checkTime(draft, clock.instant());
+                    checkAccess(userId, account);
+                    Capacity capacity = accounts.requireOwnedCapacity(userId, account.id(), key, order.limitPrice(), order.side());
+                    var preparedMarket = checks.prepareMarket(userId, account, key, order.limitPrice());
+                    channel.prepare().run();
+                    requireLive(userId);
+                    Market market = preparedMarket.get();
+                    checkAccess(userId, account);
+                    journal.requireClaim(draft);
+                    if (order.side() == Side.BUY && !journal.limitsForClaim(draft).allows(amount))
+                        throw new IllegalStateException("Buy limit changed");
+                    requireLive(userId);
+                    Instant dispatch = clock.instant();
+                    checkTime(draft, dispatch);
+                    checkMarket(market, key, order, dispatch);
+                    checkCapacity(capacity, order, amount, dispatch);
+                    dispatching = true;
+                    try {
+                        decision = channel.send().apply(order);
+                    } catch (NotDispatched blocked) {
+                        dispatching = false;
+                        throw blocked;
+                    }
+                    if (!order.equals(decision.order())) throw new IllegalStateException("Unexpected decision");
+                }
             }
             journal.record(decision);
             return decision;
@@ -168,9 +194,8 @@ public final class LiveOrderGuard {
                 || !now.isBefore(market.sessionEnd()) || !market.liveAndFresh()
                 || !fresh(market.quotedAt(), now) || market.lastPrice() <= 0)
             throw new IllegalStateException("Live market unavailable");
-        if (!market.allowed() || market.minPrice() <= 0 || order.limitPrice() < market.minPrice()
-                || order.limitPrice() > market.maxPrice() || market.tickSize() <= 0
-                || order.limitPrice() % market.tickSize() != 0 || order.quantity() > market.maxQuantity())
+        market.requireLimit(order);
+        if (market.minPrice() <= 0 || order.limitPrice() < market.minPrice() || order.limitPrice() > market.maxPrice())
             throw new IllegalStateException("Invalid symbol, price or quantity");
     }
 

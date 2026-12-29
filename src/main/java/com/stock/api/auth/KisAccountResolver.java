@@ -20,6 +20,27 @@ public class KisAccountResolver {
         this.jdbc = jdbc;
     }
 
+    /** Ambiguous ownership is rejected until a server-side default account is configured. */
+    public long requireSingleActive(long userId) {
+        var ids = jdbc.queryForList("""
+                SELECT id FROM broker_accounts
+                WHERE user_id = ? AND broker = 'KIS' AND NOT is_mock AND disconnected_at IS NULL
+                ORDER BY id LIMIT 2
+                """, Long.class, userId);
+        if (ids.size() != 1) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return ids.getFirst();
+    }
+
+    /** Streaming inbox reads need only the active binding, never the credential payload. */
+    boolean active(long userId, long accountId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM broker_accounts a
+                JOIN broker_account_credentials c ON c.broker_account_id = a.id
+                WHERE a.user_id = ? AND a.id = ? AND a.broker = 'KIS'
+                  AND NOT a.is_mock AND a.disconnected_at IS NULL)
+                """, Boolean.class, userId, accountId));
+    }
+
     public Authorized requireOwnedAccount(long userId, long accountId) {
         return jdbc.query("""
                 SELECT a.account_ref, c.key_version, c.nonce, c.ciphertext, c.account_fingerprint

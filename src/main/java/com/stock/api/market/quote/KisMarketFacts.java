@@ -71,7 +71,6 @@ final class KisMarketFacts {
             throw new IllegalArgumentException("Invalid VI snapshot");
         var latest = new ViStatus(symbol, Venue.KRX, date, fetchedAt, null, null, null);
         for (var row : rows) {
-            if (row.isObject() && row.isEmpty()) continue;
             if (!symbol.equals(row.path("mksc_shrn_iscd").asString(""))
                     || !date.format(BASIC_ISO_DATE).equals(row.path("bsop_date").asString("")))
                 throw new IllegalArgumentException("VI snapshot mismatch");

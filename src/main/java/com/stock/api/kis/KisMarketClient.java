@@ -1,5 +1,6 @@
 package com.stock.api.kis;
 
+import com.stock.api.market.candle.CandleTimeline;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.kis.ratelimit.KisRestTransport;
 import com.stock.api.market.recovery.MarketRecovery;
@@ -66,6 +67,11 @@ public final class KisMarketClient implements AutoCloseable {
                                          Supplier<CompletableFuture<String>> token) {
         return new KisSnapshots(http, json, KOREA, market.tradingDay(), market.symbol(), appKey, secret, token, transport)
                 .book(market.venue());
+    }
+
+    CandleTimeline.HistoryRepair minuteRepair(Clock clock, String key, String secret,
+                                              Supplier<String> token, Runnable beforeRequest) {
+        return new KisMinuteRepair(http, clock, key, secret, token, beforeRequest, transport);
     }
 
     private static final Clock KOREA = Clock.system(ZoneId.of("Asia/Seoul"));

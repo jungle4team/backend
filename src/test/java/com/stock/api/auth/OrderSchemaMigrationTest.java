@@ -22,10 +22,11 @@ class OrderSchemaMigrationTest {
         try {
             Flyway.configure().dataSource(data).schemas(schema).target("8").load().migrate();
             long user = db.queryForObject("INSERT INTO " + schema +
-                    ".users(provider,provider_user_id) VALUES ('GOOGLE','legacy') RETURNING id",Long.class);
+                    ".users(provider,provider_user_id,kis_connected_at) VALUES ('GOOGLE','legacy',now()) RETURNING id",Long.class);
+            var accountRef = UUID.randomUUID();
             long account = db.queryForObject("INSERT INTO " + schema +
                     ".broker_accounts(user_id,broker,is_mock,account_ref) VALUES (?,'KIS',false,?) RETURNING id",
-                    Long.class,user,UUID.randomUUID());
+                    Long.class,user,accountRef);
             UUID id = UUID.randomUUID();
             // V8 ownership trigger resolves broker_accounts in the application's search_path.
             new TransactionTemplate(new DataSourceTransactionManager(data)).executeWithoutResult(status -> {
@@ -56,6 +57,28 @@ class OrderSchemaMigrationTest {
                     AND projected_weight_percent IS NULL AND limit_price=50000
                     """, UUID.class));
             assertEquals(0,db.queryForObject("SELECT count(*) FROM "+schema+".live_trading_permissions",Integer.class));
+
+            // A linked trading account is not evidence of consent to the new signup terms.
+            var signup = Flyway.configure().dataSource(data).schemas(schema).target("14").load();
+            assertEquals(2, signup.migrate().migrationsExecuted);
+            signup.validate();
+            assertEquals(0, signup.migrate().migrationsExecuted);
+            assertEquals(id, db.queryForObject("""
+                    SELECT o.id FROM %1$s.live_orders o
+                    JOIN %1$s.broker_accounts a ON a.id=o.account_id AND a.user_id=o.user_id
+                    JOIN %1$s.users u ON u.id=a.user_id
+                    JOIN %1$s.social_accounts s ON s.user_id=u.id
+                    WHERE u.id=? AND a.id=? AND a.account_ref=? AND a.disconnected_at IS NULL
+                      AND u.kis_connected_at IS NOT NULL AND u.status='PENDING'
+                      AND s.provider='GOOGLE' AND s.provider_user_id='legacy'
+                      AND o.state='DRAFT' AND o.action_kind='LIMIT' AND o.limit_price=50000
+                    """.formatted(schema), UUID.class, user, account, accountRef));
+            assertEquals(stock, db.queryForObject("""
+                    SELECT p.stock_id FROM %1$s.etf_profiles p JOIN %1$s.stocks s ON s.id=p.stock_id
+                    WHERE s.symbol='069500' AND p.isin=s.isin AND p.basis='UNMAPPED' AND p.needs_review
+                    """.formatted(schema), Long.class));
+            for (String table : java.util.List.of("user_profiles", "user_consents", "live_trading_permissions"))
+                assertEquals(0, db.queryForObject("SELECT count(*) FROM " + schema + "." + table, Integer.class), table);
         } finally {
             db.execute("DROP SCHEMA " + schema + " CASCADE");
         }

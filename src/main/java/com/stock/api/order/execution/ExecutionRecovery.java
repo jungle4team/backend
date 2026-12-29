@@ -6,6 +6,7 @@ import com.stock.api.order.execution.KisExecutions.Order;
 import com.stock.api.order.execution.KisExecutions.Scope;
 import com.stock.api.order.execution.KisExecutions.Snapshot;
 import com.stock.api.order.port.OrderGateway.State;
+import com.stock.api.order.guard.JdbcLiveActions.Entry;
 import org.springframework.context.ApplicationEventPublisher;
 import tools.jackson.databind.ObjectMapper;
 
@@ -176,6 +177,30 @@ public final class ExecutionRecovery implements AutoCloseable {
         if (book.accept(notice).change() != ExecutionReconciler.Change.DUPLICATE) save();
         // A retransmission and a second identical trade can look the same.
         return refresh();
+    }
+
+    /** A notice can beat the order POST response. No matching by symbol, quantity or price alone. */
+    public synchronized Report onAuthenticatedNotice(Notice notice) {
+        checkReady();
+        if (ledger == null) throw new IllegalStateException("Live ledger required");
+        if (!ledger.recordAuthenticated(notice))
+            return new Report(Map.of(), Set.of(notice.order().id()));
+        return refresh();
+    }
+
+    /** Recover one durable submission only. No broker call runs under a database lock. */
+    public synchronized State recover(Entry entry, Runnable authorize) {
+        checkReady();
+        if (ledger == null) throw new IllegalStateException("Live ledger required");
+        refreshing = true;
+        try {
+            authorize.run();
+            long token = ledger.beginRecovery(entry);
+            var rows = loadCompleteDay();
+            return ledger.recover(entry, token, rows, authorize);
+        } finally {
+            refreshing = false;
+        }
     }
 
     public synchronized Report refresh() {

@@ -57,6 +57,36 @@ class VirtualOrderServiceTest {
         assertThrows(SecurityException.class, () -> service.find(id));
     }
 
+    @Test void notificationFailureDoesNotMaskAnAcceptedOrderOrChangeItsState() {
+        var failingListener = new VirtualOrderService(access, clock, clock, journal, gateway, mock,
+                receipt -> { throw new IllegalStateException("inbox temporarily offline"); });
+        assertEquals(State.OPEN, failingListener.submit(id, terms, true).state());
+        assertEquals(State.OPEN, failingListener.submit(id, terms, true).state());
+        verify(gateway).submit(any());
+        verify(journal, never()).unknown(id);
+    }
+
+    @Test void responseLostAfterAcceptanceIsReconciledImmediatelyWithoutResubmission() {
+        doAnswer(call -> {
+            call.callRealMethod();
+            throw new OutcomeUnknown(new IOException());
+        }).when(gateway).submit(any());
+        assertEquals(State.OPEN, service.submit(id, terms, true).state());
+        assertEquals(State.OPEN, service.submit(id, terms, true).state());
+        verify(gateway).submit(any());
+        verify(gateway).find(current.draft().order().key());
+        verify(journal).unknown(id);
+    }
+
+    @Test void secondTimeoutLeavesReceiptUnknownAndCannotTriggerASecondSubmission() {
+        doThrow(new OutcomeUnknown(new IOException())).when(gateway).submit(any());
+        doThrow(new OutcomeUnknown(new IOException())).when(gateway).find(any());
+        assertEquals(State.UNKNOWN, service.submit(id, terms, true).state());
+        assertEquals(State.UNKNOWN, service.submit(id, terms, true).state());
+        verify(gateway).submit(any());
+        verify(gateway).find(current.draft().order().key());
+    }
+
     @Test void lostReceiptDoesNotRetryEvenAfterEmptyLookup() {
         doThrow(new OutcomeUnknown(new IOException())).when(gateway).submit(any());
         assertEquals(State.UNKNOWN, service.submit(id, terms, true).state());
