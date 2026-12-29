@@ -124,7 +124,9 @@ public final class OrderSettlement {
                 if (other == null) {
                     if ((buy ? row.sellQuantity() : row.buyQuantity()) > 0) return pending(Status.AMBIGUOUS);
                     if (row.feeKrw() == null && row.taxKrw() == null) return waiting(today, PendingReason.COSTS_MISSING, principal);
-                    var costs = new KisTradeProfit.SideCosts(row.feeKrw(), row.taxKrw(), null);
+                    var totals = summary.totals();
+                    Long reportedCash = totals == null ? null : (buy ? totals.buy() : totals.sell()).cashAmountKrw();
+                    var costs = new KisTradeProfit.SideCosts(row.feeKrw(), row.taxKrw(), reportedCash);
                     var single = leg(buy ? row.buyAmountKrw() : row.sellAmountKrw(), costs);
                     return report(single, single.cashAmountKrw() == null ? Status.PARTIAL : Status.MATCHED, null, today, settlementDay, zero(costs, side));
                 }

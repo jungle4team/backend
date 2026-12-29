@@ -89,16 +89,52 @@ class LiveSettlementTest {
     }
 
     private ResultActions check(String orders, String profit, String expected) throws Exception {
+        return checkResponse(orders, profit == null ? null : "{\"rt_cd\":\"0\",\"output1\":[" + profit + "]}", expected);
+    }
+
+    private ResultActions checkResponse(String orders, String profitResponse, String expected) throws Exception {
         kis.reset();
         kis.reply("{\"rt_cd\":\"0\",\"output1\":[" + orders + "]}");
-        if (profit != null) kis.reply("{\"rt_cd\":\"0\",\"output1\":[" + profit + "]}");
+        if (profitResponse != null) kis.reply(profitResponse);
         var result = mvc.perform(get(path).session(login(owner, true))).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.data.status").value(expected))
                 .andExpect(jsonPath("$.data.branch").doesNotExist());
-        assertEquals(profit == null ? 1 : 2, kis.requests.size());
+        assertEquals(profitResponse == null ? 1 : 2, kis.requests.size());
         assertTrue(kis.requests.stream().allMatch(q -> q.startsWith("GET ") && q.contains("INQR_STRT_DT=" + date)));
         return result;
+    }
+
+    private void assertCashMismatch(String orders, String response) throws Exception {
+        checkResponse(orders, response, "MISMATCH")
+                .andExpect(jsonPath("$.data.matchedFeeKrw").doesNotExist())
+                .andExpect(jsonPath("$.data.matchedTaxKrw").doesNotExist())
+                .andExpect(jsonPath("$.data.cashAmountKrw").doesNotExist())
+                .andExpect(jsonPath("$.data.observed").doesNotExist());
+    }
+
+    @Test void singleSaleChecksBrokerSettlementAmount() throws Exception {
+        var response = """
+                {"rt_cd":"0","output1":[%s],
+                 "output2":{"buyqty_smtl":"0","buy_tr_amt_smtl":"0","buy_excc_amt_smtl":"0",
+                            "sll_qty_smtl":"3","sll_tr_amt_smtl":"210300","sll_excc_amt_smtl":"209885"}}
+                """.formatted(row);
+        checkResponse(order, response, "MATCHED").andExpect(jsonPath("$.data.cashAmountKrw").value(209885));
+        assertCashMismatch(order, response.replace("209885", "209886"));
+        checkResponse(order, response.replace("209885", ""), "MATCHED")
+                .andExpect(jsonPath("$.data.cashAmountKrw").value(209885));
+    }
+
+    @Test void singlePurchaseChecksBrokerSettlementAmount() throws Exception {
+        db.update("UPDATE live_orders SET side='BUY',broker_order_no='0000000006' WHERE id=?", id);
+        var response = """
+                {"rt_cd":"0","output1":[{"trad_dt":"%s","pdno":"0001A0","trad_dvsn_name":"현금",
+                 "buy_qty":"3","buy_amt":"210000","sll_qty":"0","sll_amt":"0","fee":"10","tl_tax":"0"}],
+                 "output2":{"buyqty_smtl":"3","buy_tr_amt_smtl":"210000","buy_excc_amt_smtl":"210010",
+                            "sll_qty_smtl":"0","sll_tr_amt_smtl":"0","sll_excc_amt_smtl":"0"}}
+                """.formatted(date);
+        checkResponse(buy, response, "MATCHED").andExpect(jsonPath("$.data.cashAmountKrw").value(210010));
+        assertCashMismatch(buy, response.replace("210010", "210009"));
     }
 
     @Test void validatesExchangeAndCumulativeValueBeforeReadingCosts() throws Exception {
