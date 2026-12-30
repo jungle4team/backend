@@ -46,8 +46,10 @@ public final class SellAll {
         if (!StockSymbol.valid(symbol)) throw new IllegalArgumentException();
         var day = LocalDate.now(clock);
         var history = reads.executeRead(user, account, new KisReadRequest.DailyOrders(day));
-        var rows = links.attach(user, account, history).orders().stream()
-                .filter(row -> symbol.equals(row.symbol()) && row.remainingQuantity() > 0).toList();
+        var matching = links.attach(user, account, history).orders().stream()
+                .filter(row -> symbol.equals(row.symbol())).toList();
+        boolean uncertain = matching.stream().anyMatch(row -> row.status() == KisOrderHistory.Status.UNKNOWN);
+        var rows = matching.stream().filter(row -> row.remainingQuantity() > 0).toList();
         var sells = rows.stream().filter(row -> row.side() == KisOrderHistory.Side.SELL).toList();
         var balance = reads.executeRead(user, account, new KisReadRequest.Balance());
         long held = balance.holdings().stream().filter(h -> symbol.equals(h.symbol()))
@@ -72,7 +74,7 @@ public final class SellAll {
                     AND state IN ('SUBMITTING','UNKNOWN','OPEN')
                 """, String.class, user, account, day, symbol, user, account, day, symbol);
         Step step;
-        if (active.contains("UNCERTAIN")) step = Step.CHECK_REQUIRED;
+        if (uncertain || active.contains("UNCERTAIN")) step = Step.CHECK_REQUIRED;
         else if (active.contains("CANCEL")) step = Step.WAIT_FOR_CANCEL;
         else if (active.contains("SELL_ALL")) step = Step.WAIT_FOR_SELL;
         else if (active.contains("OTHER") || rows.size() != sells.size() || sellable > held)

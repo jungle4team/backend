@@ -206,7 +206,7 @@ public final class ExecutionRecovery implements AutoCloseable {
         return review(entry, authorize).state();
     }
 
-    public enum ReviewReason { NO_MATCH, BROKER_CANDIDATE, PENDING_NOTICE, RECEIPT_MISMATCH }
+    public enum ReviewReason { NO_MATCH, BROKER_CANDIDATE, PENDING_NOTICE, RECEIPT_MISMATCH, CANCEL_RECEIPT_MISSING }
     public record Review(State state, ReviewReason reason) {}
 
     public synchronized Review review(Entry entry, Runnable authorize) {

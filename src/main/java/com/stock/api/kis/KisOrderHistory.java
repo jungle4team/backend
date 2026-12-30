@@ -80,7 +80,7 @@ public record KisOrderHistory(LocalDate date, Instant fetchedAt, List<Entry> ord
                 || cancelled > quantity || rejected > quantity) throw invalid();
         boolean isCancelled = cancellation.flagged();
         if (!isCancelled && rejected != quantity - filled - remaining
-                && !cancellations.unlinkedZeroCounters(row)) throw invalid();
+                && !cancellations.unverifiedZeroCounters(row)) throw invalid();
         Status status;
         if (filled == quantity) status = Status.FILLED;
         else if (remaining > 0) status = filled > 0 ? Status.PARTIALLY_FILLED : Status.PENDING;

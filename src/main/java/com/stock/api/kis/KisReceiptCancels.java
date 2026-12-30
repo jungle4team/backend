@@ -216,10 +216,12 @@ public final class KisReceiptCancels {
                     WHERE user_id=? AND account_id=? AND trading_day=? AND state='OPEN'
                       AND original_no=? AND branch=? AND receipt_no=? AND receipt_branch=?
                       AND symbol=? AND side=? AND venue=? AND price=? AND original_qty=? AND quantity=?
+                      AND ? >= filled AND ? <= remaining
                       AND (? = 'REJECTED' OR ? >= original_qty - remaining - filled + quantity)
                     """, terminal.name(), user, account, history.date(), parent.orderNo(), parent.branch(),
                     child.orderNo(), child.branch(), parent.symbol(), parent.side().name(), parent.venue().name(),
-                    parent.orderPriceKrw(), parent.quantity(), child.quantity(), terminal.name(), parent.cancelledQuantity());
+                    parent.orderPriceKrw(), parent.quantity(), child.quantity(), parent.filledQuantity(),
+                    parent.remainingQuantity(), terminal.name(), parent.cancelledQuantity());
         }
     }
 }

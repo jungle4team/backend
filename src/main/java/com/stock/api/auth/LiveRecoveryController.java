@@ -71,8 +71,10 @@ public final class LiveRecoveryController {
             checkSession.run();
             var state = receiptCancel.get().state();
             if (state == State.DRAFT) throw new IllegalStateException();
-            boolean uncertain = state == State.UNKNOWN || state == State.SUBMITTING;
-            return new ApiResponse<>(new Result(state, uncertain, uncertain ? ReviewReason.NO_MATCH : null));
+            // A matching child may be a separate cancellation from another client. No receipt, no attribution.
+            if (state == State.UNKNOWN || state == State.SUBMITTING)
+                return new ApiResponse<>(new Result(state, true, ReviewReason.CANCEL_RECEIPT_MISSING));
+            return new ApiResponse<>(new Result(state, false, null));
         }
         var entry = journal.find(login.userId(), id).orElseThrow(SecurityException::new);
         if (!account.equals(entry.command().key().account())) throw new SecurityException();

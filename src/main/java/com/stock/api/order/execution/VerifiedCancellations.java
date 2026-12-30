@@ -16,15 +16,15 @@ public final class VerifiedCancellations {
     static final VerifiedCancellations NONE = new VerifiedCancellations(Map.of(), java.util.Set.of());
     private final Map<JsonNode, Long> quantities;
 
-    private final java.util.Set<String> unlinked;
+    private final java.util.Set<String> unverified;
 
-    // History can display an unrelated, unproven row as UNKNOWN. It cannot settle a journal entry.
-    public boolean unlinkedZeroCounters(JsonNode row) {
-        return emptyCounters(row) && unlinked.contains(field(row, "odno"));
+    // An unproven zero row stays UNKNOWN in history, even with a local receipt. The ledger never uses this fallback.
+    public boolean unverifiedZeroCounters(JsonNode row) {
+        return emptyCounters(row) && unverified.contains(field(row, "odno"));
     }
 
-    private VerifiedCancellations(Map<JsonNode, Long> quantities, java.util.Set<String> unlinked) {
-        this.unlinked = unlinked;
+    private VerifiedCancellations(Map<JsonNode, Long> quantities, java.util.Set<String> unverified) {
+        this.unverified = unverified;
         this.quantities = quantities;
     }
 
@@ -92,19 +92,11 @@ public final class VerifiedCancellations {
             verified.put(parent, quantity);
             verified.put(child, quantity);
         }, accountId, day, accountId, day);
-        var unlinked = new HashSet<String>();
+        var unverified = new HashSet<String>();
         for (var row : rows) {
-            if (emptyCounters(row) && !verified.containsKey(row)) unlinked.add(field(row, "odno"));
+            if (emptyCounters(row) && !verified.containsKey(row)) unverified.add(field(row, "odno"));
         }
-        if (!unlinked.isEmpty()) {
-            unlinked.removeAll(db.queryForList("""
-                    SELECT broker_order_no FROM live_orders WHERE account_id=? AND trading_day=?
-                    UNION SELECT original_no FROM live_receipt_cancels WHERE account_id=? AND trading_day=?
-                      AND state IN ('SUBMITTING','UNKNOWN','OPEN','CANCELED')
-                    UNION SELECT receipt_no FROM live_receipt_cancels WHERE account_id=? AND trading_day=?
-                    """, String.class, accountId, day, accountId, day, accountId, day));
-        }
-        return new VerifiedCancellations(verified, unlinked);
+        return new VerifiedCancellations(verified, unverified);
     }
 
     private static boolean ordered(JsonNode parent, JsonNode child) {

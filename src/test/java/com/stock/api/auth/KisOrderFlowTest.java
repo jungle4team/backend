@@ -89,6 +89,7 @@ class KisOrderFlowTest {
     }
 
     @Autowired MockMvc mvc;
+    @Autowired LiveRecoveryController recoveryApi;
     @Autowired LiveExecutionRecovery recovery;
     @Autowired StreamLease lease;
 
@@ -1200,6 +1201,110 @@ class KisOrderFlowTest {
             .replace("\"rmn_qty\":\"0\"","\"rmn_qty\":\"1\"");
     private static final String CANCELED_SOR = (ORIGINAL+","+CANCELLATION).replace("KRX","SOR");
 
+    private List<KisOrderHistory.Entry> linkedHistory(String rows) {
+        dailyReceipt(rows);
+        var history = reads.executeRead(owner, account.id(), new KisReadRequest.DailyOrders(DAY));
+        return new com.stock.api.order.OrderHistoryLinks(db).attach(owner, account.id(), history).orders();
+    }
+
+    @Test void unresolvedLocalReceiptCannotBecomeAnExternalCancellation() {
+        order = new LimitOrder(nextKey(), order.symbol(), DAY, Side.SELL, 70000, 1);
+        var original = service.draft(order);
+        assertTrue(journal.claim(original, NOW));
+        failOpenAfterReceipt(original.id());
+        var request = new MockHttpServletRequest("POST", "/");
+        var controller = viController(request);
+        kis.reset();
+        var row = OPEN_SOR.replace("SOR", "KRX");
+        var linked = linkedHistory(row).getFirst();
+        assertEquals(order.key().clientOrderId(), linked.clientOrderId());
+        assertFalse(linked.cancelable());
+        assertFalse(linkedHistory(row.replace("00012", "00013")).getFirst().cancelable());
+        var cancel = new LiveOrderController.Terms(UUID.randomUUID(),DAY,LiveOrderController.Kind.CANCEL,
+                order.symbol(), Side.SELL,1,null,null,LiveOrderController.Route.KRX,"0000000007");
+        dailyReceipt(row);
+        assertThrows(IllegalStateException.class, () -> controller.draft(request, account.id(), cancel));
+        db.update("UPDATE live_orders SET state='SUBMITTING' WHERE id=?", original.id());
+        var submitting = linkedHistory(row).getFirst();
+        assertEquals(original.id(), submitting.orderId());
+        assertFalse(submitting.cancelable());
+        dailyReceipt(row);
+        assertThrows(IllegalStateException.class, () -> controller.draft(request, account.id(), cancel));
+        assertFalse(kis.requests.stream().anyMatch(r -> r.startsWith("POST ")));
+    }
+
+    @Test void cancellationCannotRollBackAnEarlierFill() {
+        var request = new MockHttpServletRequest("POST", "/");
+        var controller = viController(request);
+        kis.reset();
+        var partial = OPEN_SOR.replace("\"ord_qty\":\"1\"", "\"ord_qty\":\"2\"")
+                .replace("\"tot_ccld_qty\":\"0\"", "\"tot_ccld_qty\":\"1\"")
+                .replace("\"tot_ccld_amt\":\"0\"", "\"tot_ccld_amt\":\"70000\"");
+        var cancel = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.CANCEL,
+                order.symbol(), Side.SELL, 1, null, null, LiveOrderController.Route.SOR, "0000000007");
+        dailyReceipt(partial);
+        var review = controller.draft(request, account.id(), cancel).data().review();
+        receiptSession(partial);
+        receiptPossible(partial);
+        accepted(8);
+        controller.submit(request, account.id(), review.id(), new LiveOrderController.Confirmation(review, true));
+        var child = CANCELLATION.replace("KRX", "SOR").replace("\"cncl_cfrm_qty\":\"0\"", "\"cncl_cfrm_qty\":\"1\"")
+                .replace("\"cncl_yn\":\"\"", "\"cncl_yn\":\"Y\"");
+        var parent = partial.replace("\"cncl_cfrm_qty\":\"0\"", "\"cncl_cfrm_qty\":\"1\"")
+                .replace("\"cncl_yn\":\"\"", "\"cncl_yn\":\"Y\"");
+        var regressed = parent.replace("\"tot_ccld_qty\":\"1\"", "\"tot_ccld_qty\":\"0\"")
+                .replace("\"tot_ccld_amt\":\"70000\"", "\"tot_ccld_amt\":\"0\"");
+        assertFalse(linkedHistory(regressed + "," + child).getFirst().cancelable());
+        assertEquals("OPEN", db.queryForObject("SELECT state FROM live_receipt_cancels WHERE id=?", String.class, review.id()));
+        linkedHistory(parent.replace("\"rmn_qty\":\"1\"", "\"rmn_qty\":\"0\"") + "," + child);
+        assertEquals("CANCELED", db.queryForObject("SELECT state FROM live_receipt_cancels WHERE id=?", String.class, review.id()));
+    }
+
+    @Test void uncertainHistoryBlocksOnlyThatSymbolsSellAll() {
+        var request = new MockHttpServletRequest("POST", "/");
+        var controller = viController(request);
+        kis.reset();
+        var intent = new SellAll.Intent(UUID.randomUUID(), DAY, order.symbol(), LiveOrderController.Kind.LIMIT,
+                LiveOrderController.Route.KRX, 3, 70000L, null);
+        position(ORIGINAL, 3, 3);
+        assertEquals(SellAll.Step.CHECK_REQUIRED, controller.sellAllPlan(request, account.id(), order.symbol()).data().step());
+        position(ORIGINAL, 3, 3);
+        assertThrows(IllegalStateException.class, () -> controller.sellAllDraft(request, account.id(), intent));
+        position(ORIGINAL.replace("0001A0","005930"), 3, 3);
+        assertEquals(SellAll.Step.REVIEW_SELL, controller.sellAllPlan(request, account.id(), order.symbol()).data().step());
+        assertFalse(kis.requests.stream().anyMatch(r -> r.startsWith("POST ")));
+    }
+
+    @Test void missingCancelReceiptKeepsHistoryUsableAndRecoveryExplicit() {
+        var request = new MockHttpServletRequest("POST", "/");
+        var controller = viController(request);
+        kis.reset();
+        var cancel = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.CANCEL,
+                order.symbol(), Side.SELL, 1, null, null, LiveOrderController.Route.SOR, "0000000007");
+        dailyReceipt(OPEN_SOR);
+        var review = controller.draft(request, account.id(), cancel).data().review();
+        receiptSession(OPEN_SOR);
+        receiptPossible(OPEN_SOR);
+        kis.reply(504, "", "");
+        assertThrows(OutcomeUnknown.class, () -> controller.submit(request, account.id(), review.id(),
+                new LiveOrderController.Confirmation(review, true)));
+        var daily = CANCELED_SOR + "," + OPEN_SOR.replace("0000000007", "0000000009");
+        var linked = linkedHistory(daily);
+        assertEquals(3, linked.size());
+        assertEquals(KisOrderHistory.Status.UNKNOWN, linked.getFirst().status());
+        assertFalse(linked.getFirst().cancelable());
+        assertTrue(linked.getLast().cancelable());
+        position(daily, 3, 3);
+        assertEquals(SellAll.Step.CHECK_REQUIRED, controller.sellAllPlan(request, account.id(), order.symbol()).data().step());
+        int beforeRecovery = kis.requests.size();
+        var result = recoveryApi.recover(request, account.id(), review.id()).data();
+        assertEquals(beforeRecovery, kis.requests.size());
+        assertTrue(result.manualReviewRequired());
+        assertEquals(State.UNKNOWN, result.state());
+        assertEquals("CANCEL_RECEIPT_MISSING", result.reason().name());
+        assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST ")).count());
+    }
+
     @Test void sellAllRequiresConfirmedCancelAndIndependentConfirmationThenVerifiesFlatPosition() throws Exception {
         var request = new MockHttpServletRequest("POST","/");
         var controller = viController(request);
@@ -1432,9 +1537,11 @@ class KisOrderFlowTest {
         acceptedSell();
         kis.reset();
         cancelPages();
-        var failure = assertThrows(ResponseStatusException.class,
-                () -> reads.executeRead(owner, account.id(), new KisReadRequest.DailyOrders(DAY)));
-        assertEquals(502, failure.getStatusCode().value());
+        var history = reads.executeRead(owner, account.id(), new KisReadRequest.DailyOrders(DAY));
+        var linked = new com.stock.api.order.OrderHistoryLinks(db).attach(owner, account.id(), history).orders();
+        assertEquals(KisOrderHistory.Status.UNKNOWN, linked.getLast().status());
+        assertFalse(linked.getLast().cancelable());
+        assertTrue(linked.get(1).cancelable());
         try (var active = session(owner)) {
             cancelPages();
             assertThrows(IllegalArgumentException.class, active::refresh);

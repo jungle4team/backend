@@ -59,7 +59,7 @@ public class OrderHistoryLinks {
                                AND c.state NOT IN ('DRAFT','REJECTED')) AS pending_change
                 FROM live_orders o LEFT JOIN live_orders p ON p.id=o.original_id
                 WHERE o.user_id=? AND o.account_id=? AND o.trading_day=? AND o.broker_order_no IS NOT NULL
-                  AND o.state IN ('OPEN','PARTIALLY_FILLED','FILLED','CANCELED','REJECTED')
+                  -- A stored receipt belongs to the journal even before OPEN commits.
                 """, rs -> {
             var key = new Receipt(rs.getString("broker_branch"), rs.getString("broker_order_no"));
             mapped.put(key, new Local(rs.getObject("id", UUID.class), rs.getObject("client_order_id", UUID.class),
