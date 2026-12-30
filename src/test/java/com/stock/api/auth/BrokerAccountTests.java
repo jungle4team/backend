@@ -302,6 +302,22 @@ class BrokerAccountTests {
                 """.formatted(today, number);
     }
 
+    @Test void todayOrdersExposeOutsideRoutesWithoutInventingLocalIds() throws Exception {
+        String path = API + "/" + link() + "/orders/today";
+        kis.reset();
+        String row = "$.data.history.orders[0]";
+        for (String venue : java.util.List.of("SOR","NXT","KRX")) {
+            kis.reply(200,orderPage("0000000007").replace("\"pdno\"", "\"ord_gno_brno\":\"00012\","
+                    + "\"excg_id_dvsn_cd\":\""+venue+"\",\"ord_dvsn_cd\":\"00\",\"pdno\""),"E");
+            mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                    .andExpect(jsonPath(row+".venue").value(venue))
+                    .andExpect(jsonPath(row+".cancelable").value(true))
+                    .andExpect(jsonPath(row+".branch").doesNotExist())
+                    .andExpect(jsonPath(row+".division").doesNotExist())
+                    .andExpect(jsonPath(row+".clientOrderId").doesNotExist());
+        }
+    }
+
     @Test void todayOrdersReadNxtBlankFlagAndRejectDisagreeingCancelCounts() throws Exception {
         String path = API + "/" + link() + "/orders/today";
         kis.reset();

@@ -2,6 +2,9 @@ package com.stock.api.auth;
 
 import com.stock.api.market.model.NxtAfterMarket;
 import com.stock.api.kis.LiveMarketHealth;
+import com.stock.api.kis.KisLiveOrders.CancelWindow;
+import com.stock.api.order.guard.OrderBlock;
+import static com.stock.api.order.guard.OrderBlock.Reason.CANCEL_SESSION_UNAVAILABLE;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketPhase;
 import com.stock.api.market.quote.KisQuoteSource;
@@ -29,6 +32,38 @@ record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<Live
     Supplier<Market> prepareChange(long user, BrokerAccount account, MarketKey key, long limit,
                                    LiveOrderController.Server server) {
         return prepare(user, account, key, limit, server, false, false);
+    }
+
+    // A resting order can be canceled from history, even if a different chart is selected.
+    // Use the time of the fresh session request, not the time of the last book update.
+    Supplier<CancelWindow> prepareCancellation(MarketKey key, Clock clock) {
+        var day = key.tradingDay();
+        if (key.venue() == MarketKey.Venue.INTEGRATED || !day.equals(LocalDate.now(clock.withZone(SEOUL))))
+            throw new OrderBlock(CANCEL_SESSION_UNAVAILABLE);
+        try {
+            var client = source.bind(key.symbol(), key.venue(), clock);
+            calendar(key, calendarClient(key, clock, client), false);
+            var hours = sessions.sessions().get(day);
+            if (hours == null) throw new OrderBlock(CANCEL_SESSION_UNAVAILABLE);
+            var start = clock.instant();
+            boolean after = key.venue() == MarketKey.Venue.NXT && NxtAfterMarket.active(start);
+            var end = day.atTime(after ? NxtAfterMarket.CLOSE : hours.close()).atZone(SEOUL).toInstant();
+            if (after && hours.close().isAfter(NxtAfterMarket.OPEN)
+                    || start.isBefore(day.atTime(hours.open()).atZone(SEOUL).toInstant()) || !start.isBefore(end))
+                throw new OrderBlock(CANCEL_SESSION_UNAVAILABLE);
+            var status = client.session();
+            if (status == null || !key.symbol().equals(status.symbol()) || status.venue() != key.venue()
+                    || status.phase() != MarketPhase.REGULAR
+                    || status.tradingDay() != null && !day.equals(status.tradingDay())
+                    || status.fetchedAt() == null || status.fetchedAt().toInstant().isBefore(start)
+                    || status.fetchedAt().toInstant().isAfter(clock.instant())
+                    || status.quoteTime() != null && status.quoteTime().atDate(day).isAfter(status.fetchedAt()))
+                throw new OrderBlock(CANCEL_SESSION_UNAVAILABLE);
+            var window = new CancelWindow(key, start, end);
+            return () -> window;
+        } catch (IllegalArgumentException | IllegalStateException failure) {
+            throw new OrderBlock(CANCEL_SESSION_UNAVAILABLE);
+        }
     }
 
     enum ViBlock { ACTIVE, NO_HISTORY, UNCONFIRMED }

@@ -1,6 +1,7 @@
 package com.stock.api.order;
 
 import com.stock.api.kis.KisOrderHistory;
+import com.stock.api.kis.KisReceiptCancels;
 import com.stock.api.kis.KisOrderHistory.Entry;
 import com.stock.api.kis.KisOrderHistory.OrderVenue;
 import java.math.BigDecimal;
@@ -14,7 +15,7 @@ import org.springframework.stereotype.Repository;
 /** Resolve only receipts already bound by the live journal. A history read never binds an order. */
 @Repository
 @Profile("local & !prod & !demo")
-class OrderHistoryLinks {
+public class OrderHistoryLinks {
     private record Receipt(String branch, String number) {}
     private record Local(UUID id, UUID clientId, String symbol, String side, String venue, long quantity,
                          BigDecimal limit, String original, String kind, String state, Long remaining,
@@ -28,9 +29,10 @@ class OrderHistoryLinks {
 
             // Even an accepted change may not yet be reflected by KIS. Do not offer a second
             // change until it is clear which order holds the remaining shares.
-            boolean candidate = row.venue() == OrderVenue.KRX && original == null && !pendingChange
-                    && row.remainingQuantity() > 0 && row.cancelledQuantity() == 0 && row.rejectedQuantity() == 0
-                    && row.filledQuantity() == quantity - row.remainingQuantity()
+            boolean candidate = (row.venue() == OrderVenue.KRX || row.venue() == OrderVenue.NXT && row.receiptCandidate())
+                    && original == null && !pendingChange
+                    && row.remainingQuantity() > 0 && (row.venue() == OrderVenue.NXT || row.cancelledQuantity() == 0) && row.rejectedQuantity() == 0
+                    && row.filledQuantity() == quantity - row.remainingQuantity() - row.cancelledQuantity()
                     && (state.equals("OPEN") || state.equals("PARTIALLY_FILLED"))
                     && (remaining == null ? state.equals("OPEN") && row.remainingQuantity() == quantity
                                           : remaining == row.remainingQuantity());
@@ -40,12 +42,13 @@ class OrderHistoryLinks {
 
     private final JdbcTemplate db;
 
-    OrderHistoryLinks(JdbcTemplate db) {
+    public OrderHistoryLinks(JdbcTemplate db) {
         this.db = db;
     }
 
-    KisOrderHistory attach(long user, long account, KisOrderHistory history) {
+    public KisOrderHistory attach(long user, long account, KisOrderHistory history) {
         if (history.orders().isEmpty()) return history;
+        KisReceiptCancels.reconcile(db, user, account, history);
         var mapped = new HashMap<Receipt, Local>();
         db.query("""
                 SELECT o.id, o.client_order_id, o.broker_branch, o.broker_order_no, o.symbol, o.side,
@@ -64,9 +67,18 @@ class OrderHistoryLinks {
                     rs.getBigDecimal("limit_price"), rs.getString("original"), rs.getString("action_kind"),
                     rs.getString("state"), rs.getObject("remaining", Long.class), rs.getBoolean("pending_change")));
         }, user, account, history.date());
+        var knownNumbers = new java.util.HashSet<String>();
+        for (var receipt : mapped.keySet()) knownNumbers.add(receipt.number());
+        var pending = new java.util.HashSet<>(db.queryForList("""
+                SELECT original_no FROM live_receipt_cancels WHERE user_id=? AND account_id=? AND trading_day=?
+                  AND state IN ('SUBMITTING','UNKNOWN','OPEN')
+                """, String.class, user, account, history.date()));
         return new KisOrderHistory(history.date(), history.fetchedAt(), history.orders().stream().map(row -> {
             var local = mapped.get(new Receipt(row.branch(), row.orderNo()));
-            return local == null ? row : local.attach(row);
+            // Never reinterpret a local receipt with a conflicting branch as an outside order.
+            var linked = local != null ? local.attach(row)
+                    : row.linked(null, null, !knownNumbers.contains(row.orderNo()) && row.receiptCandidate());
+            return pending.contains(row.orderNo()) ? linked.linked(linked.orderId(), linked.clientOrderId(), false) : linked;
         }).toList());
     }
 }

@@ -97,6 +97,8 @@ public final class JdbcLiveActions {
     public Entry draft(long userId, KisOrder command, long riskPrice, Instant now, LiveOrderPreview preview) {
         if (userId <= 0 || !command.tradingDay().equals(now.atZone(SEOUL).toLocalDate()))
             throw new IllegalArgumentException("Invalid principal or trading day");
+        if (command instanceof Cancel cancel && cancel.target() != null)
+            throw new IllegalArgumentException("Use the receipt cancellation journal");
         if (command instanceof Cash cash && cash.price() instanceof Limit)
             throw new IllegalArgumentException("Use the limit journal");
         Long limit = command instanceof Revise revision && revision.price() instanceof Limit price ? price.won() : null;

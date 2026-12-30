@@ -115,7 +115,9 @@ final class KisOrderHttp implements KisOrderTransport {
             var venue = order.fields().get("EXCG_ID_DVSN_CD");
             boolean nxtLimit = "NXT".equals(venue) && endpoint.equals("order-cash")
                     && "00".equals(order.fields().get("ORD_DVSN")) && NxtAfterMarket.active(clock.instant());
-            if (!(PATH + endpoint).equals(order.path()) || !("KRX".equals(venue) || nxtLimit)
+            boolean cancel = endpoint.equals("order-rvsecncl") && "02".equals(order.fields().get("RVSE_CNCL_DVSN_CD"))
+                    && ("NXT".equals(venue) || "SOR".equals(venue)) && "0".equals(order.fields().get("ORD_UNPR"));
+            if (!(PATH + endpoint).equals(order.path()) || !("KRX".equals(venue) || nxtLimit || cancel)
                     || Boolean.getBoolean("jdk.httpclient.enableAllMethodRetry")) throw unavailable();
             var body = new HashMap<>(order.fields());
             body.put("CANO", g.credentials.accountNumber());
@@ -167,11 +169,22 @@ final class KisOrderHttp implements KisOrderTransport {
     private record Cursor(String fk, String nk) {}
 
     @Override public Available available(Reference original) {
+        return available(original, null);
+    }
+
+    @Override public Available available(Reference original, CancelTarget target) {
+        long started = System.nanoTime();
+        String stage = "PREPARE";
+        int status = 0;
+        String code = null;
         try {
             Cursor cursor = new Cursor("", "");
             var seen = new HashSet<Cursor>();
             Available found = null;
             for (int page = 0; page < 10; page++) {
+                stage = "PREPARE";
+                status = 0;
+                code = null;
                 Grant g = requireGrant(original.account());
                 if (g.permit != null || !original.tradingDay().equals(LocalDate.now(clock))) throw unavailable();
                 var uri = UriComponentsBuilder.fromUri(origin).path(PATH + "inquire-psbl-rvsecncl")
@@ -181,22 +194,31 @@ final class KisOrderHttp implements KisOrderTransport {
                         .queryParam("CTX_AREA_FK100", "{fk}").queryParam("CTX_AREA_NK100", "{nk}")
                         .encode().buildAndExpand(cursor.fk(), cursor.nk()).toUri();
                 var req = request(uri, g, "TTTC0084R").header("tr_cont", page == 0 ? "" : "N").GET().build();
+                stage = "READ";
                 var result = rest.send(http, json, req, Priority.ORDER, WAIT).result().toCompletableFuture().join();
+                stage = "RESPONSE";
+                status = result.status();
                 JsonNode root = result.body();
+                code = root.path("msg_cd").asString("");
                 if (result.status() != 200 || !"0".equals(text(root, "rt_cd")) || !root.path("output").isArray())
                     throw unavailable();
+                stage = "MATCH";
                 for (var row : root.path("output")) {
                     if (!original.orderNumber().equals(text(row, "odno"))
                             || !original.branch().equals(text(row, "ord_gno_brno"))) continue;
                     String quantity = text(row, "psbl_qty");
-                    if (found != null || !"KRX".equals(text(row, "excg_id_dvsn_cd"))
+                    String venue = target == null ? "KRX" : target.venue();
+                    if (found != null || !venue.equals(text(row, "excg_id_dvsn_cd"))
+                            || target != null && !matches(row, target)
                             || quantity == null || !quantity.matches("[0-9]+")) throw unavailable();
                     found = new Available(original, Long.parseLong(quantity));
                 }
                 if (Set.of("", "D", "E").contains(result.continuation())) {
+                    stage = "NO_MATCH_OR_DAY_CHANGED";
                     if (found == null || !original.tradingDay().equals(LocalDate.now(clock))) throw unavailable();
                     return found;
                 }
+                stage = "PAGING";
                 if (!Set.of("M", "F").contains(result.continuation())) throw unavailable();
                 JsonNode fk = root.path("ctx_area_fk100"), nk = root.path("ctx_area_nk100");
                 if (!fk.isString() || !nk.isString() || nk.asString().isBlank()) throw unavailable();
@@ -205,8 +227,20 @@ final class KisOrderHttp implements KisOrderTransport {
             }
             throw unavailable();
         } catch (RuntimeException failure) {
-            throw unavailable();
+            diagnostic("TTTC0084R", started, status, code, stage, failure);
+            throw new OrderBlock(OrderBlock.Reason.CHANGE_CAPACITY_UNAVAILABLE);
         }
+    }
+
+    private static boolean matches(JsonNode row, CancelTarget target) {
+        String side = target.side() == com.stock.api.order.port.OrderGateway.Side.SELL ? "01" : "02";
+        String original = text(row, "orgn_odno");
+        return (original == null || original.matches("0+"))
+                && target.symbol().equals(text(row, "pdno")) && side.equals(text(row, "sll_buy_dvsn_cd"))
+                && (target.price() == 0 ? "01" : "00").equals(text(row, "ord_dvsn_cd"))
+                && Long.parseLong(text(row, "ord_qty")) == target.quantity()
+                && Long.parseLong(text(row, "tot_ccld_qty")) == target.filled()
+                && new java.math.BigDecimal(text(row, "ord_unpr")).longValueExact() == target.price();
     }
 
     private static String text(JsonNode node, String field) {

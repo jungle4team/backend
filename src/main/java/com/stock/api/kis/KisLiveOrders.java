@@ -10,6 +10,7 @@ import com.stock.api.order.guard.LiveOrderSender;
 import com.stock.api.order.port.OrderGateway.BrokerAccount;
 import com.stock.api.order.port.OrderGateway.LimitOrder;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.InstantSource;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -17,6 +18,8 @@ import java.util.function.LongFunction;
 
 /** Explicit server composition only. No HTTP, voice, demo or scheduled submit route. */
 public final class KisLiveOrders {
+    public record CancelWindow(MarketKey key, Instant sampledAt, Instant sessionEnd) {}
+
     /** Server-owned state. Read the current principal and locks anew on each check. */
     public interface Policy {
         default boolean manualLimits() { return false; }
@@ -28,6 +31,10 @@ public final class KisLiveOrders {
         boolean tradingLocked(long userId, BrokerAccount account);
         InstrumentLimits draftLimits(long userId, BrokerAccount account, MarketKey key, long price);
         Market market(long userId, BrokerAccount account, MarketKey key, long price);
+        /** A cancel does not set a price. Recheck only local facts after reserving the order permit. */
+        default Supplier<CancelWindow> prepareCancellation(long user, BrokerAccount account, MarketKey key) {
+            throw new IllegalStateException("Missing cancel session check");
+        }
         /** Market-price orders (including revisions) require an independent VI check. */
         default Supplier<Market> prepareMarketPrice(long user, BrokerAccount account, MarketKey key) {
             throw new IllegalStateException("Missing volatility interruption check");

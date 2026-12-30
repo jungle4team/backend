@@ -66,6 +66,14 @@ public final class LiveRecoveryController {
         checkSession.run();
         var account = new BrokerAccount(accountId);
         accounts.requireOwnedAccount(login.userId(), accountId);
+        var receiptCancel = new KisReceiptCancels(database, reads, server).find(login.userId(), accountId, id, true);
+        if (receiptCancel.isPresent()) {
+            checkSession.run();
+            var state = receiptCancel.get().state();
+            if (state == State.DRAFT) throw new IllegalStateException();
+            boolean uncertain = state == State.UNKNOWN || state == State.SUBMITTING;
+            return new ApiResponse<>(new Result(state, uncertain, uncertain ? ReviewReason.NO_MATCH : null));
+        }
         var entry = journal.find(login.userId(), id).orElseThrow(SecurityException::new);
         if (!account.equals(entry.command().key().account())) throw new SecurityException();
         if (entry.state().confirmed()) return new ApiResponse<>(new Result(entry.state(), false, null));

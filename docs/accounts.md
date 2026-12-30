@@ -89,9 +89,10 @@ java scripts/SetupKisKeys.java
 {"data":{"accountId":42,"environment":"REAL","history":{"date":"2026-12-24","fetchedAt":"2026-12-24T06:30:00Z","orders":[{"orderNo":"00007","orderId":null,"clientOrderId":null,"cancelable":false,"originalOrderNo":null,"orderRole":"ORIGINAL","orderedAt":"2026-12-24T09:30:05+09:00","symbol":"005930","venue":"KRX","name":"삼성전자","side":"BUY","orderType":"지정가","status":"PARTIALLY_FILLED","orderPriceKrw":70000,"quantity":10,"filledQuantity":3,"remainingQuantity":7,"cancelledQuantity":0,"rejectedQuantity":0,"filledAmountKrw":210000,"unfilledAmountKrw":490000}]}}}
 ```
 
-- `data.history.orders[].venue`는 한투의 주문별 `excg_id_dvsn_cd`가 `KRX` 또는 `NXT`일 때 해당 값을 반환한다. 누락·공백·미지원 코드는 `null`로 표시한다. 이 경우 거래소를 추정하지 않는다.
+- `data.history.orders[].venue`는 한투의 주문별 `excg_id_dvsn_cd`가 `KRX`, `NXT` 또는 `SOR`일 때 해당 값을 반환한다. 누락·공백·미지원 코드는 `null`로 표시한다. 이 경우 거래소를 추정하지 않는다.
 - 같은 회원·계좌·거래일의 원장과 지점·주문번호 및 주문 조건을 대조한 행에만 서버 `orderId`와 요청 `clientOrderId`를 제공한다. 외부 주문 등 식별 불가 시 둘 다 `null`이다.
-- `cancelable`은 잔량을 대조할 수 있고 진행 중인 변경 요청이 없는 KRX 원주문에 대한 취소 후보 표시다. 실제 권한과 장 상태는 요청 시 재검증한다. [취소 초안](krx-live-frontend.md)에는 같은 행의 `clientOrderId`와 **`orderNo`**를 사용한다. 행의 `originalOrderNo`는 원주문 자체에서는 비어 있다.
+- `cancelable`은 잔량을 대조할 수 있고 진행 중인 변경 요청이 없는 KRX·NXT·SOR 원주문에 대한 취소 후보 표시다. 실제 권한과 장 상태는 요청 시 재검증한다. [취소 초안](krx-live-frontend.md)에는 같은 행의 `clientOrderId`와 **`orderNo`**를 사용한다. 외부 주문은 `clientOrderId`가 비어 있어도 취소 후보가 될 수 있다. 원주문 행의 `originalOrderNo`는 비어 있다.
+- 원장과 연결되지 않은 주문의 체결·잔량·취소·거절 수량이 모두 0이고 취소 여부도 비어 있으면 취소를 추정하지 않고 `UNKNOWN`으로 표시한다.
 - `orderRole`은 주문 상태와 별개다. 원주문번호가 비었거나 0으로만 이루어지면 `ORIGINAL`, 값이 있으면 `AMEND_OR_CANCEL`이다. 예를 들어 주문 `00008`의 `originalOrderNo`가 `00007`이면 `00007`의 정정·취소 요청으로 표시한다. 두 행의 상태가 모두 취소여도 원주문 수는 한 건이다. 두 행은 모두 보존하며 번호만으로 정정과 취소를 세분하지 않는다.
 - 종목명 `name`과 주문구분명 `orderType`은 없거나 공백이면 `null`이다. 종목 코드, 주문번호, 날짜, 수량 등 필수 값은 계속 검증한다.
 - `unfilledAmountKrw`는 주문단가 × 미체결 잔량이다. 잔량이 없으면 0원, 잔량이 있지만 시장가 등으로 주문단가가 0원이면 `null`이다. 실제 예약 금액과 다를 수 있다. 한투에서 조회한 주문 가능 금액에서 다시 빼지 않는다.

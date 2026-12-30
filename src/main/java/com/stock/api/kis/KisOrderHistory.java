@@ -5,6 +5,7 @@ import static com.stock.api.kis.KisGateway.*;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.util.UUID;
 
+import com.stock.api.order.execution.VerifiedCancellations;
 import com.stock.api.order.execution.KisExecutions;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
@@ -20,7 +21,7 @@ public record KisOrderHistory(LocalDate date, Instant fetchedAt, List<Entry> ord
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HHmmss")
             .withResolverStyle(ResolverStyle.STRICT);
 
-    public enum OrderVenue { KRX, NXT }
+    public enum OrderVenue { KRX, NXT, SOR }
     public enum Side { BUY, SELL }
     public enum OrderRole { ORIGINAL, AMEND_OR_CANCEL }
     public enum Status { PENDING, PARTIALLY_FILLED, FILLED, CANCELLED, REJECTED, UNKNOWN }
@@ -35,18 +36,27 @@ public record KisOrderHistory(LocalDate date, Instant fetchedAt, List<Entry> ord
                         @Schema(description = "주문단가 × 미체결 잔량(원). 잔량이 있으나 단가가 없으면 null")
                         BigDecimal unfilledAmountKrw,
                         @JsonIgnore @Schema(hidden = true) String branch,
+                        @JsonIgnore @Schema(hidden = true) String division,
                         UUID orderId, UUID clientOrderId,
-                        @Schema(description = "원장 대조를 통과한 KRX 취소 검토 후보. 실제 권한과 잔량은 주문 단계에서 재검사")
+                        @Schema(description = "당일 원주문의 취소 검토 후보. 실제 권한과 잔량은 주문 단계에서 재검사")
                         boolean cancelable) {
+        public boolean receiptCandidate() {
+            return venue != null && branch != null && orderNo.matches("[0-9]{10}") && !orderNo.equals("0000000000")
+                    && originalOrderNo == null && remainingQuantity > 0
+                    && rejectedQuantity == 0 && filledQuantity == quantity - remainingQuantity - cancelledQuantity
+                    && (("00".equals(division) && orderPriceKrw.signum() > 0)
+                        || ("01".equals(division) && orderPriceKrw.signum() == 0));
+        }
+
         public Entry linked(UUID order, UUID client, boolean canCancel) {
             return new Entry(orderNo, originalOrderNo, orderRole, orderedAt, symbol, venue, name, side,
                     orderType, status, orderPriceKrw, quantity, filledQuantity, remainingQuantity,
                     cancelledQuantity, rejectedQuantity, filledAmountKrw, unfilledAmountKrw,
-                    branch, order, client, canCancel);
+                    branch, division, order, client, canCancel);
         }
     }
 
-    static Entry parse(JsonNode row, LocalDate date) {
+    static Entry parse(JsonNode row, LocalDate date, VerifiedCancellations cancellations) {
         if (!date.format(DateTimeFormatter.BASIC_ISO_DATE).equals(required(row, "ord_dt"))) throw invalid();
         var side = switch (required(row, "sll_buy_dvsn_cd")) {
             case "01" -> Side.SELL;
@@ -60,7 +70,7 @@ public record KisOrderHistory(LocalDate date, Instant fetchedAt, List<Entry> ord
         long remaining = count(row, "rmn_qty");
         KisExecutions.Cancellation cancellation;
         try {
-            cancellation = KisExecutions.cancellation(row);
+            cancellation = cancellations.forRow(row);
         } catch (IllegalArgumentException badRow) {
             throw invalid();
         }
@@ -69,7 +79,8 @@ public record KisOrderHistory(LocalDate date, Instant fetchedAt, List<Entry> ord
         if (quantity == 0 || filled > quantity || remaining > quantity - filled
                 || cancelled > quantity || rejected > quantity) throw invalid();
         boolean isCancelled = cancellation.flagged();
-        if (!isCancelled && rejected != quantity - filled - remaining) throw invalid();
+        if (!isCancelled && rejected != quantity - filled - remaining
+                && !cancellations.unlinkedZeroCounters(row)) throw invalid();
         Status status;
         if (filled == quantity) status = Status.FILLED;
         else if (remaining > 0) status = filled > 0 ? Status.PARTIALLY_FILLED : Status.PENDING;
@@ -86,7 +97,7 @@ public record KisOrderHistory(LocalDate date, Instant fetchedAt, List<Entry> ord
                     date.atTime(time).atZone(SEOUL).toOffsetDateTime(), required(row, "pdno"),
                     venue(row), label(row, "prdt_name"), side, label(row, "ord_dvsn_name"), status,
                     price, quantity, filled, remaining, cancelled, rejected,
-                    money(row, "tot_ccld_amt"), unfilled, branch(row), null, null, false);
+                    money(row, "tot_ccld_amt"), unfilled, branch(row), label(row, "ord_dvsn_cd"), null, null, false);
         } catch (DateTimeException e) {
             throw invalid();
         }
@@ -101,6 +112,7 @@ public record KisOrderHistory(LocalDate date, Instant fetchedAt, List<Entry> ord
         return switch (label(row, "excg_id_dvsn_cd")) {
             case "KRX" -> OrderVenue.KRX;
             case "NXT" -> OrderVenue.NXT;
+            case "SOR" -> OrderVenue.SOR;
             case null, default -> null;
         };
     }
