@@ -8,6 +8,16 @@ from unittest.mock import patch
 import local_web
 
 
+class PlatformTest(unittest.TestCase):
+    def test_windows_requires_posix_before_opening_secrets(self):
+        with patch.object(local_web.os, 'name', 'nt'):
+            with self.assertRaisesRegex(ValueError, 'WSL'):
+                local_web.read_config(None)
+            with self.assertRaisesRegex(ValueError, 'WSL'):
+                local_web.environment({})
+
+
+@unittest.skipUnless(os.name == 'posix', 'Launcher requires POSIX permissions')
 class LaunchTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

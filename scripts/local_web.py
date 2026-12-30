@@ -16,7 +16,13 @@ REQUIRED = {
 OPTIONAL = {'SERVER_PORT', 'WEB_PORT', 'AI_PORT', 'JAVA_HOME'}
 
 
+def require_posix():
+    if os.name != 'posix':
+        raise ValueError('POSIX file permissions required. Use Linux, macOS or a WSL Linux filesystem.')
+
+
 def read_config(path):
+    require_posix()
     if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
         raise ValueError('Use an owner-only configuration file (chmod 600)')
     values = {}
@@ -40,6 +46,7 @@ def localhost_port(value):
 
 
 def environment(cfg):
+    require_posix()
     port = localhost_port(cfg.get('SERVER_PORT', '8081'))
     web = localhost_port(cfg.get('WEB_PORT', '5174'))
     ai = localhost_port(cfg.get('AI_PORT', '8000'))
@@ -85,6 +92,7 @@ def main():
     parser.add_argument('--config', type=Path, required=True)
     parser.add_argument('--frontend', type=Path)
     args = parser.parse_args()
+    require_posix()
     os.umask(0o077)
     cfg = read_config(args.config)
     backend, frontend, port = environment(cfg)

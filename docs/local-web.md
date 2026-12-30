@@ -2,6 +2,10 @@
 
 브라우저 시연은 서비스의 `BackendApplication`과 동일한 Spring Boot JAR을 실행한다. 별도 실행 클래스, 로그인 대행, 주문 경로 목록, 특정 종목·수량·거래일 검사는 두지 않는다. `local,google` 프로필로 실제 인증과 권한 검사를 거친다. 녹화 재생용 `demo` 프로필은 이 실행 경로에 포함하지 않는다.
 
+## 실행 환경
+
+`scripts/local_web.py`는 macOS와 Linux의 POSIX 파일 권한을 검사한다. Windows에서는 WSL의 Linux 홈 디렉터리 아래에 저장소와 설정·키 파일을 두고 Linux용 Java 21과 Python 3으로 실행한다. 설정·키 파일 모두 `chmod 600`을 적용한다. Windows 드라이브 마운트 경로와 네이티브 Windows Python은 지원 범위에서 제외한다. Windows ACL 검사를 생략하고 실행하는 옵션은 없다.
+
 ## 최초 설정
 
 1. Java 21로 `./gradlew bootJar`를 실행한다. `build/libs`의 실행 가능 JAR 하나를 사용한다. 소스 변경 후에도 같은 방식으로 빌드한다.
