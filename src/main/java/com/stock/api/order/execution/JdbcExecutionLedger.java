@@ -8,6 +8,8 @@ import com.stock.api.order.execution.ExecutionRecovery.Alert;
 import com.stock.api.order.execution.ExecutionRecovery.EventKey;
 import com.stock.api.order.execution.ExecutionRecovery.Kind;
 import com.stock.api.order.execution.ExecutionRecovery.Report;
+import com.stock.api.order.execution.ExecutionRecovery.Review;
+import com.stock.api.order.execution.ExecutionRecovery.ReviewReason;
 import com.stock.api.order.execution.KisExecutions.*;
 import com.stock.api.order.port.OrderGateway.Side;
 import com.stock.api.order.port.OrderGateway.State;
@@ -173,17 +175,27 @@ final class JdbcExecutionLedger {
         return journal.find(entry.userId(), entry.id()).orElseThrow();
     }
 
-    State recover(Entry entry, long token, Map<Id, Snapshot> rows, Runnable authorize) {
+    Review recover(Entry entry, long token, Map<Id, Snapshot> rows, Runnable authorize) {
         return tx.execute(status -> {
             var current = lockRecovery(entry);
             authorize.run();
-            if (current.state().confirmed()) return current.state();
+            if (current.state().confirmed()) return new Review(current.state(), null);
             if (!entry.equals(current) || token != db.queryForObject("""
                     SELECT max(id) FROM live_order_events WHERE order_id=? AND event_type='RECOVERY_STARTED'
                     """, Long.class, entry.id())) throw new IllegalStateException("Superseded lookup");
 
             var ref = entry.reference();
-            if (ref == null) return unresolved(entry);
+            if (ref == null) {
+                boolean notice = db.queryForObject("""
+                        SELECT EXISTS (SELECT 1 FROM live_pending_notices WHERE candidate_id=?
+                                       UNION ALL SELECT 1 FROM live_execution_notices WHERE order_id=?)
+                        """, Boolean.class, entry.id(), entry.id());
+                if (notice) return unresolved(entry, ReviewReason.PENDING_NOTICE);
+                // A same-side order may have been placed outside this service. Never bind by similarity.
+                boolean candidate = rows.values().stream().map(Snapshot::order)
+                        .anyMatch(o -> o.symbol().equals(entry.symbol()) && o.side() == entry.side());
+                return unresolved(entry, candidate ? ReviewReason.BROKER_CANDIDATE : ReviewReason.NO_MATCH);
+            }
             var id = new Id(scope, ref.branch(), ref.orderNumber());
             var order = new Order(id, Optional.ofNullable(entry.originalReference()).map(r -> r.orderNumber()),
                     entry.symbol(), entry.side(), entry.command().quantity());
@@ -201,15 +213,19 @@ final class JdbcExecutionLedger {
             append(mapped, row, ExecutionRecovery.alertFor(row, 0));
             db.update("INSERT INTO live_order_events(order_id,event_type) VALUES (?,?)",
                     entry.id(), "RECOVERED_" + row.state());
-            return row.state();
+            return new Review(row.state(), null);
         });
     }
 
-    private State unresolved(Entry entry) {
+    private Review unresolved(Entry entry) {
+        return unresolved(entry, ReviewReason.RECEIPT_MISMATCH);
+    }
+
+    private Review unresolved(Entry entry, ReviewReason reason) {
         if (entry.state() == State.SUBMITTING)
             db.update("UPDATE live_orders SET state='UNKNOWN' WHERE id=?", entry.id());
         db.update("INSERT INTO live_order_events(order_id,event_type) VALUES (?, 'MANUAL_REVIEW')", entry.id());
-        return State.UNKNOWN;
+        return new Review(State.UNKNOWN, reason);
     }
 
     private static boolean supportsRecovery(ExecutionReconciler.Result result, ExecutionReconciler.History history) {

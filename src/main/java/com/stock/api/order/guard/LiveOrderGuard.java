@@ -124,6 +124,7 @@ public final class LiveOrderGuard {
         checkTime(draft, now);
         if (!journal.claim(draft, now)) throw new OrderBlock(Reason.ORDER_STATE_CHANGED, "Order unavailable");
         boolean dispatching = false;
+        boolean recording = false;
         try {
             requireLive(userId);
             Decision decision;
@@ -165,6 +166,7 @@ public final class LiveOrderGuard {
                     if (!order.equals(decision.order())) throw new IllegalStateException("Unexpected decision");
                 }
             }
+            recording = true;
             journal.record(decision);
             return decision;
         } catch (RuntimeException failure) {
@@ -172,6 +174,8 @@ public final class LiveOrderGuard {
                 journal.blocked(order.key());
                 throw failure;
             }
+            org.slf4j.LoggerFactory.getLogger(LiveOrderGuard.class).warn(
+                    "Live order UNKNOWN side={} stage={}", order.side(), recording ? "JOURNAL" : "DISPATCH");
             // Even a failed local commit can follow a successful remote submission.
             try {
                 journal.unknown(order.key());

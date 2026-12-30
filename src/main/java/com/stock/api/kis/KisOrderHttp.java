@@ -7,7 +7,14 @@ import com.stock.api.kis.ratelimit.KisRestTransport;
 import com.stock.api.order.kis.KisOrderTransport;
 import com.stock.api.order.port.OrderGateway.BrokerAccount;
 import com.stock.api.order.port.OrderGateway.NotDispatched;
+import com.stock.api.order.guard.OrderBlock;
 import java.net.URI;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
+import java.util.concurrent.CompletionException;
+import com.stock.api.kis.ratelimit.KisRestExecutor.RateLimited;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.time.Clock;
@@ -25,6 +32,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** Package-private. The account channel binds a short-lived grant only for the approved operation. */
 final class KisOrderHttp implements KisOrderTransport {
+    private static final Logger log = LoggerFactory.getLogger(KisOrderHttp.class);
     private static final String PATH = "/uapi/domestic-stock/v1/trading/";
     private static final Duration WAIT = Duration.ofSeconds(3);
     private final BrokerAccount account;
@@ -67,14 +75,36 @@ final class KisOrderHttp implements KisOrderTransport {
     }
 
     private static HttpRequest.Builder request(URI uri, Grant g, String trId) {
-        return HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(6))
+        return HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10))
                 .header("Content-Type", "application/json; charset=utf-8")
                 .header("authorization", "Bearer " + g.token.value())
                 .header("appkey", g.credentials.appKey()).header("appsecret", g.credentials.appSecret())
                 .header("tr_id", trId).header("custtype", "P");
     }
 
+    // Do not pass a throwable, request, response body or arbitrary broker text to the logger.
+    static void diagnostic(String tr, long started, int status, String code, String stage, Throwable error) {
+        while (error instanceof CompletionException && error.getCause() != null) error = error.getCause();
+        if (error instanceof RateLimited limit) {
+            stage = "RATE_LIMIT"; status = limit.status(); code = limit.code();
+        } else if (error instanceof KisRestTransport.InvalidPayload invalid) {
+            stage = "INVALID_PAYLOAD"; status = invalid.status();
+        } else if (error instanceof HttpConnectTimeoutException) stage = "CONNECT_TIMEOUT";
+        else if (error instanceof HttpTimeoutException) stage = "RESPONSE_TIMEOUT";
+        else if (error instanceof javax.net.ssl.SSLException) stage = "TLS";
+        else if (error instanceof java.net.ConnectException) stage = "CONNECT";
+        else if (error instanceof java.io.IOException) stage = "IO";
+        String safeCode = code != null && code.matches("[A-Z]{3,5}[0-9]{4,5}") ? code : "-";
+        String operation = tr != null && Set.of("TTTC0011U", "TTTC0012U", "TTTC0013U", "TTTC0084R").contains(tr) ? tr : "-";
+        log.warn("KIS order tr_id={} stage={} http={} msg_cd={} elapsedMs={}",
+                operation, stage, status, safeCode, (System.nanoTime() - started) / 1_000_000);
+    }
+
     @Override public Response send(Request order) {
+        long started = System.nanoTime();
+        String stage = "PREPARE";
+        int status = 0;
+        String code = null;
         try {
             Grant g = requireGrant(order.account());
             String endpoint = switch (order.trId()) {
@@ -93,6 +123,7 @@ final class KisOrderHttp implements KisOrderTransport {
             var req = request(origin.resolve(order.path()), g, order.trId())
                     .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body))).build();
             KisRestTransport.Response result;
+            stage = "TRANSPORT";
             if ("TTTC0013U".equals(order.trId()) && g.permit == null) {
                 LocalDate before = LocalDate.now(clock);
                 try (var slot = rest.reserveOrder(WAIT, Duration.ofSeconds(1))) {
@@ -103,17 +134,31 @@ final class KisOrderHttp implements KisOrderTransport {
             } else {
                 result = g.permit.send(http, json, req);
             }
-            if (result.status() != 200) throw unavailable();
+            status = result.status();
+            stage = "HTTP_STATUS";
             var root = result.body();
+            code = root.path("msg_cd").asString("");
+            if (status != 200) throw unavailable();
+            stage = "INVALID_RESPONSE";
+            code = text(root, "msg_cd");
             var output = root.path("output");
             if (root.has("OUTPUT") || (!output.isMissingNode() && !output.isNull() && !output.isObject())) throw unavailable();
-            return new Response(text(root, "rt_cd"), text(root, "msg_cd"),
+            var response = new Response(text(root, "rt_cd"), code,
                     text(output, "krx_fwdg_ord_orgno"), text(output, "odno"));
+            if (!"0".equals(response.resultCode())) {
+                diagnostic(order.trId(), started, status, code,
+                        "1".equals(response.resultCode()) ? "BROKER_ERROR" : "INVALID_RESULT", null);
+            } else {
+                stage = "INVALID_RECEIPT";
+                new Reference(account, LocalDate.now(clock), response.branch(), response.orderNumber());
+            }
+            return response;
         } catch (NotDispatched blocked) {
             throw blocked;
         } catch (PermitUnavailable refused) {
             throw new NotDispatched();
         } catch (RuntimeException failure) {
+            diagnostic(order.trId(), started, status, code, stage, failure);
             // Never carry credential-bearing URIs, broker payloads or token errors over this boundary.
             throw unavailable();
         }

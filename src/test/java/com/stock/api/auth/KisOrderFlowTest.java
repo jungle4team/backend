@@ -290,6 +290,52 @@ class KisOrderFlowTest {
         assertTrue(inbox.list(owner, account).isEmpty());
     }
 
+    @Test void sellWithoutReceiptStaysLockedEvenWhenOnlyBuyExists() throws Exception {
+        var sell = new LimitOrder(new Key(account, UUID.randomUUID()), order.symbol(), DAY, Side.SELL, 70000, 1);
+        var draft = service.draft(sell);
+        assertTrue(journal.claim(draft, NOW));
+        journal.unknown(sell.key());
+        kis.reply(200, page("00012", 10), "D");
+        recover(draft.id()).andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("UNKNOWN"))
+                .andExpect(jsonPath("$.data.manualReviewRequired").value(true))
+                .andExpect(jsonPath("$.data.reason").value("NO_MATCH"));
+        db.update("""
+                INSERT INTO live_pending_notices VALUES (?,'00012','0000000008','','RECEIVED','10:00:01',0,NULL)
+                """, draft.id());
+        kis.reply(200, page("00012", 10), "D");
+        recover(draft.id()).andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("UNKNOWN"))
+                .andExpect(jsonPath("$.data.reason").value("PENDING_NOTICE"));
+        assertFalse(journal.claim(draft, NOW));
+        assertNull(journal.find(owner, draft.id()).orElseThrow().brokerOrderNo());
+        assertEquals(2, kis.requests.size());
+        assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ") && r.contains("TTTC0081R")));
+    }
+
+    @Test void lostJournalWriteRestoresExactCachedReceiptAndVerifiesDailyWithoutResubmit() throws Exception {
+        var draft = service.draft(order);
+        assertTrue(journal.claim(draft, NOW));
+        accepted(7);
+        try (var channel = wired.channels().forUser(owner).channel(account)) {
+            synchronized (channel.monitor()) {
+                channel.prepare().run();
+                assertInstanceOf(LiveOrderSender.Accepted.class, channel.send().apply(order));
+            }
+        }
+        journal.unknown(order.key());
+        var changed = new LimitOrder(order.key(), order.symbol(), DAY, Side.BUY, 70000, 1);
+        assertTrue(wired.channels().acceptedCashReceipt(owner, new com.stock.api.order.kis.KisOrder.Cash(changed)).isEmpty());
+        kis.reset();
+        kis.reply(200, page("00013", 10), "D");
+        recover(draft.id()).andExpect(jsonPath("$.data.state").value("UNKNOWN"))
+                .andExpect(jsonPath("$.data.reason").value("RECEIPT_MISMATCH"));
+        assertEquals("00012", journal.find(owner,draft.id()).orElseThrow().brokerBranch());
+        kis.reply(200, page("00012", 10), "D");
+        recover(draft.id()).andExpect(jsonPath("$.data.state").value("FILLED"))
+                .andExpect(jsonPath("$.data.manualReviewRequired").value(false));
+        assertEquals(2, kis.requests.size());
+        assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ") && r.contains("TTTC0081R")));
+    }
+
     @Test void recoveryNeverBindsASimilarOrderWhenTheReceiptWasLost() throws Exception {
         var draft = service.draft(order);
         assertTrue(journal.claim(draft, NOW));
@@ -306,7 +352,8 @@ class KisOrderFlowTest {
         db.update("UPDATE live_orders SET created_at=? WHERE id=?", java.sql.Timestamp.from(NOW.minusSeconds(361)), draft.id());
         kis.reply(200, page("00012", 10), "D");
         recover(draft.id()).andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("UNKNOWN"))
-                .andExpect(jsonPath("$.data.manualReviewRequired").value(true));
+                .andExpect(jsonPath("$.data.manualReviewRequired").value(true))
+                .andExpect(jsonPath("$.data.reason").value("BROKER_CANDIDATE"));
         assertNull(journal.find(owner, draft.id()).orElseThrow().brokerOrderNo());
         assertEquals(1300000, journal.buyLimits(owner, new MarketKey(order.symbol(), MarketKey.Venue.KRX, DAY)).dailyRemaining());
         assertTrue(inbox.list(owner, account).isEmpty());

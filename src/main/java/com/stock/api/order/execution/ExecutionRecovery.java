@@ -201,7 +201,14 @@ public final class ExecutionRecovery implements AutoCloseable {
     }
 
     /** Recover one durable submission only. No broker call runs under a database lock. */
-    public synchronized State recover(Entry entry, Runnable authorize) {
+    public State recover(Entry entry, Runnable authorize) {
+        return review(entry, authorize).state();
+    }
+
+    public enum ReviewReason { NO_MATCH, BROKER_CANDIDATE, PENDING_NOTICE, RECEIPT_MISMATCH }
+    public record Review(State state, ReviewReason reason) {}
+
+    public synchronized Review review(Entry entry, Runnable authorize) {
         checkReady();
         if (ledger == null) throw new IllegalStateException("Live ledger required");
         refreshing = true;

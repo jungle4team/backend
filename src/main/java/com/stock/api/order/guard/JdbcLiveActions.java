@@ -185,6 +185,21 @@ public final class JdbcLiveActions {
         return new Balance(parent, cap, row.canceled() >= reserved ? row.canceled() : null);
     }
 
+    /** Restore only the POST receipt. Leave the reservation and state intact until reconciliation. */
+    public Entry restoreReceipt(Entry expected, Reference receipt, Runnable authorize) {
+        return tx.execute(status -> {
+            var command = expected.command();
+            var current = byKey(expected.userId(), command.key(), true).orElseThrow();
+            authorize.run();
+            if (!(command instanceof Cash) || !expected.equals(current) || current.reference() != null
+                    || current.state() != State.UNKNOWN || !receipt.account().equals(command.key().account())
+                    || !receipt.tradingDay().equals(command.tradingDay())) throw new IllegalStateException();
+            limits.bindReceipt(current.id(), receipt.branch(), receipt.orderNumber());
+            limits.event(current.id(), "RECEIPT_RESTORED");
+            return find(current.userId(), current.id()).orElseThrow();
+        });
+    }
+
     private Entry lock(Entry draft) {
         if (draft.command() instanceof Cash c && c.price() instanceof Limit)
             throw new IllegalArgumentException("Use the limit journal");

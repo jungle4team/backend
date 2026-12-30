@@ -72,6 +72,15 @@ public final class KisOrderAdapter {
             throw new IllegalArgumentException("Empty refusal code");
     }
 
+    /** Never infer a receipt from similar daily rows or resend the original command. */
+    public synchronized Optional<Reference> acceptedCashReceipt(KisOrder command) {
+        var attempt = attempts.get(command.key());
+        if (!(command instanceof Cash) || attempt == null || !attempt.command().equals(command)
+                || !(attempt.result() instanceof Accepted accepted)
+                || !command.key().equals(keys.get(accepted.reference()))) return Optional.empty();
+        return Optional.of(accepted.reference());
+    }
+
     public synchronized Optional<Result> find(Key key) {
         return Optional.ofNullable(attempts.get(key)).map(Attempt::result);
     }

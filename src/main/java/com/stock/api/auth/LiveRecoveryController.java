@@ -4,6 +4,7 @@ import com.stock.api.common.response.ApiError;
 import com.stock.api.common.response.ApiResponse;
 import com.stock.api.kis.*;
 import com.stock.api.order.execution.KisExecutions.Scope;
+import com.stock.api.order.execution.ExecutionRecovery.ReviewReason;
 import com.stock.api.order.guard.JdbcLiveActions;
 import com.stock.api.order.guard.LiveOrderGuard.Mode;
 import com.stock.api.order.port.OrderGateway.BrokerAccount;
@@ -27,7 +28,7 @@ import tools.jackson.databind.ObjectMapper;
 @ConditionalOnProperty(name = "orders.live.enabled", havingValue = "true")
 @RequestMapping("/api/accounts/{accountId}/live-orders")
 public final class LiveRecoveryController {
-    public record Result(State state, boolean manualReviewRequired) {}
+    public record Result(State state, boolean manualReviewRequired, ReviewReason reason) {}
 
     private final LiveOrderController.Server server;
     private final KisAccountResolver accounts;
@@ -67,7 +68,7 @@ public final class LiveRecoveryController {
         accounts.requireOwnedAccount(login.userId(), accountId);
         var entry = journal.find(login.userId(), id).orElseThrow(SecurityException::new);
         if (!account.equals(entry.command().key().account())) throw new SecurityException();
-        if (entry.state().confirmed()) return new ApiResponse<>(new Result(entry.state(), false));
+        if (entry.state().confirmed()) return new ApiResponse<>(new Result(entry.state(), false, null));
         // Allow the full five-minute submission window plus a minute for the final broker response.
         if (entry.state() == State.DRAFT || entry.state() == State.SUBMITTING
                 && server.clock().instant().isBefore(entry.createdAt().plusSeconds(360)))
@@ -75,8 +76,13 @@ public final class LiveRecoveryController {
 
         var scope = new Scope(account, entry.command().tradingDay());
         try (var session = new KisExecutionSession(login.userId(), scope, accounts, vault, reads, json, events, database)) {
-            var state = session.recover(entry, checkSession);
-            return new ApiResponse<>(new Result(state, !state.confirmed()));
+            var target = entry;
+            if (entry.state() == State.UNKNOWN && entry.reference() == null) {
+                var receipt = server.channels().acceptedCashReceipt(login.userId(), entry.command());
+                if (receipt.isPresent()) target = journal.restoreReceipt(entry, receipt.get(), checkSession);
+            }
+            var review = session.review(target, checkSession);
+            return new ApiResponse<>(new Result(review.state(), !review.state().confirmed(), review.reason()));
         } catch (IOException failure) {
             throw new IllegalStateException();
         }
