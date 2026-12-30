@@ -1179,6 +1179,167 @@ class KisOrderFlowTest {
         }
     }
 
+    private void sellableForExit(int qty) {
+        kis.reply("""
+                {"rt_cd":"0","output":{"pdno":"0001A0","ord_psbl_qty":"%d"}}
+                """.formatted(qty));
+    }
+
+    private String shares(int held) {
+        return PORTFOLIO.replace("\"hldg_qty\":\"5\"", "\"hldg_qty\":\""+held+"\"")
+                .replace("350000", String.valueOf(held*70000));
+    }
+
+    private void position(String daily, int held, int sellable) {
+        dailyReceipt(daily);
+        kis.reply(shares(held));
+        if (held > 0) sellableForExit(sellable);
+    }
+
+    private static final String OPEN_SOR = ORIGINAL.replace("KRX","SOR")
+            .replace("\"rmn_qty\":\"0\"","\"rmn_qty\":\"1\"");
+    private static final String CANCELED_SOR = (ORIGINAL+","+CANCELLATION).replace("KRX","SOR");
+
+    @Test void sellAllRequiresConfirmedCancelAndIndependentConfirmationThenVerifiesFlatPosition() throws Exception {
+        var request = new MockHttpServletRequest("POST","/");
+        var controller = viController(request);
+        kis.reset();
+        String symbol = order.symbol();
+        long id = account.id();
+        var cancel = new SellAll.Intent(UUID.randomUUID(),DAY,symbol,LiveOrderController.Kind.CANCEL,
+                LiveOrderController.Route.SOR,1,null,"0000000007");
+        var sell = new SellAll.Intent(UUID.randomUUID(),DAY,symbol,LiveOrderController.Kind.LIMIT,
+                LiveOrderController.Route.KRX,3,70000L,null);
+        position(OPEN_SOR,3,2);
+        assertThrows(IllegalStateException.class,()->controller.sellAllDraft(request,id,sell));
+        position(OPEN_SOR,3,2);
+        dailyReceipt(OPEN_SOR);
+        var first = controller.sellAllDraft(request,id,cancel).data().review();
+        assertEquals(1,first.terms().quantity());
+        assertTrue(kis.requests.stream().noneMatch(r->r.startsWith("POST ")));
+        receiptSession(OPEN_SOR);
+        receiptPossible(OPEN_SOR);
+        accepted(8);
+        assertEquals(State.OPEN,controller.submit(request,id,first.id(),
+                new LiveOrderController.Confirmation(first,true)).data().state());
+        // A disappearing order and a restored sellable quantity alone are insufficient.
+        position("",3,3);
+        assertEquals(SellAll.Step.WAIT_FOR_CANCEL,controller.sellAllPlan(request,id,symbol).data().step());
+        position(CANCELED_SOR,3,2);
+        assertEquals(SellAll.Step.CHECK_REQUIRED,controller.sellAllPlan(request,id,symbol).data().step());
+        assertEquals(State.CANCELED,controller.get(request,id,first.id()).data().state());
+        position(CANCELED_SOR,3,3);
+        price();
+        kis.reply(shares(3));
+        var review = controller.sellAllDraft(request,id,sell).data().review();
+        assertEquals(3,review.terms().quantity());
+        assertEquals(Side.SELL,review.terms().side());
+        assertThrows(IllegalStateException.class,()->controller.submit(request,id,review.id(),
+                new LiveOrderController.Confirmation(first,true)));
+        assertEquals(1,kis.requests.stream().filter(r->r.startsWith("POST ")).count());
+        position(CANCELED_SOR,3,3);
+        quote("20");
+        sellableForExit(3);
+        quote("20");
+        accepted(9);
+        var confirm = new LiveOrderController.Confirmation(review,true);
+        assertEquals(State.OPEN,controller.submit(request,id,review.id(),confirm).data().state());
+        assertTrue(kis.requests.getLast().contains("\"ORD_QTY\":\"3\""));
+        assertThrows(IllegalStateException.class,()->controller.submit(request,id,review.id(),confirm));
+        position(CANCELED_SOR,3,3);
+        assertEquals(SellAll.Step.WAIT_FOR_SELL,controller.sellAllPlan(request,id,symbol).data().step());
+        var fill = ORIGINAL.replace("0000000007","0000000009")
+                .replace("\"ord_qty\":\"1\"","\"ord_qty\":\"3\"")
+                .replace("\"tot_ccld_qty\":\"0\"","\"tot_ccld_qty\":\"3\"")
+                .replace("\"tot_ccld_amt\":\"0\"","\"tot_ccld_amt\":\"210000\"");
+        dailyReceipt(CANCELED_SOR+","+fill);
+        assertTrue(recovery.reconcile(new LiveExecutionRecovery.Target(owner,id,DAY)));
+        assertEquals(State.FILLED,controller.get(request,id,review.id()).data().state());
+        position(CANCELED_SOR+","+fill,0,0);
+        assertEquals(SellAll.Step.NO_POSITION,controller.sellAllPlan(request,id,symbol).data().step());
+        assertEquals(1,kis.requests.stream().filter(r->r.contains("TTTC0013U")).count());
+        assertEquals(1,kis.requests.stream().filter(r->r.contains("TTTC0011U")).count());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints={2,3,4})
+    void sellAllMarketRechecksEvenAfterPositionRead(int lastQuantity) {
+        var request = new MockHttpServletRequest("POST","/");
+        var controller = viController(request);
+        kis.reset();
+        long id = account.id();
+        var sell = new SellAll.Intent(UUID.randomUUID(),DAY,order.symbol(),LiveOrderController.Kind.MARKET,
+                LiveOrderController.Route.KRX,3,null,null);
+        position("",3,3);
+        kis.reply("""
+                {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"Y"}]}
+                """);
+        quote("20",true);
+        kis.reply(shares(3));
+        var review = controller.sellAllDraft(request,id,sell).data().review();
+        var confirm = new LiveOrderController.Confirmation(review,true);
+        position("",3,3);
+        quote("20",true);
+        sellableForExit(lastQuantity);
+        if (lastQuantity != 3) {
+            assertThrows(IllegalStateException.class,()->controller.submit(request,id,review.id(),confirm));
+            assertTrue(kis.requests.stream().noneMatch(r->r.startsWith("POST ")));
+            return;
+        }
+        quote("20",true);
+        accepted(9);
+        assertEquals(State.OPEN,controller.submit(request,id,review.id(),confirm).data().state());
+        String posted = kis.requests.getLast();
+        assertTrue(posted.contains("TTTC0011U") && posted.contains("\"ORD_QTY\":\"3\"")
+                && posted.contains("\"ORD_DVSN\":\"01\"") && posted.contains("\"ORD_UNPR\":\"0\""));
+    }
+
+    @Test void sellAllRechecksPositionAfterDraftAndRefusesDifferentQuantity() {
+        var request = new MockHttpServletRequest("POST","/");
+        var controller = viController(request);
+        kis.reset();
+        var sell = new SellAll.Intent(UUID.randomUUID(),DAY,order.symbol(),LiveOrderController.Kind.LIMIT,
+                LiveOrderController.Route.KRX,3,70000L,null);
+        position("",2,2);
+        assertThrows(IllegalStateException.class,()->controller.sellAllDraft(request,account.id(),sell));
+        position("",3,3);
+        openDayAndPrice();
+        kis.reply(shares(3));
+        var review=controller.sellAllDraft(request,account.id(),sell).data().review();
+        for (int actual : List.of(0,2,4)) {
+            position("",actual,actual);
+            assertThrows(IllegalStateException.class,()->controller.submit(request,account.id(),review.id(),
+                    new LiveOrderController.Confirmation(review,true)));
+        }
+        assertTrue(kis.requests.stream().noneMatch(r->r.startsWith("POST ")));
+    }
+
+    @Test void sellAllApiRequiresCsrfAndExactOrderAndPreservesExternalRoute() throws Exception {
+        allowInstrument();
+        var login = new AccountSession(owner,true);
+        var http = new MockHttpSession();
+        http.setAttribute(AccountSession.ATTRIBUTE,login);
+        var url="/api/accounts/"+account.id()+"/live-orders/sell-all";
+        var cancel = new SellAll.Intent(UUID.randomUUID(),DAY,order.symbol(),LiveOrderController.Kind.CANCEL,
+                LiveOrderController.Route.SOR,1,null,"0000000007");
+        mvc.perform(post(url+"/drafts").session(http).contentType("application/json").content(json.writeValueAsBytes(cancel)))
+                .andExpect(status().isForbidden());
+        position(OPEN_SOR,3,2);
+        mvc.perform(get(url).param("symbol",order.symbol()).session(http)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.heldQuantity").value(3))
+                .andExpect(jsonPath("$.data.sellableQuantity").value(2))
+                .andExpect(jsonPath("$.data.step").value("REVIEW_CANCEL"))
+                .andExpect(jsonPath("$.data.pendingSells[0].venue").value("SOR"));
+        position(OPEN_SOR,3,2);
+        dailyReceipt(OPEN_SOR);
+        mvc.perform(post(url+"/drafts").session(http).header("X-CSRF-TOKEN",login.csrfToken())
+                .contentType("application/json").content(json.writeValueAsBytes(cancel)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("DRAFT"))
+                .andExpect(jsonPath("$.data.review.terms.venue").value("SOR"))
+                .andExpect(jsonPath("$.data.review.terms.originalOrderNo").value("0000000007"));
+        assertTrue(kis.requests.stream().noneMatch(r->r.startsWith("POST ")));
+    }
+
     private void acceptedSell() {
         order = new LimitOrder(nextKey(), order.symbol(), DAY, Side.SELL, 70000, 1);
         var original = service.draft(order);

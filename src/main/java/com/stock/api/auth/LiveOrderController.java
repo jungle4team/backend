@@ -90,6 +90,7 @@ public final class LiveOrderController {
     private final JdbcLiveActions actions;
     private final KisAuthenticatedClient reads;
     private final KisReceiptCancels receipts;
+    private final SellAll sellAll;
 
     LiveOrderController(Server server, KrxOrderMarket marketData, KisAccountResolver accounts, JdbcLiveOrderJournal limits,
                         DataSource database, KisAuthenticatedClient reads) {
@@ -100,6 +101,7 @@ public final class LiveOrderController {
         this.actions = new JdbcLiveActions(database);
         this.reads = reads;
         this.receipts = new KisReceiptCancels(database, reads, server);
+        this.sellAll = new SellAll(database, reads, server.clock());
     }
 
     @PostConstruct
@@ -108,6 +110,8 @@ public final class LiveOrderController {
     }
 
     private final class Request implements KisLiveOrders.Policy {
+        private boolean exactSell;
+        public boolean requireExactSell() { return exactSell; }
         final HttpServletRequest http;
         final AccountSession login;
         final BrokerAccount account;
@@ -187,6 +191,29 @@ public final class LiveOrderController {
                     || terms.kind() != Kind.LIMIT && terms.kind() != Kind.CANCEL
                     || terms.kind() == Kind.CANCEL && terms.originalOrderNo() == null))
             throw new OrderBlock(Reason.ROUTE_UNAVAILABLE);
+    }
+
+    @GetMapping("/sell-all")
+    ApiResponse<SellAll.Plan> sellAllPlan(HttpServletRequest http, @PathVariable long accountId,
+                                          @RequestParam String symbol) {
+        var request = new Request(http, accountId);
+        var plan = sellAll.read(request.currentUserId(), accountId, symbol);
+        if (request.tradingLocked(request.currentUserId(), request.account))
+            plan = new SellAll.Plan(accountId, plan.tradingDay(), symbol, plan.heldQuantity(),
+                    plan.sellableQuantity(), plan.pendingSells(), SellAll.Step.LOCKED);
+        return new ApiResponse<>(plan);
+    }
+
+    @PostMapping("/sell-all/drafts")
+    ApiResponse<Status> sellAllDraft(HttpServletRequest http, @PathVariable long accountId,
+                                     @Valid @RequestBody SellAll.Intent input) {
+        var request = new Request(http, accountId);
+        long user = request.currentUserId();
+        if (request.tradingLocked(user, request.account)) throw new SecurityException();
+        var terms = sellAll.next(sellAll.read(user, accountId, input.symbol()), input);
+        var result = draft(http, accountId, terms, request);
+        if (terms.kind() != Kind.CANCEL) sellAll.mark(user, accountId, result.data().review().id());
+        return result;
     }
 
     @PostMapping("/drafts")
@@ -282,6 +309,7 @@ public final class LiveOrderController {
         if (!input.confirmed() || !reviewed.equals(input.review())
                 || (reviewed.terms().kind() != Kind.CANCEL && reviewed.estimatedPrice() == null))
             throw new OrderBlock(Reason.REVIEW_MISMATCH);
+        request.exactSell = sellAll.recheck(request.currentUserId(), accountId, id, reviewed.terms());
         if (saved.review().command() instanceof KisOrder.Cash cash && cash.price() instanceof KisOrder.Limit price) {
             request.orders.submit(id, new LimitOrder(cash.key(), cash.symbol(), cash.tradingDay(), cash.side(),
                     price.won(), cash.quantity(), cash.venue()), true);

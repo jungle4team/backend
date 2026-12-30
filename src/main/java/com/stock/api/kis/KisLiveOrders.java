@@ -22,6 +22,7 @@ public final class KisLiveOrders {
 
     /** Server-owned state. Read the current principal and locks anew on each check. */
     public interface Policy {
+        default boolean requireExactSell() { return false; }
         default boolean manualLimits() { return false; }
         default Supplier<Market> prepareNewLimit(long user, BrokerAccount account, MarketKey key, long price) {
             return prepareMarket(user, account, key, price);
@@ -108,6 +109,7 @@ public final class KisLiveOrders {
         long user = principal();
         var saved = journal.find(user, draftId).orElseThrow(() -> new SecurityException("Unknown draft"));
         Checks checks = new Checks() {
+            public boolean requireExactSell() { return policy.requireExactSell(); }
             public boolean manualLimits() { return policy.manualLimits(); }
             public Mode mode() { return policy.mode(); }
             public long currentUserId() { return policy.currentUserId(); }

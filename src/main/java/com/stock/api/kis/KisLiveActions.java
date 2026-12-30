@@ -221,6 +221,8 @@ public final class KisLiveActions {
             if (command instanceof Revise) return started;
             var capacity = new KisOrderCapacity(reads, clock).requireOwnedCapacity(
                     draft.userId(), account.id(), key, draft.riskPrice(), Side.SELL);
+            if (policy.requireExactSell() && capacity.sellableQuantity() != command.quantity())
+                throw new OrderBlock(Reason.ORDER_STATE_CHANGED);
             if (capacity.sellableQuantity() < command.quantity())
                 throw new IllegalStateException("Insufficient sellable shares");
             return capacity.asOf();

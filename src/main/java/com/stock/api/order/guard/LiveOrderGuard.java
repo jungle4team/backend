@@ -62,6 +62,7 @@ public final class LiveOrderGuard {
                          long minPrice, long maxPrice, long tickSize, long maxQuantity) implements InstrumentLimits {}
 
     public interface Checks {
+        default boolean requireExactSell() { return false; }
         default boolean manualLimits() { return false; }
         default Mode mode() { return Mode.DISABLED; }
         /** Resolve the authenticated principal again, failing on expiry or revocation. */
@@ -229,6 +230,8 @@ public final class LiveOrderGuard {
 
     private void checkCapacity(Capacity capacity, LimitOrder order, long amount, Instant now) {
         if (!fresh(capacity.asOf(), now)) throw new OrderBlock(Reason.CAPACITY_STALE, "Invalid capacity timestamp");
+        if (order.side() == Side.SELL && checks.requireExactSell() && capacity.sellableQuantity() != order.quantity())
+            throw new OrderBlock(Reason.ORDER_STATE_CHANGED);
         boolean sufficient = switch (order.side()) {
             case BUY -> capacity.maxBuyQuantity() >= order.quantity()
                     && capacity.buyingPower().compareTo(BigDecimal.valueOf(amount)) >= 0;
