@@ -108,13 +108,14 @@ public final class LiveOrderGuard {
         if (key.venue() == MarketKey.Venue.NXT && !checks.manualLimits())
             throw new OrderBlock(Reason.ROUTE_UNAVAILABLE);
         checkAccess(userId, account);
-        // The manual limit path has a shared 3/s REST budget. Keep one request-local
-        // observation only. Its supplier rechecks transport, limits and age each time.
-        Supplier<Market> manualMarket = checks.manualLimits() && order.quantity() == 1
+        // Keep the single-share REST optimization separate from capacity policy.
+        // Larger orders still refresh the exchange phase after the capacity reads.
+        boolean manual = checks.manualLimits();
+        Supplier<Market> manualMarket = manual && order.quantity() == 1
                 ? checks.prepareMarket(userId, account, key, order.limitPrice()) : null;
         Market initial = manualMarket == null ? checks.market(userId, account, key, order.limitPrice()) : manualMarket.get();
         checkMarket(initial, key, order, clock.instant());
-        boolean manualBuy = manualMarket != null && order.side() == Side.BUY;
+        boolean manualBuy = manual && order.side() == Side.BUY;
         if (order.side() == Side.BUY && !checks.buyLimits(userId, key).allows(amount))
             throw new OrderBlock(Reason.BUY_LIMIT, "Buy limit exceeded");
 

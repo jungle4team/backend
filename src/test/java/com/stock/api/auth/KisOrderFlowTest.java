@@ -1483,8 +1483,8 @@ class KisOrderFlowTest {
     // Direct construction deliberately skips Spring startup to retain the original 1/s failure
     // as a regression test for the independent, last-moment freshness checks.
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(ints = {1, 3})
-    void newLimitBuyWithSharedRestBudget(int calls) {
+    @org.junit.jupiter.params.provider.CsvSource({"1,1", "3,1", "3,2"})
+    void newLimitBuyWithSharedRestBudget(int calls, int quantity) {
         allowInstrument();
         var request = new MockHttpServletRequest("POST", "/");
         var login = new AccountSession(owner, true);
@@ -1505,7 +1505,7 @@ class KisOrderFlowTest {
                         clock, Duration.ofSeconds(3), channels);
                 var controller = new LiveOrderController(server, market, resolver, journal, database, client);
                 var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.LIMIT,
-                        order.symbol(), Side.BUY, 1, 70000L, null);
+                        order.symbol(), Side.BUY, quantity, 70000L, null);
                 openDayAndPrice();
                 kis.reply(PORTFOLIO);
                 var review = controller.draft(request, account.id(), terms).data().review();
@@ -1514,10 +1514,11 @@ class KisOrderFlowTest {
                 quote("20", false, clock);
                 for (int unit : new int[]{90000,70000}) {
                     kis.reply("""
-                            {"rt_cd":"0","output":{"nrcvb_buy_amt":"80000","ord_psbl_cash":"80000",
+                            {"rt_cd":"0","output":{"nrcvb_buy_amt":"%d","ord_psbl_cash":"%d",
                             "nrcvb_buy_qty":"%d","psbl_qty_calc_unpr":"%d"}}
-                            """.formatted(unit == 90000 ? 0 : 1, unit));
+                            """.formatted(quantity * 80000, quantity * 80000, unit == 90000 ? quantity - 1 : quantity, unit));
                 }
+                if (quantity > 1) quote("20", false, clock);
                 accepted(7);
                 if (calls == 1) {
                     var stale = assertThrows(IllegalStateException.class,
@@ -1527,7 +1528,8 @@ class KisOrderFlowTest {
                     assertBlocked(review.id());
                 } else {
                     assertEquals(State.OPEN, controller.submit(request, account.id(), review.id(), confirmed).data().state());
-                    assertEquals(4, kis.requests.stream().filter(r -> r.startsWith("GET")).count());
+                    assertTrue(kis.requests.getLast().contains("\"ORD_QTY\":\"" + quantity + "\""));
+                    assertEquals(quantity == 1 ? 4 : 6, kis.requests.stream().filter(r -> r.startsWith("GET")).count());
                     assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST")).count());
                 }
             }

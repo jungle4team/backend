@@ -107,7 +107,7 @@ java scripts/SetupKisKeys.java
 {"data":{"accountId":42,"environment":"REAL","fetchedAt":"2026-12-24T06:30:00Z","symbol":"005930","limitPriceKrw":70000,"buyableAmountKrw":80000,"buyableQuantity":1,"sellableQuantity":3,"limitReference":{"limitPriceKrw":70000,"buyableAmountKrw":140000,"buyableQuantity":2}}}
 ```
 
-최상위 `buyableAmountKrw`와 `buyableQuantity`는 항상 시장가 기준이다. 이 예에서 전량 매수 가능 수량은 1주다. 지정가 기준 2주는 참고값으로만 표시한다. 지정가를 생략하면 `limitPriceKrw`와 `limitReference`는 모두 `null`이다.
+최상위 `buyableAmountKrw`와 `buyableQuantity`는 항상 시장가 기준이다. 이 예에서 시장가 기준은 1주이고, 지정가 기준 참고 수량은 2주다. 수동 지정가 매수 제출 시 두 응답의 현금과 미수 없는 금액, 지정가 기준 수량을 재검증한다. 지정가를 생략하면 `limitPriceKrw`와 `limitReference`는 모두 `null`이다.
 
 ### 오류 응답
 
