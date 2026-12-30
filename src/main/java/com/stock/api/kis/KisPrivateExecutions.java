@@ -43,14 +43,18 @@ final class KisPrivateExecutions implements ExecutionFeedStatus, ExecutionSubscr
     }
 
     @Override public boolean connected(long userId, long accountId) {
+        return snapshot(userId, accountId).connected();
+    }
+
+    @Override public Snapshot snapshot(long userId, long accountId) {
         KisMarketProvider socket;
         synchronized (this) {
             var watch = watches.get(userId);
-            if (closed || watch == null) return false;
+            if (closed || watch == null) return Snapshot.IDLE;
             socket = watch.connection;
         }
         // Do not hold the shared watch lock while inspecting a single provider.
-        return socket != null && socket.accountId() == accountId && socket.executionFeedConnected();
+        return socket != null && socket.accountId() == accountId ? socket.executionSnapshot() : Snapshot.IDLE;
     }
 
     @Override public Runnable subscribe(Member member) { return join(member); }

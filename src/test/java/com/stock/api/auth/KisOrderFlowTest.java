@@ -2376,7 +2376,9 @@ class KisOrderFlowTest {
                 .andExpect(jsonPath("$.data.orderEnabled").value(false))
                 .andExpect(jsonPath("$.data.executionFeedConnected").value(false));
         allowInstrument();
-        org.mockito.Mockito.when(feed.connected(owner, account.id())).thenReturn(true);
+        org.mockito.Mockito.when(feed.snapshot(owner, account.id())).thenReturn(
+                new ExecutionFeedStatus.Snapshot(ExecutionFeedStatus.Phase.SUBSCRIBED,
+                        ExecutionFeedStatus.Rest.INCOMPLETE, NOW));
         ticker.set(Duration.ofMinutes(29).toNanos());
         mvc.perform(get(path).session(session)).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
@@ -2384,12 +2386,41 @@ class KisOrderFlowTest {
                 .andExpect(jsonPath("$.data.reason").value("READY"))
                 .andExpect(jsonPath("$.data.orderEnabled").value(true))
                 .andExpect(jsonPath("$.data.orderLocked").value(false))
-                .andExpect(jsonPath("$.data.executionFeedConnected").value(true));
+                .andExpect(jsonPath("$.data.executionFeedConnected").value(true))
+                .andExpect(jsonPath("$.data.executionFeed.phase").value("SUBSCRIBED"))
+                .andExpect(jsonPath("$.data.executionFeed.reconciliation").value("INCOMPLETE"))
+                .andExpect(jsonPath("$.data.executionFeed.lastNoticeAt").exists());
         ticker.set(Duration.ofMinutes(30).toNanos());
         mvc.perform(get(path).session(session)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.reason").value("ORDER_LOCKED"))
                 .andExpect(jsonPath("$.data.orderLocked").value(true))
                 .andExpect(jsonPath("$.data.orderEnabled").value(false));
+        assertTrue(kis.requests.isEmpty());
+    }
+
+    @Test void privateStatusChangeUsesNoInboxCursorAndNeverTurnsIntoAFill(
+            @Autowired ExecutionFeedStatus feed) throws Exception {
+        var http = new MockHttpSession();
+        http.setAttribute(AccountSession.ATTRIBUTE, new AccountSession(owner, true));
+        var subscribed = new ExecutionFeedStatus.Snapshot(ExecutionFeedStatus.Phase.SUBSCRIBED,
+                ExecutionFeedStatus.Rest.INCOMPLETE, NOW);
+        org.mockito.Mockito.when(feed.snapshot(owner,account.id())).thenReturn(
+                ExecutionFeedStatus.Snapshot.IDLE, subscribed, subscribed);
+        var stream = mvc.perform(get("/api/accounts/" + account.id() + "/live-notifications/stream")
+                .session(http)).andExpect(request().asyncStarted()).andReturn();
+        try {
+            for (int n=0; n<100 && !stream.getResponse().getContentAsString().contains("SUBSCRIBED"); n++)
+                Thread.sleep(50);
+        } finally {
+            http.invalidate();
+            stream.getAsyncResult(5000);
+        }
+        var data = stream.getResponse().getContentAsString();
+        assertTrue(data.indexOf("IDLE") >= 0 && data.indexOf("SUBSCRIBED") > data.indexOf("IDLE"));
+        assertTrue(data.contains("INCOMPLETE"));
+        assertEquals(2, data.lines().filter("event:execution-feed"::equals).count());
+        assertFalse(data.contains("id:"));
+        assertFalse(data.contains("live-notification"));
         assertTrue(kis.requests.isEmpty());
     }
 
