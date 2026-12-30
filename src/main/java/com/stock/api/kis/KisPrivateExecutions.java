@@ -8,7 +8,6 @@ import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArraySet;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Profile;
@@ -27,19 +26,19 @@ final class KisPrivateExecutions implements ExecutionFeedStatus, ExecutionSubscr
     private final KisMarketClient client;
     private final KisMarketAttachment executions;
     private final ApplicationEventPublisher events;
-    private final String serverKey;
+    private final KisServerQuotes quotes;
     private final Map<Long, Watch> watches = new HashMap<>();
     private boolean closed;
 
     KisPrivateExecutions(KisAccountResolver accounts, KisVault vault, KisMarketClient client,
                          KisMarketAttachment executions, ApplicationEventPublisher events,
-                         @Value("${market.server.app-key:}") String serverKey) {
+                         KisServerQuotes quotes) {
         this.accounts = accounts;
         this.vault = vault;
         this.client = client;
         this.executions = executions;
         this.events = events;
-        this.serverKey = serverKey;
+        this.quotes = quotes;
     }
 
     @Override public boolean connected(long userId, long accountId) {
@@ -173,7 +172,7 @@ final class KisPrivateExecutions implements ExecutionFeedStatus, ExecutionSubscr
                             && Arrays.equals(owner.sealed().fingerprint(), current.sealed().fingerprint())) return;
                     closeConnection();
                     var input = vault.open(current.owner(), current.sealed());
-                    if (!KisCredentials.REAL.equals(input.environment()) || serverKey.equals(input.appKey())) {
+                    if (!KisCredentials.REAL.equals(input.environment()) || quotes.reserved(input.appKey())) {
                         log.warn("KIS private WS stage=ACCOUNT_POLICY");
                         return;
                     }
