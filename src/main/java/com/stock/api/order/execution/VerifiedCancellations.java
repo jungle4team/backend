@@ -13,18 +13,10 @@ import tools.jackson.databind.JsonNode;
 /** TTTC0081R may return zero counters for BOTH rows of a full cancellation.
  * Only the complete day's linked rows and two accepted journal receipts can establish the quantity. */
 public final class VerifiedCancellations {
-    static final VerifiedCancellations NONE = new VerifiedCancellations(Map.of(), java.util.Set.of());
+    static final VerifiedCancellations NONE = new VerifiedCancellations(Map.of());
     private final Map<JsonNode, Long> quantities;
 
-    private final java.util.Set<String> unverified;
-
-    // An unproven zero row stays UNKNOWN in history, even with a local receipt. The ledger never uses this fallback.
-    public boolean unverifiedZeroCounters(JsonNode row) {
-        return emptyCounters(row) && unverified.contains(field(row, "odno"));
-    }
-
-    private VerifiedCancellations(Map<JsonNode, Long> quantities, java.util.Set<String> unverified) {
-        this.unverified = unverified;
+    private VerifiedCancellations(Map<JsonNode, Long> quantities) {
         this.quantities = quantities;
     }
 
@@ -92,11 +84,7 @@ public final class VerifiedCancellations {
             verified.put(parent, quantity);
             verified.put(child, quantity);
         }, accountId, day, accountId, day);
-        var unverified = new HashSet<String>();
-        for (var row : rows) {
-            if (emptyCounters(row) && !verified.containsKey(row)) unverified.add(field(row, "odno"));
-        }
-        return new VerifiedCancellations(verified, unverified);
+        return new VerifiedCancellations(verified);
     }
 
     private static boolean ordered(JsonNode parent, JsonNode child) {

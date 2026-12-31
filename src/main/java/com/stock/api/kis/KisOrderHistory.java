@@ -79,8 +79,17 @@ public record KisOrderHistory(LocalDate date, Instant fetchedAt, List<Entry> ord
         if (quantity == 0 || filled > quantity || remaining > quantity - filled
                 || cancelled > quantity || rejected > quantity) throw invalid();
         boolean isCancelled = cancellation.flagged();
-        if (!isCancelled && rejected != quantity - filled - remaining
-                && !cancellations.unverifiedZeroCounters(row)) throw invalid();
+        var price = money(row, "ord_unpr");
+        var filledAmount = money(row, "tot_ccld_amt");
+        var venue = venue(row);
+        var division = label(row, "ord_dvsn_cd");
+        if (!isCancelled && rejected != quantity - filled - remaining) {
+            // History only. forRow already validated the cancellation count and any legacy alias.
+            boolean unresolved = filled == 0 && remaining == 0 && rejected == 0 && cancelled == 0
+                    && filledAmount.signum() == 0 && row.path("cncl_yn").asString().isBlank()
+                    && venue != null && ("00".equals(division) || ("01".equals(division) && price.signum() == 0));
+            if (!unresolved) throw invalid();
+        }
         Status status;
         if (filled == quantity) status = Status.FILLED;
         else if (remaining > 0) status = filled > 0 ? Status.PARTIALLY_FILLED : Status.PENDING;
@@ -90,14 +99,13 @@ public record KisOrderHistory(LocalDate date, Instant fetchedAt, List<Entry> ord
 
         try {
             var time = LocalTime.parse(required(row, "ord_tmd"), TIME);
-            var price = money(row, "ord_unpr");
             var unfilled = remaining > 0 && price.signum() == 0 ? null : price.multiply(BigDecimal.valueOf(remaining));
             return new Entry(required(row, "odno"), original,
                     original == null ? OrderRole.ORIGINAL : OrderRole.AMEND_OR_CANCEL,
                     date.atTime(time).atZone(SEOUL).toOffsetDateTime(), required(row, "pdno"),
-                    venue(row), label(row, "prdt_name"), side, label(row, "ord_dvsn_name"), status,
+                    venue, label(row, "prdt_name"), side, label(row, "ord_dvsn_name"), status,
                     price, quantity, filled, remaining, cancelled, rejected,
-                    money(row, "tot_ccld_amt"), unfilled, branch(row), label(row, "ord_dvsn_cd"), null, null, false);
+                    filledAmount, unfilled, branch(row), division, null, null, false);
         } catch (DateTimeException e) {
             throw invalid();
         }

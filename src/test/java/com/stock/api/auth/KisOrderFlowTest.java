@@ -1275,27 +1275,49 @@ class KisOrderFlowTest {
         assertFalse(kis.requests.stream().anyMatch(r -> r.startsWith("POST ")));
     }
 
-    @Test void missingCancelReceiptKeepsHistoryUsableAndRecoveryExplicit() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "SOR,false,cncl_cfrm_qty", "KRX,true,cncl_cfrm_qty",
+            "KRX,false,cnc_cfrm_qty", "KRX,true,cnc_cfrm_qty"})
+    void missingCancelReceiptKeepsHistoryUsableAndRecoveryExplicit(
+            String venue, boolean market, String cancellationField) {
         var request = new MockHttpServletRequest("POST", "/");
         var controller = viController(request);
         kis.reset();
+        var parent = ORIGINAL.replace("KRX", venue);
+        if (market) parent = parent.replace("\"ord_dvsn_cd\":\"00\"", "\"ord_dvsn_cd\":\"01\"")
+                .replace("\"ord_unpr\":\"70000\"", "\"ord_unpr\":\"0\"");
+        var open = parent.replace("\"rmn_qty\":\"0\"", "\"rmn_qty\":\"1\"");
         var cancel = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.CANCEL,
-                order.symbol(), Side.SELL, 1, null, null, LiveOrderController.Route.SOR, "0000000007");
-        dailyReceipt(OPEN_SOR);
+                order.symbol(), Side.SELL, 1, null, null, LiveOrderController.Route.valueOf(venue), "0000000007");
+        dailyReceipt(open);
         var review = controller.draft(request, account.id(), cancel).data().review();
-        receiptSession(OPEN_SOR);
-        receiptPossible(OPEN_SOR);
+        receiptSession(open);
+        receiptPossible(open);
         kis.reply(504, "", "");
         assertThrows(OutcomeUnknown.class, () -> controller.submit(request, account.id(), review.id(),
                 new LiveOrderController.Confirmation(review, true)));
-        var daily = CANCELED_SOR + "," + OPEN_SOR.replace("0000000007", "0000000009");
+        String otherSymbol = venue.equals("SOR") ? order.symbol() : "005930";
+        var other = OPEN_SOR.replace("0000000007", "0000000009").replace("0001A0", otherSymbol);
+        var daily = (parent + "," + CANCELLATION.replace("KRX", venue) + "," + other)
+                .replace("cncl_cfrm_qty", cancellationField);
         var linked = linkedHistory(daily);
         assertEquals(3, linked.size());
-        assertEquals(KisOrderHistory.Status.UNKNOWN, linked.getFirst().status());
-        assertFalse(linked.getFirst().cancelable());
+        for (var row : linked.subList(0, 2)) {
+            assertEquals(KisOrderHistory.Status.UNKNOWN, row.status());
+            assertEquals(0, row.cancelledQuantity());
+            assertFalse(row.cancelable());
+        }
+        assertEquals(otherSymbol, linked.getLast().symbol());
+        assertEquals(KisOrderHistory.Status.PENDING, linked.getLast().status());
+        assertEquals(1, linked.getLast().remainingQuantity());
         assertTrue(linked.getLast().cancelable());
         position(daily, 3, 3);
         assertEquals(SellAll.Step.CHECK_REQUIRED, controller.sellAllPlan(request, account.id(), order.symbol()).data().step());
+        var intent = new SellAll.Intent(UUID.randomUUID(), DAY, order.symbol(), LiveOrderController.Kind.LIMIT,
+                LiveOrderController.Route.KRX, 3, 70000L, null);
+        position(daily, 3, 3);
+        assertThrows(IllegalStateException.class, () -> controller.sellAllDraft(request, account.id(), intent));
         int beforeRecovery = kis.requests.size();
         var result = recoveryApi.recover(request, account.id(), review.id()).data();
         assertEquals(beforeRecovery, kis.requests.size());
@@ -1547,6 +1569,21 @@ class KisOrderFlowTest {
             assertThrows(IllegalArgumentException.class, active::refresh);
         }
         assertEquals(State.OPEN, journal.find(owner, order.key()).orElseThrow().state());
+    }
+
+    @Test void legacyZeroCountersDoNotProveCancellationEvenWithBothReceipts() throws Exception {
+        acceptedSellAndCancel();
+        var rows = (ORIGINAL + "," + CANCELLATION).replace("cncl_cfrm_qty", "cnc_cfrm_qty");
+        var history = linkedHistory(rows);
+        assertEquals(2, history.size());
+        assertTrue(history.stream().allMatch(row -> row.status() == KisOrderHistory.Status.UNKNOWN
+                && row.cancelledQuantity() == 0 && !row.cancelable()));
+        try (var active = session(owner)) {
+            dailyReceipt(rows);
+            assertThrows(IllegalArgumentException.class, active::refresh);
+        }
+        assertEquals(2, db.queryForObject("SELECT count(*) FROM live_orders WHERE account_id=? AND state='OPEN'",
+                Integer.class, account.id()));
     }
 
     @Test void zeroCounterCancelDoesNotOverrideConflictsOrUnrelatedRows() throws Exception {
