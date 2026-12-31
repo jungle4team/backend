@@ -277,6 +277,10 @@ sequenceDiagram
 - [KisGateway](../src/main/java/com/stock/api/kis/KisGateway.java)가 [실전 호스트](https://github.com/koreainvestment/open-trading-api/blob/main/kis_devlp.yaml) `https://openapi.koreainvestment.com:9443`와 인증 헤더를 관리한다. 호출자가 URL, 헤더, 거래 ID를 지정할 수 없다. REST 접근 토큰과 WebSocket 접속키는 별개다. 실시간 접속키와 호출량 제어는 민희 담당이다.
 - 조회를 추가할 때는 `KisReadRequest` 안에 결과 타입과 요청 레코드를 선언한다. `KisGateway`에 고정된 GET 경로·거래 ID를 추가하고 `KisReadSession`에서 도메인 값으로 변환한다. HTTP 대역으로 경로, 토큰 재사용, 권한 거부와 오류 처리를 확인한다. 주문 요청을 이 목록에 추가하지 않는다.
 
+## 기간별 매매 내역 보관
+
+[매매 이력 수집](trading-history.md#과거-매매-이력-자동-저장)과 잔고 저장은 별도 설정이다. 기간별 주문과 매매손익의 `source`는 요청한 모든 날짜가 저장되어 있으면 `STORED`, 한투 직접 조회면 `BROKER`다. 두 경로 모두 연결된 본인 계좌에서만 사용할 수 있다.
+
 ## 장마감 자동 저장
 
 `local`에서 `ASSET_SNAPSHOT_ENABLED=true`로 실행할 때만 [예약 작업](../src/main/java/com/stock/api/account/AssetSnapshotJob.java)이 동작한다. 기본값은 `false`이고 `prod`, `demo`, `order-mock`, `mock-orders` 중 하나라도 활성화하면 실행하지 않는다. 켜면 로그인 세션 없이도 실제 한투 조회가 발생한다.

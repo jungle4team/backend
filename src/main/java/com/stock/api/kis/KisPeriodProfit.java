@@ -68,6 +68,11 @@ public record KisPeriodProfit(List<Trade> trades, List<DailyProfit> daily, List<
         return number;
     }
 
+    /** Recompute from saved rows only. A broker summary for a different scope cannot be apportioned. */
+    public static KisPeriodProfit fromTrades(List<Trade> trades) {
+        return summarize(new ArrayList<>(trades), null);
+    }
+
     static KisPeriodProfit summarize(List<Trade> trades, JsonNode summary) {
         record Key(LocalDate date, String symbol, String type, LocalDate loanDate) {}
         var seen = new HashSet<Key>();

@@ -19,6 +19,8 @@ cp -n .env.example .env
 | SERVER_PORT | 8080 | 변경하면 프론트 개발 프록시도 맞춘다 |
 | KIS_KEYS_FILE | 미설정 | 로컬 한투 실전계좌 인증 정보 암호화용 [키 파일 경로](accounts.md). 키가 없으면 인증 정보를 저장·복원할 수 없다 |
 | ASSET_SNAPSHOT_ENABLED | false | `true`로 설정하면 [장마감 자동 저장](accounts.md#장마감-자동-저장)을 위해 서버 시세 인증으로 개장일을 확인하고 개인 인증으로 실전 잔고를 조회한다 |
+| TRADE_HISTORY_ENABLED | false | `true`로 설정하면 [과거 매매 이력 자동 저장](trading-history.md#과거-매매-이력-자동-저장)을 위해 5분마다 누락된 기간이 있는 계좌를 확인하고 개인 인증으로 한투 주문·매매손익을 조회한다 |
+| TRADE_HISTORY_BACKFILL_DAYS | 366 | 계좌 연결 후 처음 수집할 달력 일수. 1 이상이며 줄여도 기존 기록은 삭제하지 않는다 |
 
 배포 시 `SPRING_PROFILES_ACTIVE=prod`를 지정하고 DB 변수 세 개를 모두 배포 환경에서 주입한다. 로컬 프로필을 함께 켜지 않는다. HTTPS에서 Secure 세션 쿠키를 사용한다.
 

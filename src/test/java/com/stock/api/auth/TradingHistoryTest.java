@@ -2,6 +2,8 @@ package com.stock.api.auth;
 
 import com.stock.api.kis.KisCredentials;
 import com.stock.api.kis.MockKisConfig;
+import com.stock.api.order.TradingHistorySync;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -17,6 +19,7 @@ import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.web.server.ResponseStatusException;
 
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -33,6 +36,7 @@ class TradingHistoryTest {
     @Autowired MockKisConfig.Stub kis;
     @Autowired SocialUserService users;
     @Autowired BrokerAccountService accounts;
+    @Autowired TradingHistorySync sync;
     @Autowired JdbcTemplate db;
     private long owner, account;
     private String base;
@@ -42,6 +46,7 @@ class TradingHistoryTest {
 
     @BeforeEach void setup() {
         owner = users.findOrCreateGoogleUserId(UUID.randomUUID().toString());
+        db.update("UPDATE users SET status='ACTIVE' WHERE id=?", owner);
         kis.reset();
         kis.reply(MockKisConfig.TOKEN);
         kis.reply(MockKisConfig.EMPTY);
@@ -53,6 +58,7 @@ class TradingHistoryTest {
     }
 
     @AfterEach void cleanup() {
+        db.update("DELETE FROM trading_history_days WHERE broker_account_id=?", account);
         db.update("DELETE FROM live_orders WHERE account_id=?", account);
         if (!accounts.list(owner).isEmpty()) accounts.disconnect(owner, account);
         db.update("DELETE FROM broker_accounts WHERE user_id=?", owner);
@@ -87,6 +93,141 @@ class TradingHistoryTest {
         return """
                 {"rt_cd":"0","output1":[%s],"ctx_area_fk100":"fk ","ctx_area_nk100":"next+2"}
                 """.formatted(String.join(",", rows));
+    }
+
+    private void collect(LocalDate day, int minute) {
+        var seoul = ZoneId.of("Asia/Seoul");
+        var clock = Clock.fixed(day.atTime(20, minute).atZone(seoul).toInstant(), seoul);
+        sync.collectNext(new KisAccountResolver.Binding(owner, account), clock);
+    }
+
+    private int days() {
+        return db.queryForObject("SELECT count(*) FROM trading_history_days WHERE broker_account_id=?",
+                Integer.class, account);
+    }
+
+    @Test void collectsClosedDatesAndReadsFilteredHistoryWithoutContactingBroker() throws Exception {
+        var id = UUID.randomUUID();
+        db.update("""
+                INSERT INTO live_orders(id,user_id,account_id,client_order_id,trading_day,symbol,side,
+                    quantity,limit_price,state,broker_branch,broker_order_no)
+                VALUES (?,?,?,gen_random_uuid(),?,'005930','BUY',10,70000,'PARTIALLY_FILLED','00012','0000000007')
+                """, id, owner, account, yesterday);
+        kis.reply(page(order(yesterday, "0000000007")));
+        kis.reply(200, page(sale(yesterday, "005930", "300")), "F");
+        kis.reply(page(sale(yesterday, "000660", "")));
+        collect(today, 9);
+        assertEquals(30, days());
+        assertTrue(kis.requests.getFirst().contains("INQR_STRT_DT=" + date(today.minusDays(30))
+                + "&INQR_END_DT=" + date(yesterday)));
+        kis.reset();
+        mvc.perform(read("orders", today.minusDays(30), yesterday).param("side", "BUY")
+                        .param("status", "PARTIALLY_FILLED").param("symbol", "005930"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.source").value("STORED"))
+                .andExpect(jsonPath("$.data.orders.length()").value(1))
+                .andExpect(jsonPath("$.data.orders[0].orderId").value(id.toString()))
+                .andExpect(jsonPath("$.data.orders[0].orderedAt").value(yesterday + "T10:00:00+09:00"))
+                .andExpect(jsonPath("$.data.orders[0].filledQuantity").value(3))
+                .andExpect(jsonPath("$.data.orders[0].cancelable").value(false))
+                .andExpect(jsonPath("$.data.orders[0].branch").doesNotExist());
+        mvc.perform(read("orders", yesterday, yesterday).param("side", "SELL"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.orders").isEmpty());
+        mvc.perform(read("trade-profits", yesterday, yesterday).param("symbol", "005930"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.source").value("STORED"))
+                .andExpect(jsonPath("$.data.totals.realizedProfitKrw").value(300))
+                .andExpect(jsonPath("$.data.totals.taxKrw").value(30))
+                .andExpect(jsonPath("$.data.trades[0].purchasePriceKrw").value(70000.25));
+        mvc.perform(read("trade-profits", yesterday, yesterday))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totals.realizedProfitKrw").value(nullValue()));
+        mvc.perform(read("trade-profits", yesterday.minusDays(1), yesterday.minusDays(1)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.source").value("STORED"))
+                .andExpect(jsonPath("$.data.trades").isEmpty()).andExpect(jsonPath("$.data.totals.feeKrw").value(0));
+        var other = new MockHttpSession();
+        other.setAttribute(AccountSession.ATTRIBUTE, new AccountSession(owner + 1, true));
+        mvc.perform(read("orders", yesterday, yesterday).session(other)).andExpect(status().isNotFound());
+        accounts.disconnect(owner, account);
+        mvc.perform(read("trade-profits", yesterday, yesterday)).andExpect(status().isNotFound());
+        assertTrue(kis.requests.isEmpty());
+        assertEquals(30, days());
+    }
+
+    @Test void retriesFailedBlockAndNeverMixesStoredRowsWithPartialCoverage() throws Exception {
+        kis.reply(page(order(yesterday, "0000000007")));
+        kis.reply(200, page(sale(yesterday, "005930", "300")), "F");
+        kis.reply(page());
+        assertEquals(502, assertThrows(ResponseStatusException.class, () -> collect(today, 9)).getStatusCode().value());
+        assertEquals(0, days());
+        kis.reset();
+        kis.reply(page(order(yesterday, "0000000007")));
+        kis.reply(page(sale(yesterday, "005930", "300")));
+        collect(today, 9);
+        assertEquals(30, days());
+        kis.reply(page(sale(yesterday, "005930", "500"), sale(today, "005930", "-200")));
+        mvc.perform(read("trade-profits", yesterday, today)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.source").value("BROKER"))
+                .andExpect(jsonPath("$.data.trades.length()").value(2))
+                .andExpect(jsonPath("$.data.totals.realizedProfitKrw").value(300));
+        assertTrue(kis.requests.getLast().contains("INQR_STRT_DT=" + date(yesterday) + "&INQR_END_DT=" + date(today)));
+        assertEquals(30, days());
+        kis.reply(page());
+        kis.reply(page(sale(today, "005930", "bad")));
+        assertEquals(502, assertThrows(ResponseStatusException.class, () -> collect(today, 10)).getStatusCode().value());
+        mvc.perform(read("trade-profits", yesterday, yesterday)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.source").value("STORED"))
+                .andExpect(jsonPath("$.data.totals.realizedProfitKrw").value(300));
+        assertEquals(30, days());
+    }
+
+    @Test void rechecksSevenDaysAndKeepsOnlyChangedRevisionsOutOfCurrentTotals() throws Exception {
+        var earlier = yesterday.minusDays(1);
+        kis.reply(page(order(earlier, "0000000001"), order(yesterday, "0000000002")));
+        kis.reply(page(sale(earlier, "005930", "100"), sale(yesterday, "005930", "300")));
+        collect(today, 9);
+        kis.reset();
+        kis.reply(page(order(yesterday, "0000000002"), order(earlier, "0000000001")));
+        kis.reply(page(sale(earlier, "005930", "100"), sale(yesterday, "005930", "270")));
+        collect(today, 10);
+        assertTrue(kis.requests.getFirst().contains("INQR_STRT_DT=" + date(today.minusDays(6))
+                + "&INQR_END_DT=" + date(today)));
+        assertEquals(32, days()); // 30 original days, today, and a new revision of yesterday.
+        assertEquals(300L, db.queryForObject("""
+                SELECT realized_profit_krw FROM broker_trade_profits t JOIN trading_history_days d ON t.day_id = d.id
+                WHERE d.broker_account_id = ? AND NOT d.is_current
+                """, Long.class, account));
+        mvc.perform(read("trade-profits", earlier, today)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totals.realizedProfitKrw").value(370))
+                .andExpect(jsonPath("$.data.totals.feeKrw").value(40));
+        mvc.perform(read("orders", earlier, today)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.orders.length()").value(2));
+        assertEquals(2, kis.requests.size());
+    }
+
+    @Test void resumesBackfillAcrossArchiveBoundaryAndStopsWhenAllDaysAreCovered() {
+        var first = today.minusDays(365);
+        var cutoff = today.minusMonths(3);
+        for (var end = today; !end.isBefore(first); end = end.minusDays(30)) {
+            var start = end.minusDays(29).isBefore(first) ? first : end.minusDays(29);
+            kis.reset();
+            if (!end.isBefore(cutoff)) kis.reply(page());
+            if (start.isBefore(cutoff)) kis.reply(page());
+            kis.reply(page());
+            collect(today, 10);
+            assertTrue(kis.requests.getLast().contains("INQR_STRT_DT=" + date(start) + "&INQR_END_DT=" + date(end)));
+        }
+        kis.reset();
+        collect(today, 15);
+        assertEquals(366, days());
+        assertTrue(kis.requests.isEmpty());
+    }
+
+    @Test void discardsBothHistoriesIfAccountDisconnectsBeforeCommit() {
+        kis.reply(page(order(yesterday, "0000000001")));
+        kis.reply(() -> {
+            accounts.disconnect(owner, account);
+            return page(sale(yesterday, "005930", "100"));
+        });
+        assertEquals(404, assertThrows(ResponseStatusException.class, () -> collect(today, 9)).getStatusCode().value());
+        assertEquals(0, days());
     }
 
     @Test void switchesTrAtThreeMonthsAndLinksOnlyTheMatchingDay() throws Exception {
