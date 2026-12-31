@@ -585,6 +585,98 @@ class BrokerAccountTests {
                 .andExpect(jsonPath("$.data").doesNotExist());
     }
 
+    @Test void targetAverageUsesOnlyTheOwnedBalanceAndNeverSendsAnOrder() throws Exception {
+        long id = link();
+        String path = API + "/" + id + "/target-average";
+        var browser = session(member);
+        kis.reset();
+        kis.reply(FIRST.replace("70000.11", "100000").replace("700001.10", "1000000"));
+        mvc.perform(get(path).session(browser).param("symbol", "005930").param("targetAveragePriceKrw", "90000")
+                        .param("assumedPriceKrw", "80000").param("quantity", "999").param("averagePriceKrw", "1"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.accountId").value(id))
+                .andExpect(jsonPath("$.data.environment").value("REAL"))
+                .andExpect(jsonPath("$.data.fetchedAt").isString())
+                .andExpect(jsonPath("$.data.symbol").value("005930"))
+                .andExpect(jsonPath("$.data.currentQuantity").value(10))
+                .andExpect(jsonPath("$.data.currentAveragePriceKrw").value(100000))
+                .andExpect(jsonPath("$.data.targetAveragePriceKrw").value(90000))
+                .andExpect(jsonPath("$.data.assumedPriceKrw").value(80000))
+                .andExpect(jsonPath("$.data.priceSource").value("USER_INPUT"))
+                .andExpect(jsonPath("$.data.status").value("POSSIBLE"))
+                .andExpect(jsonPath("$.data.requiredQuantity").value(10))
+                .andExpect(jsonPath("$.data.requiredAmountKrw").value(800000))
+                .andExpect(jsonPath("$.data.projectedAveragePriceKrw").value(90000))
+                .andExpect(jsonPath("$.data.costsIncluded").value(false));
+        kis.reply(FIRST.replace("005930", "0001A0"));
+        mvc.perform(get(path).session(browser).param("symbol", "0001A0").param("targetAveragePriceKrw", "70000.10"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("UNREACHABLE"))
+                .andExpect(jsonPath("$.data.assumedPriceKrw").value(73500))
+                .andExpect(jsonPath("$.data.priceSource").value("BALANCE"))
+                .andExpect(jsonPath("$.data.requiredQuantity").value(nullValue()))
+                .andExpect(jsonPath("$.data.requiredAmountKrw").value(nullValue()))
+                .andExpect(jsonPath("$.data.projectedAveragePriceKrw").value(nullValue()));
+        assertEquals(2, kis.requests.size());
+        assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ") && r.contains("/inquire-balance?")));
+    }
+
+    @Test void targetAverageHandlesUnavailablePricesMissingHoldingsAndUpstreamErrors() throws Exception {
+        String path = API + "/" + link() + "/target-average?symbol=005930&targetAveragePriceKrw=60000";
+        var browser = session(member);
+        String noPrice = FIRST.replace("\"prpr\":\"73500\"", "\"prpr\":\"0\"");
+        kis.reply(noPrice);
+        mvc.perform(get(path).session(browser)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PRICE_UNAVAILABLE"))
+                .andExpect(jsonPath("$.data.assumedPriceKrw").value(nullValue()))
+                .andExpect(jsonPath("$.data.requiredQuantity").value(nullValue()));
+        kis.reply(noPrice);
+        mvc.perform(get(path).param("assumedPriceKrw", "50000").session(browser)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("POSSIBLE"))
+                .andExpect(jsonPath("$.data.requiredQuantity").value(11));
+        kis.reply(EMPTY);
+        mvc.perform(get(path).session(browser)).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+        for (String bad : List.of(FIRST.replace("70000.11", "0"), FIRST.replace("pchs_avg_pric", "missing"))) {
+            kis.reply(bad);
+            mvc.perform(get(path).session(browser)).andExpect(status().isBadGateway())
+                    .andExpect(jsonPath("$.code").value("BAD_GATEWAY")).andExpect(jsonPath("$.data").doesNotExist());
+        }
+    }
+
+    @Test void targetAverageRejectsInvalidInputsBeforeReadingTheBalance() throws Exception {
+        String path = API + "/" + link() + "/target-average";
+        var browser = session(member);
+        kis.reset();
+        mvc.perform(get(path).session(browser).param("symbol", "005930")).andExpect(status().isBadRequest());
+        mvc.perform(get(path).session(browser).param("symbol", "bad").param("targetAveragePriceKrw", "90000"))
+                .andExpect(status().isBadRequest());
+        for (String bad : List.of("", "0", "-1", "NaN", "1e10000000", "12345678901234567", "1.000000001")) {
+            mvc.perform(get(path).session(browser).param("symbol", "005930").param("targetAveragePriceKrw", bad))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BAD_REQUEST"));
+        }
+        for (String bad : List.of("", "0", "-1", "123.5", "abc")) {
+            mvc.perform(get(path).session(browser).param("symbol", "005930").param("targetAveragePriceKrw", "90000")
+                            .param("assumedPriceKrw", bad))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BAD_REQUEST"));
+        }
+        assertTrue(kis.requests.isEmpty());
+    }
+
+    @Test void targetAverageRequiresAnOwnedActiveAccount() throws Exception {
+        long id = link();
+        String path = API + "/" + id + "/target-average?symbol=005930&targetAveragePriceKrw=90000";
+        kis.reset();
+        mvc.perform(get(path)).andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("UNAUTHORIZED"));
+        mvc.perform(get(path).session(session(member(false)))).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("CONSENT_REQUIRED"));
+        mvc.perform(get(path).session(session(member(true))).param("userId", Long.toString(member.userId())))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("NOT_FOUND"));
+        accounts.disconnect(member.userId(), id);
+        mvc.perform(get(path).session(session(member))).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+        assertTrue(kis.requests.isEmpty());
+    }
+
     @Test void capacityAndOrderHistoryRequireOwnedActiveAccount() throws Exception {
         long id = link();
         var other = member(true);

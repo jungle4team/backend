@@ -39,6 +39,12 @@ class AccountOpenApi {
                 error(reference.getGet(), "404", "본인의 단일 활성 계좌와 일치하지 않음");
             }
             var accounts = api.getPaths().get("/api/accounts");
+            var target = api.getPaths().get("/api/accounts/{accountId}/target-average");
+            if (target != null && target.getGet() != null) {
+                upstream(target.getGet());
+                error(target.getGet(), "400", "잘못된 계좌 ID, 종목 코드, 목표 평단 또는 가정 매수가");
+                error(target.getGet(), "404", "본인의 활성 실전계좌 또는 보유 종목을 찾을 수 없음");
+            }
             if (accounts != null && accounts.getGet() != null) {
                 protectedOperation(accounts.getGet());
             }
