@@ -5,6 +5,7 @@ import com.stock.api.market.KisStockMaster.StockType;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +44,31 @@ public class StockCatalog {
             ids.put(rs.getString(1), rs.getLong(2));
         });
         return ids;
+    }
+
+    /** 시장을 모르는 잔고 종목은 활성 후보가 하나일 때만 분류한다. ETF는 현재 상장 정보까지 일치해야 한다. */
+    public Map<String, Sector> findHoldingSectors(Collection<String> symbols) {
+        if (symbols.isEmpty()) return Map.of();
+        var sectors = new HashMap<String, Sector>();
+        jdbc.query("""
+                WITH unique_stocks AS (
+                    SELECT min(id) AS id FROM stocks
+                    WHERE is_active AND symbol IN (:symbols)
+                    GROUP BY symbol HAVING count(*) = 1
+                )
+                SELECT s.symbol, c.code, c.name, coalesce(s.sector_source_symbol, s.symbol) AS source_symbol,
+                       coalesce(s.sector_basis, e.basis) AS basis, coalesce(e.needs_review, s.sector_needs_review) AS review,
+                       coalesce(s.sector_as_of, e.as_of) AS as_of
+                FROM unique_stocks u JOIN stocks s ON s.id = u.id
+                LEFT JOIN etf_profiles e ON s.stock_type = 'ETF' AND e.stock_id = s.id
+                    AND e.isin = s.isin AND e.listing_name = s.name
+                JOIN sectors c ON c.id = coalesce(s.sector_id, e.sector_id)
+                """, Map.of("symbols", symbols), rs -> {
+            sectors.put(rs.getString("symbol"), new Sector(rs.getString("code"), rs.getString("name"),
+                    rs.getString("source_symbol"), rs.getString("basis"), rs.getBoolean("review"),
+                    rs.getObject("as_of", LocalDate.class)));
+        });
+        return Map.copyOf(sectors);
     }
 
     public List<Stock> search(String query, int limit) {

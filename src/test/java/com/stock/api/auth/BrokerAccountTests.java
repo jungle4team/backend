@@ -585,6 +585,126 @@ class BrokerAccountTests {
                 .andExpect(jsonPath("$.data").doesNotExist());
     }
 
+    private MockHttpServletRequestBuilder simulation(long id, String body) {
+        return post(API + "/" + id + "/portfolio/simulations").session(session(member))
+                .header("X-CSRF-TOKEN", member.csrfToken()).contentType("application/json").content(body);
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void portfolioCombinesTheCurrentCatalogAndOneBalancePerRequest() throws Exception {
+        for (String table : List.of("sectors", "stocks", "etf_profiles"))
+            db.execute("CREATE TEMP TABLE " + table + " (LIKE " + table + " INCLUDING ALL) ON COMMIT DROP");
+        db.update("INSERT INTO sectors(code, name) VALUES ('SEMICONDUCTOR', '반도체')");
+        db.update("""
+                INSERT INTO stocks(market, symbol, isin, name, stock_type, sector_id, sector_source_symbol,
+                    sector_basis, sector_as_of)
+                SELECT 'KOSPI', '005930', 'KR7005930003', '삼성전자', 'COMMON', id, '005930', 'KRX', date '2026-12-21'
+                FROM sectors WHERE code = 'SEMICONDUCTOR'
+                """);
+        long id = link();
+        kis.reset();
+        kis.reply(FIRST);
+        mvc.perform(get(API + "/" + id + "/portfolio").session(session(member)))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.accountId").value(id))
+                .andExpect(jsonPath("$.data.environment").value("REAL"))
+                .andExpect(jsonPath("$.data.cashBasis").value("D2_ESTIMATED_DEPOSIT"))
+                .andExpect(jsonPath("$.data.before.cashKrw").value(91000))
+                .andExpect(jsonPath("$.data.before.cashWeightPct").value(11.02))
+                .andExpect(jsonPath("$.data.before.positions[0].weightPct").value(88.98))
+                .andExpect(jsonPath("$.data.before.positions[0].sectorAsOf").value("2026-12-21"))
+                .andExpect(jsonPath("$.data.before.positions[0].quoteAsOf").value(nullValue()))
+                .andExpect(jsonPath("$.data.before.sectors[0].sectorName").value("반도체"))
+                .andExpect(jsonPath("$.data.before.sectors[0].exceedsLimit").value(nullValue()))
+                .andExpect(jsonPath("$.data.scenarios").isEmpty());
+
+        kis.reply(FIRST);
+        mvc.perform(simulation(id, """
+                {"sectorLimitPct":90,"scenarios":[
+                    {"changes":[{"symbol":"005930","delta":2}]},
+                    {"changes":[{"symbol":"005930","delta":1}]},
+                    {"changes":[{"symbol":"000660","delta":2}]}]}
+                """)).andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.fetchedAt").isString())
+                .andExpect(jsonPath("$.data.status").value("OK"))
+                .andExpect(jsonPath("$.data.before.sectors[0].exceedsLimit").value(false))
+                .andExpect(jsonPath("$.data.scenarios[0].status").value("INSUFFICIENT_CASH"))
+                .andExpect(jsonPath("$.data.scenarios[0].after").value(nullValue()))
+                .andExpect(jsonPath("$.data.scenarios[1].purchaseAmountKrw").value(73500))
+                .andExpect(jsonPath("$.data.scenarios[1].after.positions[0].quantity").value(11))
+                .andExpect(jsonPath("$.data.scenarios[1].after.cashKrw").value(17500))
+                .andExpect(jsonPath("$.data.scenarios[1].after.sectors[0].weightPct").value(97.88))
+                .andExpect(jsonPath("$.data.scenarios[1].after.sectors[0].exceedsLimit").value(true))
+                .andExpect(jsonPath("$.data.scenarios[2].status").value("NOT_HELD"));
+        kis.reply(FIRST.replace("\"91000\"", "\"90000\""));
+        mvc.perform(simulation(id, """
+                {"changes":[{"symbol":"005930","delta":1}]}
+                """)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.before.unreconciledAmountKrw").value(1000))
+                .andExpect(jsonPath("$.data.scenarios[0].after.unreconciledAmountKrw").value(1000))
+                .andExpect(jsonPath("$.data.scenarios[0].after.totalAssetsKrw").value(826000));
+        assertEquals(3, kis.requests.size());
+        assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ") && r.contains("/inquire-balance?")));
+    }
+
+    @Test void portfolioRequiresConsentOwnershipAndCsrfBeforeCallingKis() throws Exception {
+        long id = link();
+        String path = API + "/" + id + "/portfolio";
+        String body = "{\"changes\":[{\"symbol\":\"005930\",\"delta\":1}]}";
+        kis.reset();
+        mvc.perform(get(path)).andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("UNAUTHORIZED"));
+        mvc.perform(get(path).session(session(member(false)))).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("CONSENT_REQUIRED"));
+        mvc.perform(post(path + "/simulations").session(session(member)).contentType("application/json").content(body))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("CSRF_INVALID"));
+        var other = member(true);
+        mvc.perform(post(path + "/simulations").session(session(other)).header("X-CSRF-TOKEN", other.csrfToken())
+                        .contentType("application/json").content(body).param("userId", Long.toString(member.userId())))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("NOT_FOUND"));
+        accounts.disconnect(member.userId(), id);
+        mvc.perform(simulation(id, body)).andExpect(status().isNotFound());
+        mvc.perform(get(path).session(session(member))).andExpect(status().isNotFound());
+        assertTrue(kis.requests.isEmpty());
+    }
+
+    @Test void portfolioRejectsMalformedOrDuplicateChangesBeforeCallingKis() throws Exception {
+        long id = link();
+        kis.reset();
+        String item = "{\"symbol\":\"005930\",\"delta\":1}";
+        String scenario = "{\"changes\":[" + item + "]}";
+        for (String body : List.of("{}", "{\"scenarios\":[]}", "{\"changes\":[null]}", "{\"changes\":[]}",
+                "{\"scenarios\":[" + String.join(",", Collections.nCopies(11, scenario)) + "]}",
+                "{\"changes\":[" + String.join(",", Collections.nCopies(101, item)) + "]}",
+                "{\"scenarios\":[null]}", "{\"changes\":[{\"symbol\":\"005930\"}]}",
+                "{\"changes\":[" + item + "," + item + "]}",
+                "{\"changes\":[" + item + "],\"scenarios\":[]}",
+                "{\"changes\":[" + item + "],\"sectorLimitPct\":101}",
+                "{\"changes\":[{\"symbol\":\"abc\",\"delta\":1}]}",
+                "{\"changes\":[{\"symbol\":\"005930\",\"delta\":-1}]}",
+                "{\"changes\":[{\"symbol\":\"005930\",\"delta\":0.5}]}",
+                "{\"changes\":[{\"symbol\":\"005930\",\"delta\":9223372036854775808}]}")) {
+            mvc.perform(simulation(id, body)).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("BAD_REQUEST"));
+        }
+        mvc.perform(get(API + "/" + id + "/portfolio?sectorLimitPct=-1").session(session(member)))
+                .andExpect(status().isBadRequest());
+        assertTrue(kis.requests.isEmpty());
+    }
+
+    @Test void portfolioKeepsAnEmptyAccountDistinctFromAnUpstreamFailure() throws Exception {
+        String path = API + "/" + link() + "/portfolio";
+        kis.reply(EMPTY);
+        mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("NON_POSITIVE_ASSETS"))
+                .andExpect(jsonPath("$.data.before.cashWeightPct").value(nullValue()))
+                .andExpect(jsonPath("$.data.before.positions").isEmpty())
+                .andExpect(jsonPath("$.data.before.sectors").isEmpty());
+        kis.reply(FIRST.replace("tot_evlu_amt", "missing"));
+        mvc.perform(get(path).session(session(member))).andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.code").value("BAD_GATEWAY")).andExpect(jsonPath("$.data").doesNotExist());
+    }
+
     @Test void targetAverageUsesOnlyTheOwnedBalanceAndNeverSendsAnOrder() throws Exception {
         long id = link();
         String path = API + "/" + id + "/target-average";

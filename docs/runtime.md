@@ -62,6 +62,7 @@ public ApiResponse<HealthResponse> health() {
 | --- | --- | --- |
 | 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류, 가입 약관 버전·동의·프로필 오류, 잘못된 종목 검색어·필터·limit·offset, 주문 가능량 조회의 잘못된 종목 코드·지정가 |
 | 400 | BAD_REQUEST | [목표 평단](accounts.md#목표-평단-계산) 조회 시 잘못된 계좌 ID·종목 코드, 목표 평단 누락, 양수가 아닌 단가, 허용 자릿수 초과, 소수 매수가 또는 빈 매수가 |
+| 400 | BAD_REQUEST | [포트폴리오](portfolio.md) 조회·가정 계산의 잘못된 계좌 ID나 업종 상한, 비어 있거나 중복된 요청 형식, 가정·종목 개수 초과, 같은 가정의 중복 종목, 종목 코드 또는 추가 주수 오류 |
 | 400 | VALIDATION_FAILED | 요청 DTO 검증 실패 시 MethodArgumentNotValidException. 계좌 연결 시 environment가 REAL이 아닌 경우 포함 |
 | 401 | UNAUTHORIZED | 내 상태·가입·로그아웃·계좌 요청에서 세션이 없거나 회원이 삭제·탈퇴한 경우. 구글 세션의 동의 상태가 DB의 가입 상태와 다를 때도 해당 세션을 무효화하고 재로그인을 요구한다 |
 | 403 | CONSENT_REQUIRED | 계좌 요청에 필요한 필수 약관 동의 누락 |

@@ -95,6 +95,24 @@ class OpenApiTests {
     }
 
     @Test
+    void portfolioDocumentation(@Autowired MockMvc mvc) throws Exception {
+        String current = "$.paths['/api/accounts/{accountId}/portfolio'].get";
+        String simulation = "$.paths['/api/accounts/{accountId}/portfolio/simulations'].post";
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(simulation + ".parameters[?(@.name == 'X-CSRF-TOKEN' && @.required == true)]").isNotEmpty())
+                .andExpect(jsonPath(simulation + ".responses['415']").exists())
+                .andExpect(jsonPath("$.components.schemas.PortfolioRequest.properties.scenarios").exists())
+                .andExpect(jsonPath("$.components.schemas.PurchaseChange.properties.delta.type").value("integer"))
+                .andExpect(jsonPath("$.components.schemas.PortfolioWeights.properties.cashWeightPct").exists())
+                .andExpect(jsonPath("$.components.schemas.SectorWeight.properties.exceedsLimit").exists())
+                .andExpect(jsonPath("$.components.schemas.PurchaseResult.properties.after").exists());
+        for (String path : new String[]{current, simulation}) {
+            for (int code : new int[]{200, 400, 401, 403, 404, 500, 502, 503, 504})
+                result.andExpect(jsonPath(path + ".responses['" + code + "'].content").exists());
+        }
+    }
+
+    @Test
     void targetAverageDocumentation(@Autowired MockMvc mvc) throws Exception {
         String path = "$.paths['/api/accounts/{accountId}/target-average']";
         String fields = "$.components.schemas.TargetAverageResponse.properties";

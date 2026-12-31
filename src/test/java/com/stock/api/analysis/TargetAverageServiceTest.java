@@ -91,7 +91,7 @@ class TargetAverageServiceTest {
         var large = new Position(holding.name(), Long.MAX_VALUE, holding.averagePriceKrw(),
                 null, null, holding.quote());
         var snapshot = new AccountSnapshot(null, "SAMPLE", SAMPLE.fetchedAt(), null, null,
-                null, null, Map.of(SYMBOL, large));
+                null, null, null, Map.of(SYMBOL, large));
         var result = calculate(snapshot, SYMBOL, new BigDecimal("80000.00000001"), null);
         assertTrue(result.requiredQuantity().compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0);
         assertMinimal(result);

@@ -13,7 +13,7 @@ import java.util.stream.Collectors;
 public record AccountSnapshot(Long accountId, String environment, Instant fetchedAt,
                               BigDecimal totalAssetsKrw, BigDecimal holdingsValueKrw,
                               BigDecimal depositKrw, BigDecimal d2EstimatedDepositKrw,
-                              Map<String, Position> positions) {
+                              BigDecimal virtualAvailableCashKrw, Map<String, Position> positions) {
     public AccountSnapshot {
         positions = Map.copyOf(positions);
     }
@@ -31,7 +31,7 @@ public record AccountSnapshot(Long accountId, String environment, Instant fetche
                 h -> new Position(h.name(), h.quantity(), h.averagePriceKrw(), h.evaluationAmountKrw(), null,
                         new Quote(h.currentPriceKrw(), h.dayChangePct(), null, null, null, balance.fetchedAt()))));
         return new AccountSnapshot(balance.accountId(), balance.environment(), balance.fetchedAt(), balance.totalAssetsKrw(),
-                balance.holdingsValueKrw(), balance.depositKrw(), balance.d2EstimatedDepositKrw(), positions);
+                balance.holdingsValueKrw(), balance.depositKrw(), balance.d2EstimatedDepositKrw(), null, positions);
     }
 
     /** 가상 잔고에는 예약분도 포함한다. 같은 시점의 가격이 하나라도 없으면 전체 평가액은 미확인이다. */
@@ -54,6 +54,6 @@ public record AccountSnapshot(Long accountId, String environment, Instant fetche
                     value, null, quote));
         }
         return new AccountSnapshot(null, "VIRTUAL", at, holdings == null ? null : cash.add(holdings),
-                holdings, cash, null, positions);
+                holdings, cash, null, BigDecimal.valueOf(balance.availableCash()), positions);
     }
 }

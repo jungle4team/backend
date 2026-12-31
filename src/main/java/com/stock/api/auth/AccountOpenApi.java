@@ -38,6 +38,21 @@ class AccountOpenApi {
                 error(reference.getGet(), "400", "계좌, 종목, 매매 방향, 거래소 선택 또는 수량 오류");
                 error(reference.getGet(), "404", "본인의 단일 활성 계좌와 일치하지 않음");
             }
+            var portfolio = api.getPaths().get("/api/accounts/{accountId}/portfolio");
+            if (portfolio != null && portfolio.getGet() != null) {
+                upstream(portfolio.getGet());
+                error(portfolio.getGet(), "400", "잘못된 계좌 ID 또는 업종 상한");
+                error(portfolio.getGet(), "404", "본인의 활성 실전계좌를 찾을 수 없음");
+            }
+            var simulation = api.getPaths().get("/api/accounts/{accountId}/portfolio/simulations");
+            if (simulation != null && simulation.getPost() != null) {
+                var post = simulation.getPost();
+                upstream(post);
+                error(post, "400", "잘못된 계좌 ID, 업종 상한, 가정 목록, 종목 코드 또는 추가 주수");
+                error(post, "403", "CONSENT_REQUIRED, CSRF_INVALID 또는 KIS_AUTH_FAILED");
+                error(post, "404", "본인의 활성 실전계좌를 찾을 수 없음");
+                error(post, "415", "지원하지 않는 요청 형식");
+            }
             var accounts = api.getPaths().get("/api/accounts");
             var target = api.getPaths().get("/api/accounts/{accountId}/target-average");
             if (target != null && target.getGet() != null) {

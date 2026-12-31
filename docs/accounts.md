@@ -47,6 +47,8 @@ java scripts/SetupKisKeys.java
 | GET `/api/accounts` | 200 | 본인 활성 실전계좌 목록을 반환한다. 없으면 `{"data":[]}`이다. |
 | GET `/api/accounts/{accountId}/balance` | 200 | 예수금, D+2 추정 예수금, 총자산과 종목별 평가금액·비중을 조회한다. |
 | GET `/api/accounts/{accountId}/target-average` | 200 | [목표 평단](#목표-평단-계산)에 필요한 최소 추가 매수 수량과 금액을 계산한다. |
+| GET `/api/accounts/{accountId}/portfolio` | 200 | [포트폴리오](portfolio.md)의 총자산 대비 종목·업종·현금 비중을 조회한다. |
+| POST `/api/accounts/{accountId}/portfolio/simulations` | 200 | [추가 매수 가정](portfolio.md#추가-매수-가정)별로 한 번 읽은 잔고에서 출발해 비중 변화를 비교한다. 주문과 이력을 생성하지 않는다. |
 | GET `/api/accounts/{accountId}/orders/today` | 200 | 한국 시간으로 오늘의 국내주식 주문과 누적 체결 내역을 조회한다. |
 | GET `/api/accounts/{accountId}/order-capacity?symbol=005930` | 200 | 매수 가능 금액·수량과 매도 가능 수량을 조회한다. 추가 쿼리 `limitPriceKrw`는 선택이다. |
 
