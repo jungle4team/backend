@@ -4,7 +4,9 @@ import com.stock.api.kis.KisOrderHistory;
 import com.stock.api.kis.KisOrderHistory.Entry;
 import com.stock.api.kis.KisOrderHistory.OrderVenue;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import org.springframework.context.annotation.Profile;
@@ -19,12 +21,16 @@ class OrderHistoryLinks {
     private record Local(UUID id, UUID clientId, String symbol, String side, String venue, long quantity,
                          BigDecimal limit, String original, String kind, String state, Long remaining,
                          boolean pendingChange) {
+        boolean matches(Entry row) {
+            return row.venue() != null && venue.equals(row.venue().name()) && symbol.equals(row.symbol())
+                    && side.equals(row.side().name()) && quantity == row.quantity()
+                    && Objects.equals(original, row.originalOrderNo())
+                    && (limit == null || limit.compareTo(row.orderPriceKrw()) == 0)
+                    && (!"MARKET".equals(kind) || row.orderPriceKrw().signum() == 0);
+        }
+
         Entry attach(Entry row) {
-            if (row.venue() == null || !venue.equals(row.venue().name()) || !symbol.equals(row.symbol())
-                    || !side.equals(row.side().name()) || quantity != row.quantity()
-                    || !Objects.equals(original, row.originalOrderNo())
-                    || (limit != null && limit.compareTo(row.orderPriceKrw()) != 0)
-                    || ("MARKET".equals(kind) && row.orderPriceKrw().signum() != 0)) return row;
+            if (!matches(row)) return row;
 
             // Even an accepted change may not yet be reflected by KIS. Do not offer a second
             // change until it is clear which order holds the remaining shares.
@@ -39,6 +45,33 @@ class OrderHistoryLinks {
     }
 
     private final JdbcTemplate db;
+
+    /** Historical receipts can repeat on other days. This path never reconciles or offers cancellation. */
+    List<Entry> attachPeriod(long user, long account, LocalDate from, LocalDate to, List<Entry> rows) {
+        if (rows.isEmpty()) return List.of();
+        record DatedReceipt(LocalDate day, String branch, String number) {}
+        var mapped = new HashMap<DatedReceipt, Local>();
+        db.query("""
+                SELECT o.trading_day, o.broker_branch, o.broker_order_no, o.id, o.client_order_id,
+                       o.symbol, o.side, o.venue, o.quantity, o.limit_price, o.action_kind, o.state,
+                       p.broker_order_no AS original
+                FROM live_orders o LEFT JOIN live_orders p ON p.id=o.original_id
+                WHERE o.user_id=? AND o.account_id=? AND o.trading_day BETWEEN ? AND ?
+                  AND o.broker_order_no IS NOT NULL
+                  AND o.state IN ('OPEN','PARTIALLY_FILLED','FILLED','CANCELED','REJECTED')
+                """, rs -> {
+            var key = new DatedReceipt(rs.getObject("trading_day", LocalDate.class),
+                    rs.getString("broker_branch"), rs.getString("broker_order_no"));
+            mapped.put(key, new Local(rs.getObject("id", UUID.class), rs.getObject("client_order_id", UUID.class),
+                    rs.getString("symbol"), rs.getString("side"), rs.getString("venue"), rs.getLong("quantity"),
+                    rs.getBigDecimal("limit_price"), rs.getString("original"), rs.getString("action_kind"),
+                    rs.getString("state"), null, false));
+        }, user, account, from, to);
+        return rows.stream().map(row -> {
+            var local = mapped.get(new DatedReceipt(row.orderedAt().toLocalDate(), row.branch(), row.orderNo()));
+            return local == null || !local.matches(row) ? row : row.linked(local.id(), local.clientId(), false);
+        }).toList();
+    }
 
     OrderHistoryLinks(JdbcTemplate db) {
         this.db = db;
