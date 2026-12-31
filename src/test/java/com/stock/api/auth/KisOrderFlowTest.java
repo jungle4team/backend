@@ -1197,11 +1197,11 @@ class KisOrderFlowTest {
     private static final String PORTFOLIO = """
             {"rt_cd":"0","output1":[
               {"pdno":"0001A0","prdt_name":"A","hldg_qty":"5","pchs_avg_pric":"70000","prpr":"70000",
-               "fltt_rt":"0","evlu_pfls_amt":"0","evlu_pfls_rt":"0","evlu_amt":"350000"},
+               "pchs_amt":"350000","fltt_rt":"0","evlu_pfls_amt":"0","evlu_pfls_rt":"0","evlu_amt":"350000"},
               {"pdno":"005930","prdt_name":"B","hldg_qty":"1","pchs_avg_pric":"100000","prpr":"100000",
-               "fltt_rt":"0","evlu_pfls_amt":"0","evlu_pfls_rt":"0","evlu_amt":"100000"}],
+               "pchs_amt":"100000","fltt_rt":"0","evlu_pfls_amt":"0","evlu_pfls_rt":"0","evlu_amt":"100000"}],
              "output2":[{"dnca_tot_amt":"550000","prvs_rcdl_excc_amt":"550000","tot_evlu_amt":"1000000",
-               "evlu_amt_smtl_amt":"450000","evlu_pfls_smtl_amt":"0"}]}
+               "nass_amt":"1000000","pchs_amt_smtl_amt":"450000","evlu_amt_smtl_amt":"450000","evlu_pfls_smtl_amt":"0"}]}
             """;
 
     @org.junit.jupiter.params.ParameterizedTest

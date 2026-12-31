@@ -157,6 +157,8 @@ final class KisReadSession {
         var deposit = decimal(first, "dnca_tot_amt");
         var d2EstimatedDeposit = decimal(first, "prvs_rcdl_excc_amt");
         var totalAssets = decimal(first, "tot_evlu_amt");
+        var netAssets = missing(first, "nass_amt") ? null : decimal(first, "nass_amt");
+        var totalPurchaseAmount = decimal(first, "pchs_amt_smtl_amt");
         var holdingsValue = decimal(first, "evlu_amt_smtl_amt");
         var evaluationPnl = decimal(first, "evlu_pfls_smtl_amt");
         for (int page = 1; ; page++) {
@@ -175,14 +177,15 @@ final class KisReadSession {
                 var weight = totalAssets.signum() <= 0 ? null
                         : amount.movePointRight(2).divide(totalAssets, 2, RoundingMode.HALF_UP);
                 var holding = new Holding(symbol, required(row, "prdt_name"), quantity,
-                        decimal(row, "pchs_avg_pric"), decimal(row, "prpr"), decimal(row, "fltt_rt"),
+                        decimal(row, "pchs_avg_pric"), decimal(row, "pchs_amt"),
+                        decimal(row, "prpr"), decimal(row, "fltt_rt"),
                         decimal(row, "evlu_pfls_amt"), decimal(row, "evlu_pfls_rt"), amount, weight);
                 if (positions.putIfAbsent(symbol, holding) != null) throw invalid();
             }
             var cursor = nextCursor(result, cursors);
             if (cursor == null) {
-                return new Balance(Instant.now(), deposit, d2EstimatedDeposit, totalAssets, holdingsValue,
-                        evaluationPnl, List.copyOf(positions.values()));
+                return new Balance(Instant.now(), deposit, d2EstimatedDeposit, totalAssets, netAssets,
+                        totalPurchaseAmount, holdingsValue, evaluationPnl, List.copyOf(positions.values()));
             }
             if (page == 100) throw invalid();
             result = gateway.balance(input, token, cursor.fk(), cursor.nk(), true);
