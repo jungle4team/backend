@@ -13,12 +13,24 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 @Profile("local & !prod & !demo")
 public class KisAccountResolver {
+    public record Binding(long userId, long accountId) {}
     public record Authorized(KisVault.Owner owner, KisVault.Sealed sealed) {}
 
     private final JdbcTemplate jdbc;
 
     KisAccountResolver(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
+    }
+
+    /** 예약 조회 대상만 반환한다. 실제 조회 시에는 소유권과 연결 상태를 다시 확인한다. */
+    public List<Binding> activeBindings() {
+        return jdbc.query("""
+                SELECT a.user_id, a.id FROM broker_accounts a
+                JOIN users u ON u.id = a.user_id AND u.status = 'ACTIVE'
+                JOIN broker_account_credentials c ON c.broker_account_id = a.id
+                WHERE a.broker = 'KIS' AND NOT a.is_mock AND a.disconnected_at IS NULL
+                ORDER BY a.id
+                """, (rs, i) -> new Binding(rs.getLong(1), rs.getLong(2)));
     }
 
     /** Ambiguous ownership is rejected until a server-side default account is configured. */

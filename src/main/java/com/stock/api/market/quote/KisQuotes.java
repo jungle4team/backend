@@ -77,7 +77,10 @@ public record KisQuotes(Transport client, String symbol, Venue venue, KrxCalenda
     }
 
     private JsonNode request(Endpoint endpoint, Map<String, String> query) {
-        var response = client.get(endpoint, query);
+        return checked(client.get(endpoint, query));
+    }
+
+    private static JsonNode checked(JsonNode response) {
         if (!"0".equals(response.path("rt_cd").asString(""))) {
             throw new IllegalStateException("KIS rejected quote");
         }
@@ -202,8 +205,12 @@ public record KisQuotes(Transport client, String symbol, Venue venue, KrxCalenda
 
     @Override public MarketCalendar calendar() {
         if (venue != Venue.KRX) throw new IllegalArgumentException("Unsupported calendar market");
-        return exchangeCalendar.lookup(now(), date -> request(Endpoint.HOLIDAY,
-                Map.of("BASS_DT", date.format(BASIC_ISO_DATE), "CTX_AREA_FK", "", "CTX_AREA_NK", ""))
+        return calendar(client, exchangeCalendar, now());
+    }
+
+    static MarketCalendar calendar(Transport client, KrxCalendar calendar, OffsetDateTime now) {
+        return calendar.lookup(now, date -> checked(client.get(Endpoint.HOLIDAY,
+                Map.of("BASS_DT", date.format(BASIC_ISO_DATE), "CTX_AREA_FK", "", "CTX_AREA_NK", "")))
                 .required("output"));
     }
 

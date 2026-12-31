@@ -5,6 +5,8 @@ import com.stock.api.kis.KisReadRequest;
 import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.model.StockSymbol;
 import java.time.Clock;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.Map;
 import java.util.stream.Collectors;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -21,18 +23,22 @@ public final class KisQuoteSource {
     @FunctionalInterface public interface Reads {
         JsonNode quote(KisReadRequest.QuotePage page);
     }
-    private final Reads reads;
+    private final KisQuotes.Transport transport;
     private final KrxCalendar calendar;
 
     public KisQuoteSource(Reads reads, KrxSessions sessions) {
-        this.reads = reads;
+        this.transport = (endpoint, query) -> reads.quote(new KisReadRequest.QuotePage(endpoint, query));
         this.calendar = new KrxCalendar(sessions.sessions().entrySet().stream()
                 .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().open())));
     }
 
     public QuoteClientProvider.Client bind(String symbol, Venue venue, Clock clock) {
         if (!StockSymbol.valid(symbol)) throw new IllegalArgumentException();
-        return new KisQuotes((endpoint, query) -> reads.quote(
-                new KisReadRequest.QuotePage(endpoint, query)), symbol, venue, calendar, clock);
+        return new KisQuotes(transport, symbol, venue, calendar, clock);
+    }
+
+    public QuoteController.MarketCalendar krxCalendar(Clock clock) {
+        return KisQuotes.calendar(transport, calendar,
+                OffsetDateTime.ofInstant(clock.instant(), ZoneId.of("Asia/Seoul")));
     }
 }
