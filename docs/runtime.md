@@ -61,6 +61,7 @@ public ApiResponse<HealthResponse> health() {
 | 상태 | code | 발생 예 |
 | --- | --- | --- |
 | 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류, 가입 약관 버전·동의·프로필 오류, 잘못된 종목 검색어·필터·limit·offset, 주문 가능량 조회의 잘못된 종목 코드·지정가 |
+| 400 | BAD_REQUEST | [보유 종목 조건검색](holding-screen.md)의 잘못된 계좌 ID, 조건 누락, 알 수 없는 항목, 비교 방식·숫자·범위·다음 조회 기준 오류 |
 | 400 | BAD_REQUEST | [목표 평단](accounts.md#목표-평단-계산) 조회 시 잘못된 계좌 ID·종목 코드, 목표 평단 누락, 양수가 아닌 단가, 허용 자릿수 초과, 소수 매수가 또는 빈 매수가 |
 | 400 | BAD_REQUEST | [포트폴리오](portfolio.md) 조회·가정 계산의 잘못된 계좌 ID나 업종 상한, 비어 있거나 중복된 요청 형식, 가정·종목 개수 초과, 같은 가정의 중복 종목, 종목 코드 또는 추가 주수 오류 |
 | 400 | VALIDATION_FAILED | 요청 DTO 검증 실패 시 MethodArgumentNotValidException. 계좌 연결 시 environment가 REAL이 아닌 경우 포함 |
@@ -90,6 +91,7 @@ public ApiResponse<HealthResponse> health() {
 | 409 | VI_UNCONFIRMED | 같은 시장가 요청에서 당일 VI 이력이 비었거나(`output=[]`) 조회 실패·불완전한 응답 등으로 해제를 확인하지 못해 전송 차단. [주문 화면 처리](live-order-preview.md#프론트-연동-시-시장가-제한) |
 | 415 | UNSUPPORTED_MEDIA_TYPE | 요청 Content-Type 오류 |
 | 500 | INTERNAL_SERVER_ERROR | 처리하지 못한 서버 오류, 저장 키 누락·복호화 검증 실패 |
+| 502 | BAD_GATEWAY | [보유 종목 조건검색](holding-screen.md) 중 보유 코드 형식 오류, 시세 종목·시장·가격 기준 불일치, 시총 환산 범위 초과 또는 잘못된 현재가·누적 거래대금·시각 형식 |
 | 502 | BAD_GATEWAY | 목표 평단 계산 대상의 잔고 평균 매입단가가 0 이하이거나 필수 잔고 값이 누락됨 |
 | 502 | BAD_GATEWAY | 한투 통신·업무 실패, 필수 응답 누락 또는 형식 오류(예수금·D+2 추정 예수금·총평가금액·매입금액 합계·종목별 매입금액 포함), 순자산금액 형식 오류(누락·null·공백 허용), 현재가 응답의 종목코드 누락·공백·불일치, 당일 주문 날짜 불일치·중복 주문번호, 매매 가능량 응답의 종목 불일치·잘못된 수량, 반복 커서, 무효·만료 토큰으로 재시도 후 재거부 |
 | 503 | SERVICE_UNAVAILABLE | 종목 검색의 최초 적재 전(활성 종목 없음), 한투 호출량 제한, 토큰 재시도 대기 중 유효 토큰 없음, 서비스 일시 중단 |

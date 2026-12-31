@@ -46,6 +46,7 @@ java scripts/SetupKisKeys.java
 | POST `/api/accounts` | 201 또는 200 | 토큰과 전체 잔고 조회를 검증한다. 같은 계좌를 다시 연결하면 ID를 유지하고 인증 정보를 갱신한다. |
 | GET `/api/accounts` | 200 | 본인 활성 실전계좌 목록을 반환한다. 없으면 `{"data":[]}`이다. |
 | GET `/api/accounts/{accountId}/balance` | 200 | 예수금, D+2 추정 예수금, 총자산과 종목별 평가금액·비중을 조회한다. |
+| GET `/api/accounts/{accountId}/holdings/screen` | 200 | [보유 종목 조건검색](holding-screen.md)으로 시가총액·등락률·거래대금 조건에 맞는 종목과 시세 시각을 조회한다. |
 | GET `/api/accounts/{accountId}/target-average` | 200 | [목표 평단](#목표-평단-계산)에 필요한 최소 추가 매수 수량과 금액을 계산한다. |
 | GET `/api/accounts/{accountId}/portfolio` | 200 | [포트폴리오](portfolio.md)의 총자산 대비 종목·업종·현금 비중을 조회한다. |
 | POST `/api/accounts/{accountId}/portfolio/simulations` | 200 | [추가 매수 가정](portfolio.md#추가-매수-가정)별로 한 번 읽은 잔고에서 출발해 비중 변화를 비교한다. 주문과 이력을 생성하지 않는다. |

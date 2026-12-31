@@ -84,7 +84,7 @@ class OpenApiTests {
 
     @Test
     void readOnlyAccountPaths(@Autowired MockMvc mvc) throws Exception {
-        for (String suffix : new String[]{"orders/today", "order-capacity"}) {
+        for (String suffix : new String[]{"orders/today", "order-capacity", "holdings/screen"}) {
             String path = "$.paths['/api/accounts/{accountId}/" + suffix + "']";
             var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
                     .andExpect(jsonPath(path + ".post").doesNotExist());
@@ -92,6 +92,19 @@ class OpenApiTests {
                 result.andExpect(jsonPath(path + ".get.responses['" + code + "']").exists());
             }
         }
+    }
+
+    @Test
+    void holdingScreenDocumentation(@Autowired MockMvc mvc) throws Exception {
+        String path = "$.paths['/api/accounts/{accountId}/holdings/screen'].get.parameters";
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(path + ".length()").value(5))
+                .andExpect(jsonPath("$.components.schemas.HoldingScreenResponse.properties.nextAfterSymbol").exists())
+                .andExpect(jsonPath("$.components.schemas.ScreenedHolding.properties.quoteAsOf").exists())
+                .andExpect(jsonPath("$.components.schemas.ScreenedHolding.properties.quoteFetchedAt").exists())
+                .andExpect(jsonPath("$.components.schemas.UnavailableHolding.properties.missingFields").exists());
+        for (String name : new String[]{"marketCapKrw", "dayChangePct", "tradingValueKrw", "afterSymbol"})
+            result.andExpect(jsonPath(path + "[?(@.name == '" + name + "')]").isNotEmpty());
     }
 
     @Test

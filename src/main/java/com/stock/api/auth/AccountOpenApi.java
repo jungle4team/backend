@@ -38,6 +38,12 @@ class AccountOpenApi {
                 error(reference.getGet(), "400", "계좌, 종목, 매매 방향, 거래소 선택 또는 수량 오류");
                 error(reference.getGet(), "404", "본인의 단일 활성 계좌와 일치하지 않음");
             }
+            var screen = api.getPaths().get("/api/accounts/{accountId}/holdings/screen");
+            if (screen != null && screen.getGet() != null) {
+                upstream(screen.getGet());
+                error(screen.getGet(), "400", "잘못된 계좌 ID, 조건 누락, 항목·연산자·값·범위 또는 다음 조회 기준 오류");
+                error(screen.getGet(), "404", "본인의 활성 실전계좌를 찾을 수 없음");
+            }
             var portfolio = api.getPaths().get("/api/accounts/{accountId}/portfolio");
             if (portfolio != null && portfolio.getGet() != null) {
                 upstream(portfolio.getGet());

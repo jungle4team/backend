@@ -884,6 +884,140 @@ class BrokerAccountTests {
              "w52_lwpr_vrss_prpr_ctrt":"65.28","unrelated":"private-details"}}
             """;
 
+    private static String screeningQuote(String fields) {
+        return QUOTE.replace("\"unrelated\"", fields + ",\"unrelated\"");
+    }
+
+    @Test void screenUsesOnlyTheOwnedBalanceForChangeAndReturnsAnEmptyAccountWithoutMarketCalls() throws Exception {
+        String path = API + "/" + link() + "/holdings/screen";
+        kis.reset();
+        kis.reply(FIRST);
+        mvc.perform(get(path).session(session(member)).param("dayChangePct", "lte:-0.40", "gt:-1"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.quoteSource").value("BALANCE"))
+                .andExpect(jsonPath("$.data.balanceFetchedAt").isString())
+                .andExpect(jsonPath("$.data.matches[0].symbol").value("005930"))
+                .andExpect(jsonPath("$.data.matches[0].dayChangePct").value(-0.4))
+                .andExpect(jsonPath("$.data.matches[0].marketCapKrw").value(nullValue()))
+                .andExpect(jsonPath("$.data.matches[0].quoteAsOf").value(nullValue()))
+                .andExpect(jsonPath("$.data.matches[0].quoteFetchedAt").isString());
+        kis.reply(EMPTY);
+        mvc.perform(get(path).session(session(member)).param("marketCapKrw", "gt:0"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalHoldings").value(0))
+                .andExpect(jsonPath("$.data.matches").isEmpty()).andExpect(jsonPath("$.data.unavailable").isEmpty());
+        assertEquals(2, kis.requests.size());
+        assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ") && r.contains("/inquire-balance?")));
+    }
+
+    @Test void screenUsesTheSameServerQuoteForAllThreeFiltersAndPreservesQuoteTime() throws Exception {
+        String path = API + "/" + link() + "/holdings/screen";
+        kis.reset();
+        kis.reply(FIRST);
+        kis.reply(screeningQuote("""
+                "hts_avls":"4600000","prdy_ctrt":"+1.20","acml_tr_pbmn":"32000000000","stck_cntg_hour":"100012"
+                """));
+        mvc.perform(get(path).session(session(member)).param("marketCapKrw", "gte:460000000000000")
+                        .param("dayChangePct", "gte:1.20").param("tradingValueKrw", "gt:30000000000"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.quoteSource").value("KRX"))
+                .andExpect(jsonPath("$.data.totalHoldings").value(1))
+                .andExpect(jsonPath("$.data.scannedCount").value(1))
+                .andExpect(jsonPath("$.data.nextAfterSymbol").value(nullValue()))
+                .andExpect(jsonPath("$.data.matches[0].quantity").value(10))
+                .andExpect(jsonPath("$.data.matches[0].currentPriceKrw").value(183300))
+                .andExpect(jsonPath("$.data.matches[0].marketCapKrw").value(460000000000000L))
+                .andExpect(jsonPath("$.data.matches[0].tradingValueKrw").value(32000000000L))
+                .andExpect(jsonPath("$.data.matches[0].dayChangePct").value(1.2))
+                .andExpect(jsonPath("$.data.matches[0].quoteAsOf").value("2026-12-24T01:00:12Z"))
+                .andExpect(jsonPath("$.data.matches[0].quoteFetchedAt").isString())
+                .andExpect(content().string(not(containsString("private-details"))));
+        assertEquals(2, kis.requests.size());
+        assertTrue(kis.requests.getFirst().contains("/inquire-balance?"));
+        var quote = kis.requests.getLast();
+        assertTrue(quote.startsWith("GET ") && quote.contains("/inquire-price?") && quote.contains("FID_INPUT_ISCD=005930"));
+        assertTrue(quote.contains("FID_COND_MRKT_DIV_CODE=J") && quote.contains("Bearer market-token"));
+        assertFalse(quote.contains("Bearer sample-token"));
+    }
+
+    @Test void screenSeparatesMissingFieldsFromMatchesAcrossBalancePages() throws Exception {
+        String path = API + "/" + link() + "/holdings/screen?marketCapKrw=gt:0";
+        kis.reset();
+        kis.reply(200, FIRST, "F");
+        kis.reply(200, FIRST.replace("005930", "0001A0"), "E");
+        kis.reply(screeningQuote("\"hts_avls\":\"0\"").replace("005930", "0001A0"));
+        kis.reply(screeningQuote("\"hts_avls\":\"4600000\""));
+        mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalHoldings").value(2))
+                .andExpect(jsonPath("$.data.matches.length()").value(1))
+                .andExpect(jsonPath("$.data.matches[0].symbol").value("005930"))
+                .andExpect(jsonPath("$.data.unavailable.length()").value(1))
+                .andExpect(jsonPath("$.data.unavailable[0].symbol").value("0001A0"))
+                .andExpect(jsonPath("$.data.unavailable[0].missingFields[0]").value("marketCapKrw"));
+        assertEquals(4, kis.requests.size());
+        assertTrue(kis.requests.get(2).contains("FID_INPUT_ISCD=0001A0"));
+        assertTrue(kis.requests.get(3).contains("FID_INPUT_ISCD=005930"));
+    }
+
+    @Test void screenDistinguishesReportedZeroFromUnreportedTradingValueAndTime() throws Exception {
+        String path = API + "/" + link() + "/holdings/screen?tradingValueKrw=eq:0";
+        for (String missing : List.of(QUOTE, screeningQuote("\"acml_tr_pbmn\":\" \""), "{\"rt_cd\":\"0\",\"output\":{}}")) {
+            kis.reply(FIRST);
+            kis.reply(missing);
+            mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.matches").isEmpty())
+                    .andExpect(jsonPath("$.data.unavailable[0].symbol").value("005930"))
+                    .andExpect(jsonPath("$.data.unavailable[0].missingFields[0]").value("tradingValueKrw"));
+        }
+        kis.reply(FIRST);
+        kis.reply(screeningQuote("\"acml_tr_pbmn\":\"0\"").replace("stck_bsop_date", "missing"));
+        mvc.perform(get(path).session(session(member))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.matches[0].tradingValueKrw").value(0))
+                .andExpect(jsonPath("$.data.matches[0].quoteAsOf").value(nullValue()))
+                .andExpect(jsonPath("$.data.matches[0].quoteFetchedAt").isString())
+                .andExpect(jsonPath("$.data.unavailable").isEmpty());
+    }
+
+    @Test void screenDoesNotTurnBadMarketDataOrThrottlingIntoAnEmptyResult() throws Exception {
+        String path = API + "/" + link() + "/holdings/screen?tradingValueKrw=gt:0";
+        for (String malformed : List.of(QUOTE.replace("005930", "000660"), screeningQuote("\"acml_tr_pbmn\":\"-1\""),
+                screeningQuote("\"stck_cntg_hour\":\"250000\""), screeningQuote("\"hts_avls\":\"9223372036854775807\""))) {
+            kis.reply(FIRST);
+            kis.reply(malformed);
+            mvc.perform(get(path).session(session(member))).andExpect(status().isBadGateway())
+                    .andExpect(jsonPath("$.code").value("BAD_GATEWAY")).andExpect(jsonPath("$.data").doesNotExist());
+        }
+        kis.reply(FIRST);
+        kis.reply(504, "{}", "");
+        mvc.perform(get(path).session(session(member))).andExpect(status().isGatewayTimeout())
+                .andExpect(jsonPath("$.code").value("GATEWAY_TIMEOUT"));
+        kis.reply(FIRST);
+        kis.reply("{\"rt_cd\":\"1\",\"msg_cd\":\"EGW00133\"}");
+        mvc.perform(get(path).session(session(member))).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"));
+    }
+
+    @Test void screenChecksAccessAndAllFiltersBeforeKis() throws Exception {
+        long id = link();
+        String path = API + "/" + id + "/holdings/screen";
+        String valid = path + "?marketCapKrw=gt:0";
+        kis.reset();
+        mvc.perform(get(valid)).andExpect(status().isUnauthorized());
+        mvc.perform(get(valid).session(session(member(false)))).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("CONSENT_REQUIRED"));
+        mvc.perform(get(valid).session(session(member(true)))).andExpect(status().isNotFound());
+        for (String bad : List.of("", "?afterSymbol=005930", "?marketCapKrw=gt:-1", "?tradingValueKrw=eq:3.5",
+                "?dayChangePct=", "?dayChangePct=gt:1.001", "?dayChangePct=gte:NaN", "?dayChangePct=bad:0",
+                "?marketCapKrw=eq:1&marketCapKrw=lt:2", "?dayChangePct=lt:2&dayChangePct=gte:2",
+                "?dayChangePct=lt:2&dayChangePct=lt:1", "?dayChangePct=gt:1&dayChangePct=lt:0",
+                "?dayChangePct=gt:1&afterSymbol=bad", "?dayChangePct=gt:1&symbol=000660")) {
+            mvc.perform(get(path + bad).session(session(member))).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("BAD_REQUEST"));
+        }
+        accounts.disconnect(member.userId(), id);
+        mvc.perform(get(valid).session(session(member))).andExpect(status().isNotFound());
+        assertTrue(kis.requests.isEmpty());
+    }
+
     @Test void detailedQuoteChecksAlphanumericSymbolWithLatestAccountSession() throws Exception {
         long id = link();
         kis.reset();
