@@ -28,6 +28,22 @@ class OpenApiTests {
     }
 
     @Test
+    void buyReasonDocumentation(@Autowired MockMvc mvc) throws Exception {
+        String base = "$.paths['/api/accounts/{accountId}/";
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(base + "purchases'].get.responses['401']").exists())
+                .andExpect(jsonPath(base + "purchases/{orderId}'].get.responses['404']").exists())
+                .andExpect(jsonPath(base + "buy-reasons'].post.responses['201'].content").exists())
+                .andExpect(jsonPath(base + "buy-reasons'].post.parameters[*].name")
+                        .value(org.hamcrest.Matchers.containsInAnyOrder("accountId", "X-CSRF-TOKEN")))
+                .andExpect(jsonPath(base + "buy-reasons/{reasonId}'].put.responses['409'].content").exists())
+                .andExpect(jsonPath(base + "buy-reasons/{reasonId}'].delete.responses['204']").exists())
+                .andExpect(jsonPath(base + "buy-reasons/{reasonId}/versions'].get.parameters[*].name")
+                        .value(org.hamcrest.Matchers.containsInAnyOrder("accountId", "reasonId", "beforeVersion")))
+                .andExpect(jsonPath("$.components.schemas.VersionPage.properties.nextBeforeVersion").exists());
+    }
+
+    @Test
     void accountDocumentation(@Autowired MockMvc mvc) throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths['/api/stocks'].get.responses['200'].content").exists())

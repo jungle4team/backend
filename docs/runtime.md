@@ -50,6 +50,8 @@ public ApiResponse<HealthResponse> health() {
 
 프론트는 HTTP 상태와 `code`로 분기한다. `message`는 화면 표시용이다.
 
+[매수 이유](buy-reasons.md)의 개인 계좌 경로에는 세션·필수 동의와 변경 시 CSRF 검사를 적용한다. 녹화 시연 인터셉터가 로컬 주소·호스트 또는 변경 요청의 `X-Demo-Request: 1` 검사를 거부하면 403만 응답하며 본문은 없다.
+
 ```json
 {
   "status": 400,
@@ -62,6 +64,8 @@ public ApiResponse<HealthResponse> health() {
 | --- | --- | --- |
 | 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류, 가입 약관 버전·동의·프로필 오류, 잘못된 종목 검색어·필터·limit·offset, 주문 가능량 조회의 잘못된 종목 코드·지정가 |
 | 400 | VALIDATION_FAILED | 요청 DTO 검증 실패 시 MethodArgumentNotValidException. 계좌 연결 시 environment가 REAL이 아닌 경우 포함 |
+| 400 | BAD_REQUEST | 매수 이유의 허용되지 않은 목적·태그, 태그와 본문이 모두 비어 있는 경우, 잘못된 종목·조회 범위·커서·삭제 버전 |
+| 400 | VALIDATION_FAILED | 매수 이유 작성 시 주문 ID 누락, 수정 시 expectedVersion 누락·양수 아님, 본문 300 UTF-16 코드 단위 초과 |
 | 401 | UNAUTHORIZED | 내 상태·가입·로그아웃·계좌 요청에서 세션이 없거나 회원이 삭제·탈퇴한 경우. 구글 세션의 동의 상태가 DB의 가입 상태와 다를 때도 해당 세션을 무효화하고 재로그인을 요구한다 |
 | 403 | CONSENT_REQUIRED | 계좌 요청에 필요한 필수 약관 동의 누락 |
 | 403 | CSRF_INVALID | 가입·로그아웃 및 계좌 경로의 GET·HEAD·OPTIONS 외 요청에서 `X-CSRF-TOKEN`이 없거나 세션과 불일치 |
@@ -69,8 +73,10 @@ public ApiResponse<HealthResponse> health() {
 | 403 | ORDER_LOCKED | 30분 이상 주문 활동이 없어 실전 주문 초안 생성·제출이 잠김. 다시 인증한 후 진행한다. 기존 주문 조회와 접수 대조는 가능하다 |
 | 403 | FORBIDDEN | 별도 코드가 없는 일반 접근 거부 |
 | 404 | NOT_FOUND | 리소스 없음. 타인·미존재·해제·기존 모의계좌도 동일하게 처리 |
+| 404 | NOT_FOUND | 매수 이유의 대상 주문·기록이 없거나 다른 계좌·시연 방에 속함. 매도 또는 취소 요청 ID도 포함 |
 | 405 | METHOD_NOT_ALLOWED | 허용되지 않은 HTTP 메서드 |
 | 409 | CONFLICT | 이미 가입한 회원의 가입 재시도, 같은 주문 요청 ID로 다른 주문 제출 |
+| 409 | CONFLICT | 매수 미체결·체결 미확정, 동일 원주문에 매수 이유 중복 작성, 수정·삭제 시 최신 버전 불일치 |
 | 409 | ORDER_UNAVAILABLE | 신규 지정가 초안에서 호가 단위가 맞지 않으면(예: 70,001원) 잔고 조회 전 `requireLimit()`에서 차단한다. 선택 필드 `reason`은 `INVALID_TICK`이다. 초안은 저장되지 않는다. 가격을 수정하고 다시 검토한다. |
 | 409 | ORDER_UNAVAILABLE | 실전 주문 조건·상태 불일치 또는 [접수 대조](live-receipt-recovery.md) 불가. 대조 실패 시 주문을 재전송하지 않는다 |
 | 409 | KRX_LIMIT, NXT_LIMIT | 지정가가 1원이거나 시장 검증에서 가격 범위·호가 단위를 벗어났다. 신규 초안의 호가 단위 사전 검사는 위의 ORDER_UNAVAILABLE을 참고한다. 가격을 수정하고 다시 검토한다 |

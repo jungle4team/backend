@@ -4,6 +4,10 @@ import io.swagger.v3.oas.models.Operation;
 import io.swagger.v3.oas.models.media.Content;
 import io.swagger.v3.oas.models.media.MediaType;
 import io.swagger.v3.oas.models.media.Schema;
+import io.swagger.v3.oas.models.media.IntegerSchema;
+import io.swagger.v3.oas.models.media.StringSchema;
+import io.swagger.v3.oas.models.parameters.HeaderParameter;
+import io.swagger.v3.oas.models.parameters.PathParameter;
 import io.swagger.v3.oas.models.responses.ApiResponse;
 import org.springdoc.core.customizers.OpenApiCustomizer;
 import org.springframework.context.annotation.Bean;
@@ -16,6 +20,28 @@ class AccountOpenApi {
     @Bean
     OpenApiCustomizer accountResponses() {
         return api -> {
+            api.getPaths().forEach((name, path) -> {
+                if (!name.startsWith("/api/accounts/{accountId}/purchases")
+                        && !name.startsWith("/api/accounts/{accountId}/buy-reasons")) return;
+                for (var op : path.readOperations()) {
+                    protectedOperation(op);
+                    if (op.getParameters() == null || op.getParameters().stream()
+                            .noneMatch(p -> "accountId".equals(p.getName()))) {
+                        op.addParametersItem(new PathParameter().name("accountId").required(true)
+                                .schema(new IntegerSchema().format("int64")));
+                    }
+                    error(op, "400", "입력값, 조회 범위, 버전 또는 식별자 형식 오류");
+                    error(op, "404", "본인 활성 계좌, 대상 매수 또는 매수 이유를 찾을 수 없음");
+                    if (!name.endsWith("/purchases")) {
+                        error(op, "409", "체결 미확정, 중복 작성 또는 최신 버전과 불일치");
+                    }
+                    if (op != path.getGet()) {
+                        op.addParametersItem(new HeaderParameter().name("X-CSRF-TOKEN").required(true)
+                                .schema(new StringSchema()));
+                        error(op, "403", "CONSENT_REQUIRED 또는 CSRF_INVALID");
+                    }
+                }
+            });
             var watchlists = api.getPaths().get("/api/watchlists");
             if (watchlists != null && watchlists.getGet() != null) protectedOperation(watchlists.getGet());
             var item = api.getPaths().get("/api/watchlists/{stockId}");
