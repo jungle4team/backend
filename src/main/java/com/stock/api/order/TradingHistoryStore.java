@@ -105,7 +105,7 @@ class TradingHistoryStore {
                     rs.getLong("quantity"), rs.getLong("filled_quantity"), rs.getLong("remaining_quantity"),
                     rs.getLong("cancelled_quantity"), rs.getLong("rejected_quantity"),
                     rs.getBigDecimal("filled_amount_krw"), rs.getBigDecimal("unfilled_amount_krw"),
-                    branch.isEmpty() ? null : branch, null, null, false);
+                    branch.isEmpty() ? null : branch, rs.getString("division"), null, null, false);
         });
     }
 
@@ -169,14 +169,14 @@ class TradingHistoryStore {
         var rows = orders.stream().filter(o -> changed.containsKey(o.orderedAt().toLocalDate())).map(o ->
                 new Object[]{changed.get(o.orderedAt().toLocalDate()), Objects.toString(o.branch(), ""),
                         o.orderNo(), o.originalOrderNo(), o.orderedAt(), o.symbol(), Objects.toString(o.venue(), null),
-                        o.name(), o.side().name(), o.orderType(), o.status().name(), o.orderPriceKrw(), o.quantity(),
+                        o.division(), o.name(), o.side().name(), o.orderType(), o.status().name(), o.orderPriceKrw(), o.quantity(),
                         o.filledQuantity(), o.remainingQuantity(), o.cancelledQuantity(), o.rejectedQuantity(),
                         o.filledAmountKrw(), o.unfilledAmountKrw()}).toList();
         if (!rows.isEmpty()) db.batchUpdate("""
                 INSERT INTO broker_order_history (day_id, branch, order_no, original_order_no, ordered_at, symbol,
-                    venue, name, side, order_type, status, order_price_krw, quantity, filled_quantity, remaining_quantity,
+                    venue, division, name, side, order_type, status, order_price_krw, quantity, filled_quantity, remaining_quantity,
                     cancelled_quantity, rejected_quantity, filled_amount_krw, unfilled_amount_krw)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, rows);
     }
 

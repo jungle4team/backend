@@ -151,6 +151,21 @@ class TradingHistoryTest {
         assertEquals(30, days());
     }
 
+    @Test void keepsSorAndInternalOrderDivisionWithoutEnablingCancellation() throws Exception {
+        kis.reply(page(order(yesterday, "0000000007").replace("\"KRX\"", "\"SOR\",\"ord_dvsn_cd\":\"00\"")));
+        kis.reply(page());
+        collect(today, 9);
+        assertEquals("00", db.queryForObject("""
+                SELECT division FROM broker_order_history o JOIN trading_history_days d ON o.day_id = d.id
+                WHERE d.broker_account_id = ? AND d.is_current
+                """, String.class, account));
+        mvc.perform(read("orders", yesterday, yesterday)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.orders[0].venue").value("SOR"))
+                .andExpect(jsonPath("$.data.orders[0].division").doesNotExist())
+                .andExpect(jsonPath("$.data.orders[0].cancelable").value(false));
+        assertEquals(2, kis.requests.size());
+    }
+
     @Test void retriesFailedBlockAndNeverMixesStoredRowsWithPartialCoverage() throws Exception {
         kis.reply(page(order(yesterday, "0000000007")));
         kis.reply(200, page(sale(yesterday, "005930", "300")), "F");

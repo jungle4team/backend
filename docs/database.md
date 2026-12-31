@@ -342,7 +342,7 @@ erDiagram
 | asset_snapshots | 동연 | broker_account_id, trading_date, total_assets_krw, net_assets_krw?, deposit_krw, d2_estimated_deposit_krw, holdings_value_krw, purchase_amount_krw, evaluation_pnl_krw, valuation_at?, fetched_at, status, updated_at | UNIQUE(broker_account_id, trading_date). [일별 실전계좌 잔고](#일별-실전계좌-잔고) |
 | asset_snapshot_positions | 동연 | asset_snapshot_id, stock_id?, symbol, quantity, average_price_krw, purchase_amount_krw, valuation_price_krw, evaluation_amount_krw, evaluation_pnl_krw | UNIQUE(asset_snapshot_id, symbol). stock_id에 별도 인덱스 |
 | trading_history_days | 동연 | broker_account_id, trading_day, fetched_at, checked_at, is_current | 계좌·날짜별 최신 버전 하나. 정정 이전 버전 유지 |
-| broker_order_history | 동연 | day_id, branch, order_no, original_order_no?, ordered_at, symbol, venue?, side, status, quantity, filled_quantity, filled_amount_krw | 버전·지점·주문번호 복합 PK |
+| broker_order_history | 동연 | day_id, branch, order_no, original_order_no?, ordered_at, symbol, venue?, division?, side, status, quantity, filled_quantity, filled_amount_krw | 버전·지점·주문번호 복합 PK. KRX·NXT·SOR 구분과 내부 주문 구분 코드 보관 |
 | broker_trade_profits | 동연 | day_id, symbol, trade_type, loan_date?, buy_amount_krw, sell_amount_krw, realized_profit_krw?, fee_krw?, tax_krw? | 버전·종목·매매 구분·대출일별 고유 |
 | broker_account_credentials | 동연 | broker_account_id, account_fingerprint, key_version, nonce, ciphertext | 별도 id 없이 계좌 FK를 PK로 사용한다. UNIQUE(account_fingerprint), UNIQUE(key_version, nonce). 연결 해제 시 삭제한다 |
 | sectors | 동연 | code, name | UNIQUE(code). 팀 섹터 분류 |

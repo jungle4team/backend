@@ -6,10 +6,28 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
 class TradingHistoryJobTest {
+    @Test void automaticCollectionRequiresExplicitLocalOptInAndExcludesMockProfiles() {
+        var context = new ApplicationContextRunner()
+                .withBean(KisAccountResolver.class, () -> mock(KisAccountResolver.class))
+                .withBean(TradingHistorySync.class, () -> mock(TradingHistorySync.class))
+                .withUserConfiguration(TradingHistoryJob.class);
+        context.withPropertyValues("spring.profiles.active=local")
+                .run(c -> assertThat(c).doesNotHaveBean(TradingHistoryJob.class));
+        var enabled = context.withPropertyValues("trade.history.enabled=true");
+        enabled.withPropertyValues("spring.profiles.active=local")
+                .run(c -> assertThat(c).hasSingleBean(TradingHistoryJob.class));
+        for (var profile : List.of("prod", "demo", "order-mock", "mock-orders")) {
+            enabled.withPropertyValues("spring.profiles.active=local," + profile)
+                    .run(c -> assertThat(c).doesNotHaveBean(TradingHistoryJob.class));
+        }
+    }
+
     @Test void delaysOnlyFailingAccountAndClearsBackoffAfterSuccess() {
         var accounts = mock(KisAccountResolver.class);
         var sync = mock(TradingHistorySync.class);

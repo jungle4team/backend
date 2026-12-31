@@ -33,6 +33,18 @@ public class KisAccountResolver {
                 """, (rs, i) -> new Binding(rs.getLong(1), rs.getLong(2)));
     }
 
+    /** Serialize the final history write with account disconnection, after all external requests. */
+    public void lockHistoryOwner(Binding binding) {
+        var locked = jdbc.queryForList("""
+                SELECT a.id FROM broker_accounts a
+                JOIN users u ON u.id = a.user_id AND u.status = 'ACTIVE'
+                JOIN broker_account_credentials c ON c.broker_account_id = a.id
+                WHERE a.user_id = ? AND a.id = ? AND a.broker = 'KIS'
+                  AND NOT a.is_mock AND a.disconnected_at IS NULL FOR UPDATE OF a
+                """, Long.class, binding.userId(), binding.accountId());
+        if (locked.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    }
+
     /** Ambiguous ownership is rejected until a server-side default account is configured. */
     public long requireSingleActive(long userId) {
         var ids = activeCandidates(userId);
@@ -57,18 +69,6 @@ public class KisAccountResolver {
                 WHERE a.user_id = ? AND a.id = ? AND a.broker = 'KIS'
                   AND NOT a.is_mock AND a.disconnected_at IS NULL)
                 """, Boolean.class, userId, accountId));
-    }
-
-    /** Serialize the final history write with account disconnection, after all external requests. */
-    public void lockHistoryOwner(Binding binding) {
-        var locked = jdbc.queryForList("""
-                SELECT a.id FROM broker_accounts a
-                JOIN users u ON u.id = a.user_id AND u.status = 'ACTIVE'
-                JOIN broker_account_credentials c ON c.broker_account_id = a.id
-                WHERE a.user_id = ? AND a.id = ? AND a.broker = 'KIS'
-                  AND NOT a.is_mock AND a.disconnected_at IS NULL FOR UPDATE OF a
-                """, Long.class, binding.userId(), binding.accountId());
-        if (locked.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
 
     public Authorized requireOwnedAccount(long userId, long accountId) {

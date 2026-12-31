@@ -44,8 +44,6 @@ class OrderHistoryLinks {
         }
     }
 
-    private final JdbcTemplate db;
-
     /** Historical receipts can repeat on other days. This path never reconciles or offers cancellation. */
     List<Entry> attachPeriod(long user, long account, LocalDate from, LocalDate to, List<Entry> rows) {
         if (rows.isEmpty()) return List.of();
@@ -72,6 +70,8 @@ class OrderHistoryLinks {
             return local == null || !local.matches(row) ? row : row.linked(local.id(), local.clientId(), false);
         }).toList();
     }
+
+    private final JdbcTemplate db;
 
     OrderHistoryLinks(JdbcTemplate db) {
         this.db = db;
