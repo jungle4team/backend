@@ -4,14 +4,14 @@
 
 | 구분 | SQL에 정의된 범위 | 확인 기준 |
 | --- | --- | --- |
-| [Flyway V1~V21, V25, V28~V29](../src/main/resources/db/migration) | 기본 스키마에 테이블 30개, 외래키 33개 | 이 브랜치의 애플리케이션 테이블만 집계한다. 선행 PR의 V22~V24·V26·V27은 제외한다. |
+| [Flyway V1~V21 및 V25~V29](../src/main/resources/db/migration) | 기본 스키마에 테이블 34개, 외래키 38개 | 이 브랜치의 애플리케이션 테이블만 집계한다. V25는 매매 이력 테이블 3개, V26은 입출금 테이블 2개, V27은 손실 한도 테이블 2개, V28은 선택 기록 테이블 1개를 추가한다. 선행 PR의 V22~V24는 이 집계에서 제외한다. |
 | [가상 주문 SQL](../src/main/resources/db/order/virtual_orders.sql) | 가상 주문·체결·이벤트 테이블 3개, 외래키 2개 | 녹화용 스키마에 별도로 적용하며 기본 스키마 집계에서 제외한다. |
 
 특정 DB에 적용된 버전은 해당 DB의 `flyway_schema_history`에서 확인한다. 앞의 두 물리 ERD에서 연결선은 SQL 외래키를 나타낸다. [팀 논리 설계](#팀-논리-설계와-구현-후보)에는 구현 후보와 업무상 연결도 포함된다.
 
 ## 회원·계좌·분봉과 가상 주문의 물리 ERD
 
-아래 그림은 기본 스키마에서 회원·소셜 로그인·가입 정보·계좌(V1~V2, V13~V14), 분봉(V4), 일별 잔고(V21)의 주요 열을 발췌하고, 녹화용 스키마의 가상 주문 테이블 3개를 함께 표시한다.
+아래 그림은 기본 스키마에서 회원·소셜 로그인·가입 정보·계좌(V1~V2, V13~V14), 분봉(V4), 일별 잔고(V21), 입출금(V26), 손실 한도(V27)의 주요 관계를 발췌하고, 녹화용 스키마의 가상 주문 테이블 3개를 함께 표시한다.
 
 ```mermaid
 erDiagram
@@ -25,6 +25,11 @@ erDiagram
     broker_accounts ||--o{ asset_snapshots : closes
     asset_snapshots ||--o{ asset_snapshot_positions : contains
     stocks o|--o{ asset_snapshot_positions : identifies
+    asset_snapshots ||--o{ cash_flow_windows : starts
+    asset_snapshots ||--o| cash_flow_windows : ends
+    cash_flow_windows ||--o{ cash_flow_entries : contains
+    broker_accounts ||--o{ loss_limit_policies : configures
+    loss_limit_policies ||--o{ loss_limit_observations : measures
     asset_snapshots {
         bigint id PK
         bigint broker_account_id FK
@@ -151,6 +156,23 @@ erDiagram
 - 수집 완료 후 저장 직전에 회원과 연결 상태를 다시 확인하고 해제 작업과 같은 계좌 행을 잠근다. DB 트리거도 가상·해제 계좌 쓰기를 거부한다. 버전 행을 삭제하면 해당 버전의 두 상세 테이블만 함께 삭제한다. 과거 거래 동의 철회 시 연결일 이전의 모든 버전을, 사용자 계좌 해제 시 전체 이력을 삭제한다.
 - [자동 수집·재시도 및 조회 정책](trading-history.md#과거-매매-이력-자동-저장)을 참고한다. 인증 정보, 한투 응답 전문, 가상 체결은 저장 대상에서 제외한다.
 
+## 계좌 입출금 명세
+
+[계좌 변동 조회](accounts.md#계좌-변동)에서 잔고 사진 두 장 사이의 입출금을 확인하기 위한 자료다. 예수금 차이, 주문 체결 대금, 배당, 이자를 입출금으로 기록하지 않는다.
+
+- [V26](../src/main/resources/db/migration/V26__account_cash_flows.sql)의 `cash_flow_windows`는 같은 계좌의 시작·종료 스냅샷을 각각 복합 외래키로 참조한다. 기간은 이전 `fetched_at` 직후부터 당일 `fetched_at`까지이며 주말과 휴장일의 이체도 포함한다.
+- `cash_flow_entries`는 외부 이체 건별로 계좌 안에서 고유한 거래 참조값, 발생 시각, 입금(`DEPOSIT`) 또는 출금(`WITHDRAWAL`), 양수 금액을 저장한다. 거래 참조값에 계좌번호나 원문을 넣지 않는다. 원 단위 금액은 NUMERIC(24,4)다.
+- [CashFlowLedger.save](../src/main/java/com/stock/api/account/CashFlowLedger.java)는 신뢰할 수 있는 수집기가 제공하는 명세를 위한 내부 저장 경로다. 활성 계좌 소유권을 확인하고 한 구간과 그 상세를 한 트랜잭션으로 갱신한다. 같은 시각 또는 이전에 확인한 명세는 무시한다. 중복 참조나 저장 오류가 있으면 전체 변경을 되돌린다. V25의 트리거로 모의·해제 계좌 쓰기도 거부한다.
+- 수집기가 전체 구간을 확인했을 때만 `expected_entries`에 원본 건수를 넣는다. 일부만 받았으면 NULL이다. 직전 거래일과 두 시각이 맞고, 모든 건이 구간 안에 있으며, 저장 건수가 원본과 같아야 합계를 제공한다. 확인한 0건만 0원으로 표시한다. 명세가 없거나 근거가 부족하면 `UNVERIFIED`이며 금액은 null이다.
+- 실전 입출금 수집기와 외부 쓰기 API는 연결하지 않았다. 계좌 변동 계산 결과는 조회 시점의 최신 매매 정정 내역과 입출금 명세에서 계산하므로 별도 결과 테이블에 복제하지 않는다.
+
+## 계좌 손실 한도와 사용액
+
+- [V27](../src/main/resources/db/migration/V27__account_loss_limits.sql)의 `loss_limit_policies`는 연결 계좌와 변경 버전으로 구분한다. 금액과 버전은 양수다. `effective_at`은 요청 시각 `changed_at`과 같거나 늦다. 계좌 행을 잠그고 마지막 요청 버전을 검사한 뒤 새 버전을 추가한다. 대체된 예약도 유지한다.
+- [손실 한도 서비스](../src/main/java/com/stock/api/analysis/LossLimitService.java)는 관측 시각까지 적용된 가장 높은 버전을 고른다. 한도 하향으로 전에 예약한 상향이 취소된 경우도 이 규칙을 따른다.
+- `loss_limit_observations`는 계좌와 관측 시각이 고유하다. 관측 당시 한도 버전을 계좌와 함께 복합 외래키로 참조한다. 사용액은 0 이상 유한한 NUMERIC이며, 산출 방식은 `ORDER_GROSS_LOSS_V1`이다. 같은 시각 재수집은 원래 기록을 유지한다.
+- 두 테이블 모두 V25의 활성 실전계좌 검증 트리거 함수를 재사용한다. [사용률과 일별 최고치](performance-reports.md#손실-한도-근접일과-도달일)는 관측 이력에서 계산한다. 회원 공통 `live_buy_limits`의 주문 제한과 분리한다.
+
 ## 기본 스키마의 물리 ERD
 
 아래 그림은 기본 스키마의 전체 테이블과 외래키를 표시한다. 열은 일부만 표시하며 복합 외래키는 연결선 하나로 그린다.
@@ -171,6 +193,8 @@ erDiagram
 | [V20](../src/main/resources/db/migration/V20__execution_fill_amount.sql) | `live_executions.filled_amount_krw`에 해당 시점 누적 체결 대금을 저장한다. 과거·미확인 값은 NULL이다. |
 | [V21](../src/main/resources/db/migration/V21__create_asset_snapshots.sql) | 일별 실전계좌 자산과 보유 종목. 공유 DB는 [V17~V20 적용 순서](../README.md#flyway-마이그레이션-순서)를 확인한다. |
 | [V25](../src/main/resources/db/migration/V25__create_trading_history.sql) | 계좌별 주문·매매손익과 정정 이력. 공유 DB에는 [선행 PR의 V22~V24](../README.md#flyway-마이그레이션-순서)를 먼저 적용한다. |
+| [V26](../src/main/resources/db/migration/V26__account_cash_flows.sql) | [입출금 수집 구간과 건별 이체](#계좌-입출금-명세). V21의 잔고와 V25의 실전계좌 검증 함수를 사용한다. |
+| [V27](../src/main/resources/db/migration/V27__account_loss_limits.sql) | [계좌 손실 한도와 사용액](#계좌-손실-한도와-사용액). V25의 실전계좌 검증 함수를 사용한다. |
 | [V28](../src/main/resources/db/migration/V28__account_privacy.sql) | 과거 거래 동의, 계좌 소유권 복합키, 선택 활동 원본과 파생 결과. 공유 DB에는 V26·V27 선적용 필요 |
 | [V29](../src/main/resources/db/migration/V29__preserve_daily_buy_budget.sql) | 해제 계좌의 당일 사용분을 회원의 일일 한도에 합산한다. 계좌 ID와 주문 원본은 남기지 않는다 |
 
@@ -187,6 +211,42 @@ erDiagram
     broker_accounts ||--o{ trading_history_days : collects
     trading_history_days ||--o{ broker_order_history : records
     trading_history_days ||--o{ broker_trade_profits : reports
+    asset_snapshots ||--o{ cash_flow_windows : starts
+    asset_snapshots ||--o| cash_flow_windows : ends
+    cash_flow_windows ||--o{ cash_flow_entries : contains
+    broker_accounts ||--o{ loss_limit_policies : configures
+    loss_limit_policies ||--o{ loss_limit_observations : measures
+    loss_limit_policies {
+        bigint broker_account_id PK,FK
+        bigint version PK
+        bigint limit_krw
+        timestamptz changed_at
+        timestamptz effective_at
+    }
+    loss_limit_observations {
+        bigint broker_account_id PK,FK
+        bigint policy_version FK
+        timestamptz observed_at PK
+        numeric used_loss_krw
+        text basis
+    }
+    cash_flow_windows {
+        bigint broker_account_id PK,FK
+        date trading_date PK,FK
+        date previous_trading_date FK
+        timestamptz start_exclusive
+        timestamptz end_inclusive
+        int expected_entries "nullable"
+        timestamptz checked_at
+    }
+    cash_flow_entries {
+        bigint broker_account_id PK,FK
+        varchar transfer_ref PK
+        date trading_date FK
+        timestamptz occurred_at
+        varchar direction
+        numeric amount_krw
+    }
     trading_history_days {
         bigint id PK
         bigint broker_account_id FK
@@ -344,6 +404,11 @@ erDiagram
     broker_accounts ||--o{ trading_history_days : collects
     trading_history_days ||--o{ broker_order_history : records
     trading_history_days ||--o{ broker_trade_profits : reports
+    asset_snapshots ||--o{ cash_flow_windows : starts
+    asset_snapshots ||--o| cash_flow_windows : ends
+    cash_flow_windows ||--o{ cash_flow_entries : contains
+    broker_accounts ||--o{ loss_limit_policies : configures
+    loss_limit_policies ||--o{ loss_limit_observations : measures
     broker_accounts ||--o{ holding_snapshots : holds
     stocks ||--o{ holding_snapshots : contains
     users ||--o{ notification_channels : connects
@@ -366,6 +431,10 @@ erDiagram
 | asset_snapshots | 동연 | broker_account_id, trading_date, total_assets_krw, net_assets_krw?, deposit_krw, d2_estimated_deposit_krw, holdings_value_krw, purchase_amount_krw, evaluation_pnl_krw, valuation_at?, fetched_at, status, updated_at | UNIQUE(broker_account_id, trading_date). [일별 실전계좌 잔고](#일별-실전계좌-잔고) |
 | asset_snapshot_positions | 동연 | asset_snapshot_id, stock_id?, symbol, quantity, average_price_krw, purchase_amount_krw, valuation_price_krw, evaluation_amount_krw, evaluation_pnl_krw | UNIQUE(asset_snapshot_id, symbol). stock_id에 별도 인덱스 |
 | trading_history_days | 동연 | broker_account_id, trading_day, fetched_at, checked_at, is_current | 계좌·날짜별 최신 버전 하나. 정정 이전 버전 유지 |
+| cash_flow_windows | 동연 | broker_account_id, trading_date, previous_trading_date, start_exclusive, end_inclusive, expected_entries?, checked_at | PK(broker_account_id, trading_date). 당일·직전 계좌 스냅샷 참조 |
+| cash_flow_entries | 동연 | broker_account_id, transfer_ref, trading_date, occurred_at, direction, amount_krw | PK(broker_account_id, transfer_ref). 계좌·거래일별 확인 구간 참조 |
+| loss_limit_policies | 동연 | broker_account_id, version, limit_krw, changed_at, effective_at | PK(broker_account_id, version). 계좌별 설정 및 변경 예약 |
+| loss_limit_observations | 동연 | broker_account_id, observed_at, policy_version, used_loss_krw, basis | PK(broker_account_id, observed_at). 관측 당시 계좌와 한도 버전 참조 |
 | broker_order_history | 동연 | day_id, branch, order_no, original_order_no?, ordered_at, symbol, venue?, division?, side, status, quantity, filled_quantity, filled_amount_krw | 버전·지점·주문번호 복합 PK. KRX·NXT·SOR 구분과 내부 주문 구분 코드 보관 |
 | broker_trade_profits | 동연 | day_id, symbol, trade_type, loan_date?, buy_amount_krw, sell_amount_krw, realized_profit_krw?, fee_krw?, tax_krw? | 버전·종목·매매 구분·대출일별 고유 |
 | broker_account_credentials | 동연 | broker_account_id, account_fingerprint, key_version, nonce, ciphertext | 별도 id 없이 계좌 FK를 PK로 사용한다. UNIQUE(account_fingerprint), UNIQUE(key_version, nonce). 연결 해제 시 삭제한다 |

@@ -44,6 +44,26 @@ class AccountOpenApi {
                 }
                 if (item.getPut() != null) error(item.getPut(), "404", "활성 종목을 찾을 수 없음");
             }
+            for (String suffix : new String[]{"asset-changes", "performance-reports"}) {
+                var stored = api.getPaths().get("/api/accounts/{accountId}/" + suffix);
+                if (stored == null || stored.getGet() == null) continue;
+                protectedOperation(stored.getGet());
+                error(stored.getGet(), "400", "잘못된 계좌 ID 형식 또는 날짜 누락·형식 오류·미래·역순·366일 초과");
+                error(stored.getGet(), "404", "본인의 활성 실전계좌를 찾을 수 없음");
+            }
+            for (String suffix : new String[]{"loss-limit", "loss-limit/history"}) {
+                var limit = api.getPaths().get("/api/accounts/{accountId}/" + suffix);
+                if (limit == null) continue;
+                for (var op : limit.readOperations()) {
+                    protectedOperation(op);
+                    error(op, "400", "잘못된 계좌 ID, 한도 금액 또는 버전");
+                    error(op, "404", "본인의 활성 실전계좌를 찾을 수 없음");
+                }
+                if (limit.getPut() != null) {
+                    error(limit.getPut(), "403", "CONSENT_REQUIRED 또는 CSRF_INVALID");
+                    error(limit.getPut(), "409", "최종 요청 버전이 달라짐. 다시 조회한 후 변경");
+                }
+            }
             var trading = api.getPaths().get("/api/trading/status");
             if (trading != null && trading.getGet() != null) {
                 protectedOperation(trading.getGet());

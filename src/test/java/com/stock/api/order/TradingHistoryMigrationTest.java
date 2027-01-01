@@ -42,6 +42,18 @@ class TradingHistoryMigrationTest {
             assertThrows(DataIntegrityViolationException.class, () -> db.queryForObject(insert, Long.class, mock));
             long day = db.queryForObject(insert, Long.class, live);
             assertThrows(DuplicateKeyException.class, () -> db.queryForObject(insert, Long.class, live));
+            var cash = migration("26");
+            assertEquals(1, cash.migrate().migrationsExecuted);
+            assertEquals("V26__account_cash_flows.sql", cash.info().current().getScript());
+            cash.validate();
+            assertEquals(0, cash.migrate().migrationsExecuted);
+            assertEquals(day, db.queryForObject("SELECT id FROM " + schema
+                    + ".trading_history_days WHERE broker_account_id=?", Long.class, live));
+            assertThrows(DataIntegrityViolationException.class, () -> db.update("""
+                    INSERT INTO %s.cash_flow_windows (broker_account_id, previous_trading_date, trading_date,
+                        start_exclusive, end_inclusive, expected_entries, checked_at)
+                    VALUES (?, current_date - 1, current_date, now() - interval '1 day', now(), 0, now())
+                    """.formatted(schema), mock));
             var profit = """
                     INSERT INTO %s.broker_trade_profits (day_id, symbol, trade_type, loan_date, buy_quantity,
                         buy_amount_krw, sell_quantity, sell_amount_krw) VALUES (?, '005930', '현금', ?, 1, 70000, 0, 0)
