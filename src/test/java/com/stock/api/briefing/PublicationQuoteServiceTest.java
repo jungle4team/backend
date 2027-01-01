@@ -49,6 +49,8 @@ class PublicationQuoteServiceTest {
     private static final Candle TUESDAY_BAR = new Candle(TUESDAY, 10500, 10600, 10400, 10450, 70);
 
     // 합성 일정. 금요일 달력의 '다음 거래일'이 화요일이므로 월요일 휴장도 확인된 사례다.
+    // 지금 KrxCalendar는 화요일에 금요일 달력을 주지 않는다. 이 장후 비교는 날짜를 지정하는 거래일 조회가
+    // 생긴 뒤의 계약이며, 현재 동작은 PublicationQuoteRealCalendarTest에서 확인한다.
     private final KrxSessions sessions = new KrxSessions(Map.of(
             FRIDAY, new KrxSessions.Hours(LocalTime.of(9, 0), LocalTime.of(15, 30)),
             TUESDAY, new KrxSessions.Hours(LocalTime.of(10, 0), LocalTime.of(15, 30))));
