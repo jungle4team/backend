@@ -5,6 +5,7 @@ import com.stock.api.auth.KisAccountResolver.Binding;
 import com.stock.api.kis.KisOrderHistory.*;
 import com.stock.api.kis.KisPeriodProfit;
 import com.stock.api.kis.KisPeriodProfit.Trade;
+import java.math.BigDecimal;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
@@ -131,10 +132,10 @@ class TradingHistoryStore {
         var previous = current(owner.accountId(), from, to);
         if (previous.values().stream().anyMatch(day -> day.checkedAt().isAfter(started))) return;
         var oldIds = ids(previous);
-        var oldOrders = byDay(readOrders(oldIds, null), o -> o.orderedAt().toLocalDate());
-        var oldTrades = byDay(readTrades(oldIds, null), Trade::tradingDay);
-        var newOrders = byDay(orders, o -> o.orderedAt().toLocalDate());
-        var newTrades = byDay(trades, Trade::tradingDay);
+        var oldOrders = orderKeys(readOrders(oldIds, null));
+        var oldTrades = tradeKeys(readTrades(oldIds, null));
+        var newOrders = orderKeys(orders);
+        var newTrades = tradeKeys(trades);
         var checked = fetched.atOffset(ZoneOffset.UTC);
         var changed = new HashMap<LocalDate, Long>();
         var unchanged = new ArrayList<Long>();
@@ -161,8 +162,26 @@ class TradingHistoryStore {
         insertTrades(changed, trades);
     }
 
-    private static <T> Map<LocalDate, Set<T>> byDay(List<T> rows, Function<T, LocalDate> day) {
-        return rows.stream().collect(Collectors.groupingBy(day, Collectors.toSet()));
+    // Record equality includes BigDecimal scale. Normalize comparison keys only, preserving the broker rows.
+    private static BigDecimal numericKey(BigDecimal value) {
+        return value == null ? null : value.stripTrailingZeros();
+    }
+
+    private static Map<LocalDate, Set<Entry>> orderKeys(List<Entry> rows) {
+        return rows.stream().map(o -> new Entry(o.orderNo(), o.originalOrderNo(), o.orderRole(), o.orderedAt(),
+                o.symbol(), o.venue(), o.name(), o.side(), o.orderType(), o.status(), numericKey(o.orderPriceKrw()),
+                o.quantity(), o.filledQuantity(), o.remainingQuantity(), o.cancelledQuantity(), o.rejectedQuantity(),
+                numericKey(o.filledAmountKrw()), numericKey(o.unfilledAmountKrw()), o.branch(), o.division(),
+                o.orderId(), o.clientOrderId(), o.cancelable()))
+                .collect(Collectors.groupingBy(o -> o.orderedAt().toLocalDate(), Collectors.toSet()));
+    }
+
+    private static Map<LocalDate, Set<Trade>> tradeKeys(List<Trade> rows) {
+        return rows.stream().map(t -> new Trade(t.tradingDay(), t.symbol(), t.name(), t.tradeType(), t.loanDate(),
+                numericKey(t.purchasePriceKrw()), t.buyQuantity(), t.buyAmountKrw(), numericKey(t.sellPriceKrw()),
+                t.sellQuantity(), t.sellAmountKrw(), t.realizedProfitKrw(), numericKey(t.profitRatePct()),
+                t.feeKrw(), t.taxKrw()))
+                .collect(Collectors.groupingBy(Trade::tradingDay, Collectors.toSet()));
     }
 
     private void insertOrders(Map<LocalDate, Long> changed, List<Entry> orders) {
