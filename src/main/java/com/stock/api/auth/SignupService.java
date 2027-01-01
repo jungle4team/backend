@@ -12,7 +12,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 @Profile("google & !demo")
 class SignupService {
-    private static final String VERSION = "local-v1";
+    static final String VERSION = "local-v1";
     private static final List<String> TERMS = List.of("svc", "risk", "views", "acts", "asks");
     private static final Set<String> INTERESTS = Set.of("반도체", "AI", "바이오", "이차전지", "자동차", "금융", "소비재", "콘텐츠");
     private final JdbcTemplate db;

@@ -64,10 +64,12 @@ public ApiResponse<HealthResponse> health() {
 | --- | --- | --- |
 | 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류, 가입 약관 버전·동의·프로필 오류, 잘못된 종목 검색어·필터·limit·offset, 주문 가능량 조회의 잘못된 종목 코드·지정가 |
 | 400 | BAD_REQUEST | [기간별 주문·실현손익](trading-history.md)의 날짜 누락·역순·미래일·366일 초과, 잘못된 종목 코드·주문 상태·매매 방향 |
+| 400 | BAD_REQUEST | [기록 관리](account-privacy.md)에서 선택 항목 오류, 삭제 확인 헤더 누락·불일치, 잘못된 `importPastYear` |
 | 400 | VALIDATION_FAILED | 요청 DTO 검증 실패 시 MethodArgumentNotValidException. 계좌 연결 시 environment가 REAL이 아닌 경우 포함 |
 | 401 | UNAUTHORIZED | 내 상태·가입·로그아웃·계좌 요청에서 세션이 없거나 회원이 삭제·탈퇴한 경우. 구글 세션의 동의 상태가 DB의 가입 상태와 다를 때도 해당 세션을 무효화하고 재로그인을 요구한다 |
-| 403 | CONSENT_REQUIRED | 계좌 요청에 필요한 필수 약관 동의 누락 |
-| 403 | CSRF_INVALID | 가입·로그아웃 및 계좌 경로의 GET·HEAD·OPTIONS 외 요청에서 `X-CSRF-TOKEN`이 없거나 세션과 불일치 |
+| 403 | CONSENT_REQUIRED | 계좌·기록 관리·탈퇴 요청에 필요한 필수 약관 동의 누락 |
+| 403 | HISTORY_CONSENT_REQUIRED | 기간별 주문·실현손익의 시작일이 연결일보다 이르며 과거 거래 동의가 없거나 허용한 1년 범위를 벗어남 |
+| 403 | CSRF_INVALID | 가입·로그아웃·기록 관리·탈퇴 및 계좌 경로의 GET·HEAD·OPTIONS 외 요청에서 `X-CSRF-TOKEN`이 없거나 세션과 불일치 |
 | 403 | KIS_AUTH_FAILED | 한투가 앱 인증 정보 또는 접근 권한을 거부함 |
 | 403 | ORDER_LOCKED | 30분 이상 주문 활동이 없어 실전 주문 초안 생성·제출이 잠김. 다시 인증한 후 진행한다. 기존 주문 조회와 접수 대조는 가능하다 |
 | 403 | FORBIDDEN | 별도 코드가 없는 일반 접근 거부 |
@@ -75,6 +77,7 @@ public ApiResponse<HealthResponse> health() {
 | 404 | NOT_FOUND | 기간 조회가 끝나기 전에 계좌 연결이 해제되어 결과를 반환할 수 없음 |
 | 405 | METHOD_NOT_ALLOWED | 허용되지 않은 HTTP 메서드 |
 | 409 | CONFLICT | 이미 가입한 회원의 가입 재시도, 같은 주문 요청 ID로 다른 주문 제출 |
+| 409 | CONFLICT | 해제·앱키 삭제·탈퇴 대상 계좌의 주문 또는 접수 취소가 `SUBMITTING`인 경우. 전체 요청을 롤백하고 전송 결과 확인 후 재시도 |
 | 409 | ORDER_UNAVAILABLE | 신규 지정가 초안에서 호가 단위가 맞지 않으면(예: 70,001원) 잔고 조회 전 `requireLimit()`에서 차단한다. 선택 필드 `reason`은 `INVALID_TICK`이다. 초안은 저장되지 않는다. 가격을 수정하고 다시 검토한다. |
 | 409 | ORDER_UNAVAILABLE | 실전 주문 조건·상태 불일치 또는 [접수 대조](live-receipt-recovery.md) 불가. 대조 실패 시 주문을 재전송하지 않는다 |
 | 409 | KRX_LIMIT, NXT_LIMIT | 지정가가 1원이거나 시장 검증에서 가격 범위·호가 단위를 벗어났다. 신규 초안의 호가 단위 사전 검사는 위의 ORDER_UNAVAILABLE을 참고한다. 가격을 수정하고 다시 검토한다 |

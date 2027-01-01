@@ -16,6 +16,23 @@ class AccountOpenApi {
     @Bean
     OpenApiCustomizer accountResponses() {
         return api -> {
+            for (String route : new String[]{"/api/auth/privacy", "/api/auth/consents/{kind}",
+                    "/api/accounts/{accountId}/history-consent", "/api/accounts/{accountId}",
+                    "/api/accounts/{accountId}/credentials", "/api/auth/me"}) {
+                var path = api.getPaths().get(route);
+                if (path == null) continue;
+                if (route.equals("/api/auth/privacy")) protectedOperation(path.getGet());
+                for (Operation operation : new Operation[]{path.getPut(), path.getDelete()}) {
+                    if (operation == null) continue;
+                    protectedOperation(operation);
+                    error(operation, "400", "항목·계좌 형식 오류 또는 삭제 확인 값 누락·불일치");
+                    error(operation, "403", "CONSENT_REQUIRED 또는 CSRF_INVALID");
+                    if (route.startsWith("/api/accounts/")) error(operation, "404", "본인의 활성 실전계좌를 찾을 수 없음");
+                    if (route.endsWith("me") || route.endsWith("{accountId}") || route.endsWith("credentials")) {
+                        error(operation, "409", "주문 전송 중입니다. 접수 상태를 확인한 뒤 다시 요청하세요.");
+                    }
+                }
+            }
             var watchlists = api.getPaths().get("/api/watchlists");
             if (watchlists != null && watchlists.getGet() != null) protectedOperation(watchlists.getGet());
             var item = api.getPaths().get("/api/watchlists/{stockId}");
@@ -57,6 +74,9 @@ class AccountOpenApi {
                 if (path == null || path.getGet() == null) continue;
                 Operation get = path.getGet();
                 upstream(get);
+                if (suffix.equals("orders") || suffix.equals("trade-profits")) {
+                    error(get, "403", "CONSENT_REQUIRED, HISTORY_CONSENT_REQUIRED 또는 KIS_AUTH_FAILED");
+                }
                 error(get, "400", switch (suffix) {
                     case "order-capacity" -> "잘못된 계좌 ID, 종목 코드 또는 지정가";
                     case "orders" -> "잘못된 계좌 ID, 조회 기간, 종목 코드, 매매 방향 또는 주문 상태";

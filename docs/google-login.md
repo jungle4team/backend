@@ -1,5 +1,7 @@
 # 구글 로그인과 세션
 
+[선택 동의·계좌 삭제·탈퇴 안내](account-privacy.md)에서 삭제 전 확인과 재가입 흐름을 설명한다. 기존 `WITHDRAWN` 행은 로그인 거부를 유지한다. 새 탈퇴 API는 회원과 소셜 연결을 삭제하므로 이후 로그인은 새 가입으로 시작한다.
+
 [백엔드 #6](https://github.com/jungle4team/backend/issues/6) · [프론트 #10](https://github.com/jungle4team/frontend/pull/10)
 
 ## 로컬에서 시작하기

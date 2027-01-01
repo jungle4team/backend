@@ -370,8 +370,46 @@ class GoogleLoginTests {
         mvc.perform(get("/api/auth/me").session(session)).andExpect(status().isOk());
     }
 
+    @Test
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    void withdrawalEndsEveryBrowserSessionAndGoogleReentryStartsFresh() throws Exception {
+        var first = login("/#signup");
+        mvc.perform(signup(first, SIGNUP)).andExpect(status().isNoContent());
+        var second = login("/#home");
+        long former = member(first).userId();
+        var principal = new AccountMarketHandshake.Member(second, member(second), null);
+        assertTrue(principal.valid());
+        mvc.perform(delete("/api/auth/me").session(first).header("X-CSRF-TOKEN", member(first).csrfToken())
+                        .header("X-Confirm-Deletion", "disconnect-v1")).andExpect(status().isBadRequest());
+        assertFalse(second.isInvalid());
+        mvc.perform(delete("/api/auth/me").session(first).header("X-CSRF-TOKEN", member(first).csrfToken())
+                        .header("X-Confirm-Deletion", "withdraw-v1"))
+                .andExpect(status().isNoContent()).andExpect(content().string(""));
+        assertTrue(first.isInvalid());
+        assertTrue(second.isInvalid());
+        assertFalse(principal.valid());
+        for (String table : List.of("social_accounts", "user_consents", "user_profiles")) {
+            assertEquals(0, db.queryForObject("SELECT count(*) FROM " + table + " WHERE user_id=?", Integer.class, former));
+        }
+        var fresh = login("/#signup");
+        assertNotEquals(former, member(fresh).userId());
+        assertFalse(member(fresh).consented());
+        mvc.perform(get("/api/auth/privacy").session(fresh)).andExpect(status().isForbidden());
+        mvc.perform(delete("/api/auth/me").session(fresh).header("X-CSRF-TOKEN", member(fresh).csrfToken())
+                        .header("X-Confirm-Deletion", "withdraw-v1")).andExpect(status().isForbidden());
+        db.update("DELETE FROM users WHERE id=?", member(fresh).userId());
+        fresh.invalidate();
+    }
+
     @Test void documentationIncludesSessionAndCsrf() throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths['/api/auth/privacy'].get.responses['403']").exists())
+                .andExpect(jsonPath("$.paths['/api/auth/me'].delete.responses['204']").exists())
+                .andExpect(jsonPath("$.paths['/api/auth/consents/{kind}'].delete.responses['400']").exists())
+                .andExpect(jsonPath("$.paths['/api/accounts/{accountId}'].delete.responses['409']").exists())
+                .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/credentials'].delete.responses['404']").exists())
+                .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/orders'].get.responses['403'].description")
+                        .value(org.hamcrest.Matchers.containsString("HISTORY_CONSENT_REQUIRED")))
                 .andExpect(jsonPath("$.paths['/api/auth/me'].get.responses['401'].description")
                         .value(org.hamcrest.Matchers.containsString("재로그인")))
                 .andExpect(jsonPath("$.paths['/api/accounts'].get.responses['401'].description")

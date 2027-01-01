@@ -49,7 +49,7 @@ class TradingHistoryController {
             @RequestParam(required = false) String symbol, @RequestParam(required = false) KisOrderHistory.Side side,
             @RequestParam(required = false) KisOrderHistory.Status status) {
         var query = new KisReadRequest.PeriodOrders(period(from, to, symbol));
-        requireActive(session, accountId);
+        requireAccess(session, accountId, from);
         var saved = store.orders(accountId, from, to, symbol);
         var orders = saved.map(TradingHistoryStore.Saved::data)
                 .orElseGet(() -> client.executeRead(session.userId(), accountId, query));
@@ -57,7 +57,7 @@ class TradingHistoryController {
         var filtered = orders.stream().filter(o -> side == null || o.side() == side)
                 .filter(o -> status == null || o.status() == status).toList();
         var result = links.attachPeriod(session.userId(), accountId, from, to, filtered);
-        requireActive(session, accountId);
+        requireAccess(session, accountId, from);
         return new ApiResponse<>(new PeriodOrderResponse(accountId, KisCredentials.REAL, from, to,
                 saved.isPresent() ? Source.STORED : Source.BROKER, fetchedAt, result));
     }
@@ -70,12 +70,12 @@ class TradingHistoryController {
             @PathVariable long accountId, @RequestParam LocalDate from, @RequestParam LocalDate to,
             @RequestParam(required = false) String symbol) {
         var query = new KisReadRequest.PeriodProfits(period(from, to, symbol));
-        requireActive(session, accountId);
+        requireAccess(session, accountId, from);
         var saved = store.profits(accountId, from, to, symbol);
         var result = saved.map(TradingHistoryStore.Saved::data)
                 .orElseGet(() -> client.executeRead(session.userId(), accountId, query));
         var fetchedAt = saved.map(TradingHistoryStore.Saved::checkedAt).orElseGet(Instant::now);
-        requireActive(session, accountId);
+        requireAccess(session, accountId, from);
         return new ApiResponse<>(new PeriodProfitResponse(accountId, KisCredentials.REAL, from, to,
                 saved.isPresent() ? Source.STORED : Source.BROKER, fetchedAt, result.totals(), result.daily(),
                 result.bySymbol(), result.trades()));
@@ -89,7 +89,7 @@ class TradingHistoryController {
         }
     }
 
-    private void requireActive(AccountSession session, long accountId) {
-        if (!accounts.active(session.userId(), accountId)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    private void requireAccess(AccountSession session, long accountId, LocalDate from) {
+        accounts.historyScope(new KisAccountResolver.Binding(session.userId(), accountId), false).require(from);
     }
 }

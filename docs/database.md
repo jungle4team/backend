@@ -4,7 +4,7 @@
 
 | 구분 | SQL에 정의된 범위 | 확인 기준 |
 | --- | --- | --- |
-| [Flyway V1~V21 및 V25](../src/main/resources/db/migration) | 기본 스키마에 테이블 29개, 외래키 31개 | 이 브랜치의 애플리케이션 테이블만 집계한다. V25에서 매매 이력 테이블 3개를 추가한다. 선행 PR의 V22~V24는 이 집계에서 제외한다. |
+| [Flyway V1~V21, V25, V28~V29](../src/main/resources/db/migration) | 기본 스키마에 테이블 30개, 외래키 33개 | 이 브랜치의 애플리케이션 테이블만 집계한다. 선행 PR의 V22~V24·V26·V27은 제외한다. |
 | [가상 주문 SQL](../src/main/resources/db/order/virtual_orders.sql) | 가상 주문·체결·이벤트 테이블 3개, 외래키 2개 | 녹화용 스키마에 별도로 적용하며 기본 스키마 집계에서 제외한다. |
 
 특정 DB에 적용된 버전은 해당 DB의 `flyway_schema_history`에서 확인한다. 앞의 두 물리 ERD에서 연결선은 SQL 외래키를 나타낸다. [팀 논리 설계](#팀-논리-설계와-구현-후보)에는 구현 후보와 업무상 연결도 포함된다.
@@ -18,6 +18,8 @@ erDiagram
     users ||--o{ social_accounts : authenticates
     users ||--o| user_profiles : has
     users ||--o{ user_consents : records
+    users ||--o{ optional_activity_records : owns
+    broker_accounts |o--o{ optional_activity_records : scopes
     users ||--o{ broker_accounts : owns
     broker_accounts ||--o| broker_account_credentials : authenticates
     broker_accounts ||--o{ asset_snapshots : closes
@@ -83,6 +85,16 @@ erDiagram
         bigint user_id FK
         uuid account_ref
         timestamptz disconnected_at
+        timestamptz history_consent_at
+    }
+    optional_activity_records {
+        bigint id PK
+        bigint user_id FK
+        bigint broker_account_id FK "nullable"
+        text[] source_kinds
+        text record_type
+        jsonb payload
+        timestamptz created_at
     }
     broker_account_credentials {
         bigint broker_account_id PK,FK
@@ -124,7 +136,7 @@ erDiagram
 ### 일별 실전계좌 잔고
 
 - [V21](../src/main/resources/db/migration/V21__create_asset_snapshots.sql) 적용 후 [장마감 자동 저장](accounts.md#장마감-자동-저장)을 켜면 일별 기록을 생성한다. 일반 잔고 조회는 기록을 생성하지 않는다. 가상 체결·잔고는 수집 대상에서 제외한다.
-- 계좌 요약을 추가하거나 수정할 때 연결 중인 한투 실전계좌인지 확인한다. 해제 이후 기존 이력은 남는다. 저장 서비스는 같은 거래일의 요약과 종목 내역을 한 트랜잭션으로 처리하고, 보유 종목이 없으면 요약만 남긴다.
+- 계좌 요약을 추가하거나 수정할 때 연결 중인 한투 실전계좌인지 확인한다. 사용자가 해제하면 종목별 보유 내역과 요약을 삭제한다. 저장 서비스는 같은 거래일의 요약과 종목 내역을 한 트랜잭션으로 처리하고, 보유 종목이 없으면 요약만 남긴다.
 - `trading_date`는 한국 거래일, `fetched_at`은 조회 완료 시각이다. 평가 시점을 확인할 수 없으면 `valuation_at`은 NULL로 둔다. 확인한 시각은 조회 완료 시각보다 늦을 수 없다. 요약 수정 시 트리거가 `updated_at`을 갱신한다.
 - 금액은 원 단위 NUMERIC(24,4), 두 단가는 NUMERIC(24,8)이다. 총자산은 한투 총평가금액을 그대로 저장한다. 순자산 미확인은 NULL이며, 예수금·D+2 추정 예수금과 평가손익은 음수를 허용한다. 요약의 매입금액은 계좌 합계, 상세의 매입금액은 종목별 금액이다.
 - 보유 내역은 스냅샷별로 한투 종목코드(`symbol`)가 고유하다. 활성 종목이 정확히 하나면 `stock_id`를 연결하고 트리거로 코드 일치를 검증한다. 미등록·비활성·중복으로 확정할 수 없으면 `stock_id`만 NULL로 두고 수량과 금액을 모두 저장한다. 마스터가 바뀌어도 당시 종목코드는 유지한다.
@@ -136,7 +148,7 @@ erDiagram
 - `is_current`가 참인 행은 계좌와 날짜별로 하나만 허용한다. `fetched_at`은 해당 버전을 처음 수집한 시각이고 `checked_at`은 같은 내용을 마지막으로 확인한 시각이다. 수량·손익·수수료 등이 바뀌면 이전 버전과 상세 행을 유지하고 그날의 주문·손익을 함께 새 버전으로 저장한다.
 - `broker_order_history`는 버전·지점·주문번호가 기본 키다. 지점을 확인할 수 없으면 빈 문자열을 저장하고 조회 시 미확인으로 처리한다. 주문 시각과 누적 체결량·대금은 건별 체결 시각과 구분한다. 앱 외부 주문도 보관하며 앱 주문 ID는 조회 시 원장과 일치하는 경우에만 연결한다.
 - `broker_trade_profits`는 버전·종목·매매 구분·대출일이 고유하다. 대출일 미제공도 같은 키로 취급한다. 매매 수량과 원 단위 대금은 BIGINT, 단가와 수익률은 NUMERIC이다. 실현손익·수수료·세금의 미제공은 NULL이다. 주문과 손익 사이에 일대일 관계를 만들지 않는다.
-- 수집 완료 후 저장 직전에 회원과 연결 상태를 다시 확인하고 해제 작업과 같은 계좌 행을 잠근다. DB 트리거도 가상·해제 계좌 쓰기를 거부한다. 버전 행을 삭제하면 해당 버전의 두 상세 테이블만 함께 삭제한다. 연결 해제는 이력을 물리 삭제하지 않는다.
+- 수집 완료 후 저장 직전에 회원과 연결 상태를 다시 확인하고 해제 작업과 같은 계좌 행을 잠근다. DB 트리거도 가상·해제 계좌 쓰기를 거부한다. 버전 행을 삭제하면 해당 버전의 두 상세 테이블만 함께 삭제한다. 과거 거래 동의 철회 시 연결일 이전의 모든 버전을, 사용자 계좌 해제 시 전체 이력을 삭제한다.
 - [자동 수집·재시도 및 조회 정책](trading-history.md#과거-매매-이력-자동-저장)을 참고한다. 인증 정보, 한투 응답 전문, 가상 체결은 저장 대상에서 제외한다.
 
 ## 기본 스키마의 물리 ERD
@@ -159,6 +171,8 @@ erDiagram
 | [V20](../src/main/resources/db/migration/V20__execution_fill_amount.sql) | `live_executions.filled_amount_krw`에 해당 시점 누적 체결 대금을 저장한다. 과거·미확인 값은 NULL이다. |
 | [V21](../src/main/resources/db/migration/V21__create_asset_snapshots.sql) | 일별 실전계좌 자산과 보유 종목. 공유 DB는 [V17~V20 적용 순서](../README.md#flyway-마이그레이션-순서)를 확인한다. |
 | [V25](../src/main/resources/db/migration/V25__create_trading_history.sql) | 계좌별 주문·매매손익과 정정 이력. 공유 DB에는 [선행 PR의 V22~V24](../README.md#flyway-마이그레이션-순서)를 먼저 적용한다. |
+| [V28](../src/main/resources/db/migration/V28__account_privacy.sql) | 과거 거래 동의, 계좌 소유권 복합키, 선택 활동 원본과 파생 결과. 공유 DB에는 V26·V27 선적용 필요 |
+| [V29](../src/main/resources/db/migration/V29__preserve_daily_buy_budget.sql) | 해제 계좌의 당일 사용분을 회원의 일일 한도에 합산한다. 계좌 ID와 주문 원본은 남기지 않는다 |
 
 ```mermaid
 erDiagram
@@ -242,6 +256,14 @@ erDiagram
     live_orders ||--o{ live_pending_notices : stages
     live_orders ||--o{ live_executions : reconciles
     users ||--o{ live_buy_limits : sets
+    live_buy_limits {
+        bigint user_id PK,FK
+        date trading_day PK
+        bigint daily_amount
+        bigint daily_orders
+        bigint charged_amount
+        bigint charged_orders
+    }
     live_buy_limits ||--o{ live_buy_blocks : blocks
     live_buy_limits ||--o{ live_trading_permissions : scopes
     broker_accounts ||--o{ live_trading_permissions : authorizes
@@ -302,7 +324,8 @@ erDiagram
     executions o|--o{ notifications : triggers
     price_alerts o|--o{ notifications : triggers
     users ||--o{ workspaces : owns
-    users ||--o{ activity_logs : generates
+    users ||--o{ optional_activity_records : generates
+    broker_accounts |o--o{ optional_activity_records : scopes
     users ||--o| user_settings : configures
     users ||--o{ user_consents : records
     broker_accounts ||--o{ order_limits : limits
@@ -334,11 +357,12 @@ erDiagram
 
 | 테이블 | 담당 | 주요 컬럼 | 제약과 조회 기준 |
 | --- | --- | --- | --- |
-| users | 동연 | status, kis_connected_at?, created_at | 내부 회원 ID를 유지한다. 신규 회원은 PENDING이며 가입 완료는 ACTIVE, 탈퇴는 WITHDRAWN이다 |
+| users | 동연 | status, kis_connected_at?, created_at | 내부 회원 ID를 유지한다. 신규 회원은 PENDING이며 가입 완료는 ACTIVE, 신규 탈퇴 요청은 회원과 소셜 연결을 삭제한다. 기존 WITHDRAWN 행은 로그인 거부를 유지한다 |
 | user_profiles | 동연 | user_id, nickname, investment_style, interests, registered_at | [V14](../src/main/resources/db/migration/V14__signup_profile_and_consent.sql). 회원 ID가 PK이자 FK이다. 관심 분야는 선택 순서의 text[]다 |
 | user_consents | 동연 | user_id, version, kind, accepted, decided_at | 회원·약관 버전·항목 복합 PK. 가입할 때 필수 2건과 선택 3건을 저장한다. 선택 항목은 생략하면 false다 |
 | social_accounts | 동연 | provider, provider_user_id, user_id | PK(provider, provider_user_id). user_id는 users.id를 참조한다. 구글은 검증된 sub로 구분하며 이메일로 계정을 합치지 않는다 |
-| broker_accounts | 동연 | user_id, broker, is_mock, account_ref, disconnected_at? | UNIQUE(user_id, broker, is_mock, account_ref). account_ref는 원문과 무관한 임의 UUID |
+| broker_accounts | 동연 | user_id, broker, is_mock, account_ref, disconnected_at?, history_consent_at? | UNIQUE(user_id, broker, is_mock, account_ref). UNIQUE(user_id, id). 동의 시각이 NULL이면 연결일 전 수집 금지 |
+| optional_activity_records | 동연 | user_id, broker_account_id?, source_kinds, record_type, payload, created_at | 회원과 계좌 복합 외래키. 원본과 파생 결과는 출처별로 동의를 확인하고 한 항목이라도 철회하면 해당 행을 삭제한다 |
 | asset_snapshots | 동연 | broker_account_id, trading_date, total_assets_krw, net_assets_krw?, deposit_krw, d2_estimated_deposit_krw, holdings_value_krw, purchase_amount_krw, evaluation_pnl_krw, valuation_at?, fetched_at, status, updated_at | UNIQUE(broker_account_id, trading_date). [일별 실전계좌 잔고](#일별-실전계좌-잔고) |
 | asset_snapshot_positions | 동연 | asset_snapshot_id, stock_id?, symbol, quantity, average_price_krw, purchase_amount_krw, valuation_price_krw, evaluation_amount_krw, evaluation_pnl_krw | UNIQUE(asset_snapshot_id, symbol). stock_id에 별도 인덱스 |
 | trading_history_days | 동연 | broker_account_id, trading_day, fetched_at, checked_at, is_current | 계좌·날짜별 최신 버전 하나. 정정 이전 버전 유지 |
@@ -355,7 +379,7 @@ erDiagram
 | price_alerts | 민희 | user_id, stock_id?, scope, direction, target_price?, drop_percent?, enabled | 가격 또는 하락률 중 하나를 지정. 보유 전체 조건은 stock_id 없이 신규 매수도 포함한다. 활성 조건은 stock_id로 조회 |
 | notifications | 민희 | user_id, order_id?, execution_id?, price_alert_id?, type, message, read_at? | 주문 거부·체결·가격 중 유형에 맞는 원본 하나만 연결. 수신자와 원본 소유자가 같은지 검증. (user_id, created_at) 인덱스 |
 | workspaces | 명준 | user_id, name, layout JSONB | 사용자별 복수 탭 허용. layout의 형식과 크기를 저장 전에 검증 |
-| activity_logs | 동연 | user_id, event_type, metadata JSONB | (user_id, created_at) 인덱스. 허용한 필드만 기록 |
+| 선택 기록 수집기 | 동연 | `optional_activity_records`에 적용할 입력 계약 | 허용한 필드와 해당하는 모든 동의 항목을 표시한다. 수집기 구현은 별도다 |
 
 ## 종목 마스터
 
@@ -389,7 +413,7 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 
 - 앱 주문에는 draft_id, 조건 주문에는 conditional_order_id를 각각 UNIQUE로 두고 외부 주문은 두 값 모두 비운다. 주문 출처를 APP, CONDITIONAL, EXTERNAL로 구분한다. 주문의 최종 수수료·세금은 체결 합계와 중복 집계하지 않는다.
 - 예약은 한 트랜잭션에서 상태를 조건부로 바꾸고 주문을 생성한다. 한도, 계좌 활성 상태, 시세 신선도, 자동 실행 중지를 전송 전에 재검사한다. 접수 불명 주문은 자동 재전송하지 않는다.
-- AI 요청 원문 등 선택 로그는 동의 상태를 확인한 뒤 activity_logs에 최소한으로 남긴다. 기능 실행에 필요한 주문 이력과 분리한다.
+- 선택 자료는 `optional_activity_records`에서 주문 원장과 분리한다. 이번 변경은 동의와 삭제를 처리하며 수집기를 실행하지 않는다. [계좌·기록 관리](account-privacy.md)를 따른다.
 - 계좌를 해제하면 그 계좌의 예약과 감시를 중단한다. 감시용 잔고는 더 이상 사용하지 않는다. 회원 전체와 개별 계좌의 범위가 섞이지 않도록 한다.
 
 ## 기능 구현 시 지킬 사항
@@ -399,7 +423,7 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 
 - 테이블명은 복수형, 컬럼명은 snake_case로 쓴다. 시각은 TIMESTAMPTZ, 금액은 NUMERIC과 Java BigDecimal을 쓴다. 수량과 가격은 양수로 제한한다. 상태는 VARCHAR와 CHECK로 허용값을 명시한다.
   - 주문 가격을 정수 원 단위로 저장하는 경우에는 BIGINT를 쓴다. 주문 수량도 BIGINT로 저장한다.
-- `orders`의 소유자는 연결 계좌에서 결정한다. 중복 요청은 같은 client_order_id로 조회하고, 다른 내용으로 재사용하면 409를 반환한다. 증권사 응답이 끊기면 접수 여부를 확인하기 전까지 재주문하지 않는다. 계좌 연결을 끊어도 주문·체결 기록은 연쇄 삭제하지 않는다.
+- `orders`의 소유자는 연결 계좌에서 결정한다. 중복 요청은 같은 client_order_id로 조회하고, 다른 내용으로 재사용하면 409를 반환한다. 증권사 응답이 끊기면 접수 여부를 확인하기 전까지 재주문하지 않는다. 사용자 계좌 해제 시 주문·체결 기록도 삭제한다.
 - `users.kis_connected_at`은 화면 표시용이다. 계좌 연결·해제 시 활성 계좌와 함께 갱신한다. 주문 전에는 해당 계좌의 소유권과 활성 상태를 다시 확인한다.
 - 한투 개인 키는 본인 로컬 개발 환경에서만 사용한다. 앱키, 시크릿, 토큰, 계좌번호 원문을 DB·로그·알림·화면 배치에 기록하지 않는다. 공용 서버 연동은 별도 검토가 필요하다.
 - 현재가와 호가는 영구 저장 대상에서 제외한다. 구독이나 캐시를 구현할 때 사용자별로 분리한다.

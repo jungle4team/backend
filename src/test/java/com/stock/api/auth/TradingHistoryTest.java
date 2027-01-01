@@ -51,7 +51,7 @@ class TradingHistoryTest {
         kis.reply(MockKisConfig.TOKEN);
         kis.reply(MockKisConfig.EMPTY);
         account = accounts.connect(owner, new KisCredentials("REAL", "fixture-key", "fixture-secret",
-                "00123456", "01", "demo-user")).accountId();
+                "00123456", "01", "demo-user"), true).accountId();
         kis.reset();
         session.setAttribute(AccountSession.ATTRIBUTE, new AccountSession(owner, true));
         base = "/api/accounts/" + account + "/";
@@ -215,6 +215,31 @@ class TradingHistoryTest {
         mvc.perform(read("orders", earlier, today)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.orders.length()").value(2));
         assertEquals(2, kis.requests.size());
+    }
+
+    @Test void withoutOptInOnlyTheConnectionDayAndLaterCanBeFetched() throws Exception {
+        db.update("UPDATE broker_accounts SET history_consent_at = NULL WHERE id = ?", account);
+        collect(today, 9);
+        for (String endpoint : List.of("orders", "trade-profits")) {
+            mvc.perform(read(endpoint, yesterday, today)).andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("HISTORY_CONSENT_REQUIRED"));
+        }
+        assertTrue(kis.requests.isEmpty());
+        kis.reply(page());
+        kis.reply(page());
+        collect(today, 10);
+        assertEquals(1, days());
+        assertTrue(kis.requests.getLast().contains("INQR_STRT_DT=" + date(today)));
+    }
+
+    @Test void revocationDuringCollectionPreventsSavingTheWholeResponse() {
+        kis.reply(page());
+        kis.reply(() -> {
+            db.update("UPDATE broker_accounts SET history_consent_at=NULL WHERE id=?", account);
+            return page();
+        });
+        assertEquals(403, assertThrows(ResponseStatusException.class, () -> collect(today, 9)).getStatusCode().value());
+        assertEquals(0, days());
     }
 
     @Test void resumesBackfillAcrossArchiveBoundaryAndStopsWhenAllDaysAreCovered() {

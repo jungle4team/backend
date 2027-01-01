@@ -16,8 +16,10 @@ import org.springframework.web.bind.annotation.*;
 @Profile("local & google & !prod & !demo")
 class SignupController {
     private final SignupService signup;
+    private final MemberSessions sessions;
 
-    SignupController(SignupService signup) {
+    SignupController(SignupService signup, MemberSessions sessions) {
+        this.sessions = sessions;
         this.signup = signup;
     }
 
@@ -36,6 +38,6 @@ class SignupController {
                   @RequestBody SignupService.Signup input, HttpServletRequest request) {
         signup.register(member.userId(), input);
         request.changeSessionId();
-        request.getSession(false).setAttribute(AccountSession.ATTRIBUTE, new AccountSession(member.userId(), true));
+        sessions.bind(request.getSession(false), member.userId(), true);
     }
 }
