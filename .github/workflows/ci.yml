@@ -1,7 +1,8 @@
 name: CI
 on:
-  push: { branches: [main, develop] }
+  push: { branches: [develop] }
   pull_request:
+    branches-ignore: [main]
 permissions:
   contents: read
 jobs:
