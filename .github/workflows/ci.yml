@@ -6,6 +6,8 @@ permissions:
   contents: read
 jobs:
   check:
+    outputs:
+      image_id: ${{ steps.image.outputs.artifact-id }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -23,3 +25,97 @@ jobs:
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: 21, cache: gradle }
       - run: ./gradlew build
+      - name: Build and smoke-test the runtime image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="jay-backend:$GITHUB_SHA"
+          docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
+          container=$(docker run -d --network host -e STOCK_MASTER_ENABLED=false "$image")
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          for attempt in {1..60}; do
+            if curl -fs --max-time 2 http://127.0.0.1:8080/api/health | grep -q '"status":"ok"'; then
+              exit 0
+            fi
+            [[ "$(docker inspect -f '{{.State.Running}}' "$container")" == true ]] || break
+            sleep 2
+          done
+          docker logs --tail 50 "$container"
+          exit 1
+      - name: Export the tested image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        run: docker save "jay-backend:$GITHUB_SHA" -o "$RUNNER_TEMP/image.tar"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        with:
+          name: image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+  publish:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.repository == 'jungle4team/backend'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency: ecr-${{ github.sha }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+      REPO: ${{ vars.ECR_REPOSITORY }}
+      URI: ${{ vars.ECR_URI }}
+    steps:
+      - name: Verify the publishing destination and artifact ID
+        env:
+          IMAGE_ID: ${{ needs.check.outputs.image_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_ID" =~ ^[0-9]+$ ]] || exit 1
+          [[ "$AWS_REGION" == ap-northeast-2 && "$REPO" == jay-backend ]] || exit 1
+          [[ "$ROLE_ARN" =~ ^arn:aws:iam::([0-9]{12}):role/jay-load-publish-backend$ ]] || exit 1
+          account="${BASH_REMATCH[1]}"
+          [[ "$URI" == "$account.dkr.ecr.$AWS_REGION.amazonaws.com/$REPO" ]] || exit 1
+          echo "ACCOUNT=$account" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.check.outputs.image_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/tested
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-session-name: gha-backend-${{ github.run_id }}
+          allowed-account-ids: ${{ env.ACCOUNT }}
+          mask-aws-account-id: true
+      - name: Publish once per commit and report the ECR digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          describe() {
+            aws ecr describe-images --repository-name "$REPO" --image-ids "imageTag=$GITHUB_SHA" \
+              --query 'imageDetails[0].imageDigest' --output text
+          }
+          if digest=$(describe 2>"$RUNNER_TEMP/lookup.err"); then
+            echo "This commit has already been published."
+          else
+            if ! grep -q '(ImageNotFoundException)' "$RUNNER_TEMP/lookup.err"; then
+              cat "$RUNNER_TEMP/lookup.err" >&2
+              exit 1
+            fi
+            docker load -i "$RUNNER_TEMP/tested/image.tar"
+            docker tag "$REPO:$GITHUB_SHA" "$URI:$GITHUB_SHA"
+            registry="${URI%%/*}"
+            trap 'docker logout "$registry" >/dev/null' EXIT
+            aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+            docker push "$URI:$GITHUB_SHA"
+            digest=$(describe)
+          fi
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          printf 'ECR `%s:%s` · `%s`\n' "$REPO" "$GITHUB_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"
