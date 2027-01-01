@@ -52,13 +52,17 @@ class AccountOpenApi {
                 error(connect, "400", "입력 형식 또는 필수 값 오류 (environment는 REAL만 허용)");
                 error(connect, "403", "CONSENT_REQUIRED, CSRF_INVALID 또는 KIS_AUTH_FAILED");
             }
-            for (String suffix : new String[]{"balance", "orders/today", "order-capacity"}) {
+            for (String suffix : new String[]{"balance", "orders/today", "orders", "trade-profits", "order-capacity"}) {
                 var path = api.getPaths().get("/api/accounts/{accountId}/" + suffix);
                 if (path == null || path.getGet() == null) continue;
                 Operation get = path.getGet();
                 upstream(get);
-                error(get, "400", "order-capacity".equals(suffix)
-                        ? "잘못된 계좌 ID, 종목 코드 또는 지정가" : "잘못된 계좌 ID 형식");
+                error(get, "400", switch (suffix) {
+                    case "order-capacity" -> "잘못된 계좌 ID, 종목 코드 또는 지정가";
+                    case "orders" -> "잘못된 계좌 ID, 조회 기간, 종목 코드, 매매 방향 또는 주문 상태";
+                    case "trade-profits" -> "잘못된 계좌 ID, 조회 기간 또는 종목 코드";
+                    default -> "잘못된 계좌 ID 형식";
+                });
                 error(get, "404", "본인의 활성 실전계좌를 찾을 수 없음");
             }
         };

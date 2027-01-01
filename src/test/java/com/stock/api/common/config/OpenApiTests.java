@@ -84,7 +84,7 @@ class OpenApiTests {
 
     @Test
     void readOnlyAccountPaths(@Autowired MockMvc mvc) throws Exception {
-        for (String suffix : new String[]{"orders/today", "order-capacity"}) {
+        for (String suffix : new String[]{"orders/today", "orders", "trade-profits", "order-capacity"}) {
             String path = "$.paths['/api/accounts/{accountId}/" + suffix + "']";
             var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
                     .andExpect(jsonPath(path + ".post").doesNotExist());

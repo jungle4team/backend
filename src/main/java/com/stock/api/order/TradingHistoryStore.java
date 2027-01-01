@@ -1,0 +1,194 @@
+package com.stock.api.order;
+
+import com.stock.api.auth.KisAccountResolver;
+import com.stock.api.auth.KisAccountResolver.Binding;
+import com.stock.api.kis.KisOrderHistory.*;
+import com.stock.api.kis.KisPeriodProfit;
+import com.stock.api.kis.KisPeriodProfit.Trade;
+import java.time.*;
+import java.time.temporal.ChronoUnit;
+import java.util.*;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+
+@Repository
+@Profile("local & !prod & !demo")
+class TradingHistoryStore {
+    record Saved<T>(Instant checkedAt, T data) {}
+    record Gap(LocalDate firstDay, LocalDate previous, LocalDate end) {}
+    private record Revision(long id, Instant checkedAt) {}
+    private final JdbcTemplate db;
+    private final NamedParameterJdbcTemplate named;
+    private final KisAccountResolver accounts;
+
+    TradingHistoryStore(JdbcTemplate db, KisAccountResolver accounts) {
+        this.db = db;
+        this.named = new NamedParameterJdbcTemplate(db);
+        this.accounts = accounts;
+    }
+
+    // Do not lose an older gap if the server was down longer than the initial backfill window.
+    Optional<Gap> newestGap(long account, LocalDate start, LocalDate end) {
+        return db.query("""
+                WITH bounds AS (
+                    SELECT least(min(trading_day), ?::date) AS first_day
+                    FROM trading_history_days WHERE broker_account_id = ? AND is_current
+                ), missing AS (
+                    SELECT first_day, first_day + n AS last_day
+                    FROM bounds, generate_series(0, ?::date - first_day) n
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM trading_history_days
+                        WHERE broker_account_id = ? AND trading_day = first_day + n AND is_current
+                    )
+                    ORDER BY n DESC LIMIT 1
+                )
+                SELECT first_day, last_day, (SELECT max(trading_day) FROM trading_history_days
+                    WHERE broker_account_id = ? AND is_current AND trading_day < last_day) AS previous
+                FROM missing
+                """, (rs, i) -> new Gap(rs.getObject("first_day", LocalDate.class),
+                        rs.getObject("previous", LocalDate.class), rs.getObject("last_day", LocalDate.class)),
+                start, account, end, account, account).stream().findFirst();
+    }
+
+    // Pin the immutable revision ids in one query so a concurrent refresh cannot mix versions.
+    private Map<LocalDate, Revision> current(long account, LocalDate from, LocalDate to) {
+        var days = new HashMap<LocalDate, Revision>();
+        db.query("""
+                SELECT trading_day, id, checked_at FROM trading_history_days
+                WHERE broker_account_id = ? AND trading_day BETWEEN ? AND ? AND is_current
+                """, rs -> {
+            days.put(rs.getObject(1, LocalDate.class), new Revision(rs.getLong(2), rs.getTimestamp(3).toInstant()));
+        }, account, from, to);
+        return days;
+    }
+
+    Optional<Saved<List<Entry>>> orders(long account, LocalDate from, LocalDate to, String symbol) {
+        return covered(account, from, to, ids -> readOrders(ids, symbol));
+    }
+
+    Optional<Saved<KisPeriodProfit>> profits(long account, LocalDate from, LocalDate to, String symbol) {
+        return covered(account, from, to, ids -> KisPeriodProfit.fromTrades(readTrades(ids, symbol)));
+    }
+
+    private <T> Optional<Saved<T>> covered(long account, LocalDate from, LocalDate to, Function<List<Long>, T> read) {
+        var days = current(account, from, to);
+        if (days.size() != ChronoUnit.DAYS.between(from, to) + 1) return Optional.empty();
+        var oldest = days.values().stream().map(Revision::checkedAt).min(Comparator.naturalOrder()).orElseThrow();
+        return Optional.of(new Saved<>(oldest, read.apply(ids(days))));
+    }
+
+    private static List<Long> ids(Map<LocalDate, Revision> days) {
+        return days.values().stream().map(Revision::id).toList();
+    }
+
+    private List<Entry> readOrders(List<Long> ids, String symbol) {
+        if (ids.isEmpty()) return List.of();
+        return named.query("""
+                SELECT * FROM broker_order_history
+                WHERE day_id IN (:ids) AND (:symbol = '' OR symbol = :symbol)
+                ORDER BY ordered_at DESC, order_no, branch
+                """, Map.of("ids", ids, "symbol", symbol == null ? "" : symbol), (rs, i) -> {
+            String original = rs.getString("original_order_no");
+            String branch = rs.getString("branch");
+            String venue = rs.getString("venue");
+            return new Entry(rs.getString("order_no"), original,
+                    original == null ? OrderRole.ORIGINAL : OrderRole.AMEND_OR_CANCEL,
+                    rs.getTimestamp("ordered_at").toInstant().atZone(TradingHistorySync.SEOUL).toOffsetDateTime(),
+                    rs.getString("symbol"), venue == null ? null : OrderVenue.valueOf(venue),
+                    rs.getString("name"), Side.valueOf(rs.getString("side")), rs.getString("order_type"),
+                    Status.valueOf(rs.getString("status")), rs.getBigDecimal("order_price_krw"),
+                    rs.getLong("quantity"), rs.getLong("filled_quantity"), rs.getLong("remaining_quantity"),
+                    rs.getLong("cancelled_quantity"), rs.getLong("rejected_quantity"),
+                    rs.getBigDecimal("filled_amount_krw"), rs.getBigDecimal("unfilled_amount_krw"),
+                    branch.isEmpty() ? null : branch, rs.getString("division"), null, null, false);
+        });
+    }
+
+    private List<Trade> readTrades(List<Long> ids, String symbol) {
+        if (ids.isEmpty()) return List.of();
+        return named.query("""
+                SELECT d.trading_day, t.* FROM broker_trade_profits t JOIN trading_history_days d ON d.id = t.day_id
+                WHERE day_id IN (:ids) AND (:symbol = '' OR symbol = :symbol)
+                ORDER BY d.trading_day DESC, symbol, trade_type, loan_date
+                """, Map.of("ids", ids, "symbol", symbol == null ? "" : symbol), (rs, i) ->
+                new Trade(rs.getObject("trading_day", LocalDate.class), rs.getString("symbol"),
+                        rs.getString("name"), rs.getString("trade_type"), rs.getObject("loan_date", LocalDate.class),
+                        rs.getBigDecimal("purchase_price_krw"), rs.getLong("buy_quantity"), rs.getLong("buy_amount_krw"),
+                        rs.getBigDecimal("sell_price_krw"), rs.getLong("sell_quantity"), rs.getLong("sell_amount_krw"),
+                        rs.getObject("realized_profit_krw", Long.class), rs.getBigDecimal("profit_rate_pct"),
+                        rs.getObject("fee_krw", Long.class), rs.getObject("tax_krw", Long.class)));
+    }
+
+    @Transactional
+    public void save(Binding owner, LocalDate from, LocalDate to, Instant started, Instant fetched,
+                     List<Entry> orders, List<Trade> trades) {
+        accounts.lockHistoryOwner(owner);
+        var previous = current(owner.accountId(), from, to);
+        if (previous.values().stream().anyMatch(day -> day.checkedAt().isAfter(started))) return;
+        var oldIds = ids(previous);
+        var oldOrders = byDay(readOrders(oldIds, null), o -> o.orderedAt().toLocalDate());
+        var oldTrades = byDay(readTrades(oldIds, null), Trade::tradingDay);
+        var newOrders = byDay(orders, o -> o.orderedAt().toLocalDate());
+        var newTrades = byDay(trades, Trade::tradingDay);
+        var checked = fetched.atOffset(ZoneOffset.UTC);
+        var changed = new HashMap<LocalDate, Long>();
+        var unchanged = new ArrayList<Long>();
+        for (var day = from; !day.isAfter(to); day = day.plusDays(1)) {
+            var last = previous.get(day);
+            if (last != null) {
+                if (Objects.equals(oldOrders.get(day), newOrders.get(day))
+                        && Objects.equals(oldTrades.get(day), newTrades.get(day))) {
+                    unchanged.add(last.id());
+                    continue;
+                }
+                db.update("UPDATE trading_history_days SET is_current = false WHERE id = ?", last.id());
+            }
+            changed.put(day, db.queryForObject("""
+                    INSERT INTO trading_history_days (broker_account_id, trading_day, fetched_at, checked_at)
+                    VALUES (?, ?, ?, ?) RETURNING id
+                    """, Long.class, owner.accountId(), day, checked, checked));
+        }
+        if (!unchanged.isEmpty()) {
+            named.update("UPDATE trading_history_days SET checked_at = :checked WHERE id IN (:ids)",
+                    Map.of("checked", checked, "ids", unchanged));
+        }
+        insertOrders(changed, orders);
+        insertTrades(changed, trades);
+    }
+
+    private static <T> Map<LocalDate, Set<T>> byDay(List<T> rows, Function<T, LocalDate> day) {
+        return rows.stream().collect(Collectors.groupingBy(day, Collectors.toSet()));
+    }
+
+    private void insertOrders(Map<LocalDate, Long> changed, List<Entry> orders) {
+        var rows = orders.stream().filter(o -> changed.containsKey(o.orderedAt().toLocalDate())).map(o ->
+                new Object[]{changed.get(o.orderedAt().toLocalDate()), Objects.toString(o.branch(), ""),
+                        o.orderNo(), o.originalOrderNo(), o.orderedAt(), o.symbol(), Objects.toString(o.venue(), null),
+                        o.division(), o.name(), o.side().name(), o.orderType(), o.status().name(), o.orderPriceKrw(), o.quantity(),
+                        o.filledQuantity(), o.remainingQuantity(), o.cancelledQuantity(), o.rejectedQuantity(),
+                        o.filledAmountKrw(), o.unfilledAmountKrw()}).toList();
+        if (!rows.isEmpty()) db.batchUpdate("""
+                INSERT INTO broker_order_history (day_id, branch, order_no, original_order_no, ordered_at, symbol,
+                    venue, division, name, side, order_type, status, order_price_krw, quantity, filled_quantity, remaining_quantity,
+                    cancelled_quantity, rejected_quantity, filled_amount_krw, unfilled_amount_krw)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, rows);
+    }
+
+    private void insertTrades(Map<LocalDate, Long> changed, List<Trade> trades) {
+        var rows = trades.stream().filter(t -> changed.containsKey(t.tradingDay())).map(t ->
+                new Object[]{changed.get(t.tradingDay()), t.symbol(), t.name(), t.tradeType(), t.loanDate(),
+                        t.purchasePriceKrw(), t.buyQuantity(), t.buyAmountKrw(), t.sellPriceKrw(), t.sellQuantity(),
+                        t.sellAmountKrw(), t.realizedProfitKrw(), t.profitRatePct(), t.feeKrw(), t.taxKrw()}).toList();
+        if (!rows.isEmpty()) db.batchUpdate("""
+                INSERT INTO broker_trade_profits (day_id, symbol, name, trade_type, loan_date, purchase_price_krw,
+                    buy_quantity, buy_amount_krw, sell_price_krw, sell_quantity, sell_amount_krw, realized_profit_krw,
+                    profit_rate_pct, fee_krw, tax_krw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, rows);
+    }
+}
