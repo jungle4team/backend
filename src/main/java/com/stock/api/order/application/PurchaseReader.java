@@ -91,8 +91,8 @@ public class PurchaseReader {
             ), fills AS (
                 SELECT f.*, e.filled>0 AND e.state=f.state
                          AND e.filled+e.remaining+e.canceled+e.rejected=f.quantity AS confirmed,
-                       CASE WHEN n.qty=e.filled AND (e.filled_amount_krw IS NULL OR e.filled_amount_krw=n.amount)
-                            THEN (f.trading_day+n.first_time) AT TIME ZONE 'Asia/Seoul' END AS first_fill
+                       n.first_time,
+                       n.qty=e.filled AND (e.filled_amount_krw IS NULL OR e.filled_amount_krw=n.amount) AS matched
                 FROM family f
                 LEFT JOIN LATERAL (
                     SELECT * FROM live_executions WHERE order_id=f.id ORDER BY sequence_no DESC LIMIT 1
@@ -100,11 +100,13 @@ public class PurchaseReader {
                 LEFT JOIN LATERAL (
                     SELECT min(notice_time) first_time, sum(quantity) qty, sum(quantity::numeric*price) amount
                     FROM live_execution_notices WHERE order_id=f.id AND event_type='FILL'
-                ) n ON e.filled>0
+                ) n ON true
             )
             SELECT root_id, symbol, trading_day, coalesce(bool_or(confirmed),false) filled,
-                   CASE WHEN bool_and(first_fill IS NOT NULL) FILTER (WHERE confirmed)
-                        THEN min(first_fill) FILTER (WHERE confirmed) END bought_at
+                   -- A notice can arrive before its cumulative row. Never date the family from a later revision.
+                   CASE WHEN bool_and(matched IS TRUE) FILTER (WHERE confirmed)
+                              AND min(first_time) = min(first_time) FILTER (WHERE confirmed)
+                        THEN (trading_day + min(first_time)) AT TIME ZONE 'Asia/Seoul' END bought_at
             FROM fills GROUP BY root_id,symbol,trading_day
             HAVING bool_or(id=:target) OR (symbol=:ticker AND bool_or(confirmed))
             ORDER BY trading_day DESC, bought_at DESC NULLS LAST, root_id LIMIT :count

@@ -186,6 +186,39 @@ class BuyReasonApiTest {
                 .andExpect(jsonPath("$.data[0].reasonId").value(id));
     }
 
+    @Test void waitsForEarlierOriginalFillBeforeDatingTheRevisedPurchase() throws Exception {
+        var root = order("BUY", "CANCELED", "LIMIT", null);
+        var revision = order("BUY", "FILLED", "REVISE", root);
+        db.update("UPDATE live_orders SET quantity=4 WHERE id=?", revision);
+        db.update("""
+                INSERT INTO live_execution_notices(order_id,receipt_code,event_type,notice_time,quantity,price)
+                VALUES (?,'01','FILL','09:01:00',1,70000), (?,'01','FILL','09:05:00',4,70000),
+                       (?,'01','FILL','09:03:00',5,70000)
+                """, root, revision, order);
+        db.update("""
+                INSERT INTO live_executions(order_id,filled,remaining,canceled,rejected,state,filled_amount_krw)
+                VALUES (?,4,0,0,0,'FILLED',280000)
+                """, revision);
+
+        String reason = save(revision);
+        send(get(base + "/purchases/" + root)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reason.reasonId").value(reason))
+                .andExpect(jsonPath("$.data.boughtAt").value(org.hamcrest.Matchers.nullValue()));
+        send(get(base + "/purchases").param("symbol", "005930")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].orderId").value(order.toString()))
+                .andExpect(jsonPath("$.data[1].orderId").value(root.toString()))
+                .andExpect(jsonPath("$.data[1].boughtAt").value(org.hamcrest.Matchers.nullValue()));
+
+        db.update("""
+                INSERT INTO live_executions(order_id,filled,remaining,canceled,rejected,state,filled_amount_krw)
+                VALUES (?,1,0,4,0,'CANCELED',70000)
+                """, root);
+        send(get(base + "/purchases/" + revision)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.boughtAt").value("2026-12-28T00:01:00Z"));
+        send(get(base + "/purchases").param("symbol", "005930")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[1].boughtAt").value("2026-12-28T00:01:00Z"));
+    }
+
     @Test void doesNotTreatAnUnconfirmedNoticeOrAMismatchedLedgerAsAFill() throws Exception {
         var unconfirmed = order("BUY", "FILLED", "LIMIT", null);
         db.update("""
