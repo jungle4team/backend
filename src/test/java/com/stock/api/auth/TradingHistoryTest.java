@@ -217,6 +217,54 @@ class TradingHistoryTest {
         assertEquals(2, kis.requests.size());
     }
 
+    @Test void ignoresDecimalScaleOnRecheckButRevisesAnActualPriceChange() {
+        var day = yesterday.minusDays(1);
+        String receipt = order(day, "0000000007");
+        String trade = sale(day, "005930", "300").replace("\"fee\":", "\"pfls_rt\":\"0.50\",\"fee\":");
+        kis.reply(page(receipt));
+        kis.reply(page(trade));
+        collect(yesterday, 9);
+        assertEquals(30, days());
+
+        String padded = receipt.replace("\"70000\"", "\"70000.00\"").replace("\"210000\"", "\"210000.0\"");
+        kis.reply(page(padded));
+        kis.reply(page(trade.replace("70000.25", "70000.2500").replace("72000", "72000.0")
+                .replace("0.50", "0.5")));
+        collect(yesterday, 10);
+        assertEquals(31, days());
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM trading_history_days d
+                JOIN broker_order_history o ON o.day_id=d.id JOIN broker_trade_profits t ON t.day_id=d.id
+                WHERE d.broker_account_id=? AND d.trading_day=? AND d.is_current AND d.checked_at>d.fetched_at
+                  AND scale(o.order_price_krw)=0 AND scale(t.purchase_price_krw)=2 AND scale(t.profit_rate_pct)=2
+                """, Integer.class, account, day));
+
+        kis.reply(page(receipt));
+        kis.reply(page(trade.replace("70000.25", "70000.26")));
+        collect(today, 10);
+        assertEquals(33, days());
+        assertEquals(List.of("70000.25", "70000.26"), db.queryForList("""
+                SELECT t.purchase_price_krw::text FROM broker_trade_profits t
+                JOIN trading_history_days d ON t.day_id=d.id
+                WHERE d.broker_account_id=? AND d.trading_day=? ORDER BY d.is_current
+                """, String.class, account, day));
+    }
+
+    @Test void distinguishesMissingRateFromConfirmedZeroOnRecheck() {
+        String trade = sale(yesterday, "005930", "0");
+        kis.reply(page());
+        kis.reply(page(trade));
+        collect(today, 9);
+        kis.reply(page());
+        kis.reply(page(trade.replace("\"fee\":", "\"pfls_rt\":\"0.00\",\"fee\":")));
+        collect(today, 10);
+        assertEquals(List.of(false, true), db.queryForList("""
+                SELECT t.profit_rate_pct IS NOT NULL FROM broker_trade_profits t
+                JOIN trading_history_days d ON t.day_id=d.id
+                WHERE d.broker_account_id=? AND d.trading_day=? ORDER BY d.is_current
+                """, Boolean.class, account, yesterday));
+    }
+
     @Test void resumesBackfillAcrossArchiveBoundaryAndStopsWhenAllDaysAreCovered() {
         var first = today.minusDays(365);
         var cutoff = today.minusMonths(3);
