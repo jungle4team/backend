@@ -1505,6 +1505,11 @@ class KisMarketProviderTest {
 
     @Test void rejectedPrivateAckDoesNotBlockQuotesOrRecoveryAndLateKeysCannotCrossConnections() throws Exception {
         var session = session(42);
+        var release = new CompletableFuture<Void>();
+        when(session.refresh()).thenAnswer(call -> {
+            release.get(5, TimeUnit.SECONDS);
+            return new com.stock.api.order.execution.ExecutionRecovery.Report(Map.of(), Set.of());
+        });
         var active = new AtomicBoolean(true);
         feed.bindExecutions(CREDENTIALS, session, active::get);
         feed.acquire(TRADES);
@@ -1519,9 +1524,20 @@ class KisMarketProviderTest {
         ack("005930", true);
         verify(session, timeout(2000)).refresh();
         ms.addAndGet(30_000);
-        feed.tick();
-        assertTrue(sent.remove().contains("H0STCNI0"));
-        verify(session, timeout(2000).atLeast(2)).refresh();
+        // A retry can fall between refresh() entry and the worker clearing its busy flag.
+        try {
+            feed.tick();
+            assertTrue(sent.remove().contains("H0STCNI0"));
+            verify(session, times(1)).refresh();
+        } finally {
+            release.complete(null);
+        }
+        // Continue scheduler ticks without advancing another recovery interval.
+        org.awaitility.Awaitility.await().pollInSameThread().pollInterval(Duration.ofMillis(10))
+                .atMost(Duration.ofSeconds(2)).untilAsserted(() -> {
+                    feed.tick();
+                    verify(session, times(2)).refresh();
+                });
         receive(noticeAck("testHts", KEY));
         var oldPeer = peers.getLast();
         var oldSocket = sockets.getLast();
