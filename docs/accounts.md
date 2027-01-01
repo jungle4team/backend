@@ -49,6 +49,7 @@ java scripts/SetupKisKeys.java
 | GET `/api/accounts/{accountId}/orders/today` | 200 | 한국 시간으로 오늘의 국내주식 주문과 누적 체결 내역을 조회한다. |
 | GET `/api/accounts/{accountId}/orders?from=2026-12-01&to=2026-12-28` | 200 | [기간별 주문](trading-history.md)과 누적 체결. 종목·매매 방향·주문 상태 필터를 지원한다. |
 | GET `/api/accounts/{accountId}/trade-profits?from=2026-12-01&to=2026-12-28` | 200 | [매매 내역과 실현손익](trading-history.md). 매매일·종목별 내역과 일별·종목별·기간 합계를 반환한다. |
+| GET `/api/accounts/{accountId}/asset-changes?from=2026-12-01&to=2026-12-28` | 200 | [계좌 변동](#계좌-변동). 전 거래일 대비 총자산 차액, 평가손익 변화, 매매 및 입출금을 구분한다. |
 | GET `/api/accounts/{accountId}/order-capacity?symbol=005930` | 200 | 매수 가능 금액·수량과 매도 가능 수량을 조회한다. 추가 쿼리 `limitPriceKrw`는 선택이다. |
 
 가상 연결 요청과 성공 응답 예시다. 계좌번호와 상품코드는 문자열로 전달한다. HTS ID는 형식만 검사한다.
@@ -276,6 +277,33 @@ sequenceDiagram
 - 연결 후에는 [KisAccountResolver](../src/main/java/com/stock/api/auth/KisAccountResolver.java)가 매 요청마다 회원과 계좌를 함께 확인한다. 캐시 적중 시에도 소유권과 암호문을 검증한다. `users.kis_connected_at`으로 권한을 판단하지 않는다.
 - [KisGateway](../src/main/java/com/stock/api/kis/KisGateway.java)가 [실전 호스트](https://github.com/koreainvestment/open-trading-api/blob/main/kis_devlp.yaml) `https://openapi.koreainvestment.com:9443`와 인증 헤더를 관리한다. 호출자가 URL, 헤더, 거래 ID를 지정할 수 없다. REST 접근 토큰과 WebSocket 접속키는 별개다. 실시간 접속키와 호출량 제어는 민희 담당이다.
 - 조회를 추가할 때는 `KisReadRequest` 안에 결과 타입과 요청 레코드를 선언한다. `KisGateway`에 고정된 GET 경로·거래 ID를 추가하고 `KisReadSession`에서 도메인 값으로 변환한다. HTTP 대역으로 경로, 토큰 재사용, 권한 거부와 오류 처리를 확인한다. 주문 요청을 이 목록에 추가하지 않는다.
+
+## 계좌 변동
+
+`GET /api/accounts/{accountId}/asset-changes?from=2026-12-28&to=2026-12-30`
+
+한국 날짜 양끝 포함 최대 366일, 오늘까지 조회한다. 로그인과 필수 동의가 필요하며 본인의 연결된 한투 실전계좌만 조회할 수 있다. 잘못된 기간은 400, 타인·모의·해제 계좌는 404다. 한투 호출이나 저장 작업을 일으키지 않는다.
+
+`data`는 `accountId`, `environment`(`REAL`), `from`, `to`, `changes`를 담는다. 기록이 없는 기간은 빈 배열이다. `changes`에는 스냅샷이 있는 날만 오름차순으로 들어간다. 조회 시작일 직전 기록은 계산에만 사용한다.
+
+| 일별 필드 | 의미 |
+| --- | --- |
+| `tradingDate`, `fetchedAt`, `snapshotStatus`, `totalAssetsKrw` | 거래일, 잔고 조회 완료 시각, 종목 합계 대조 상태, 총자산 |
+| `comparisonStatus` | `AVAILABLE`은 직전 거래일 기록 있음, `NO_PREVIOUS_SNAPSHOT`은 과거 기록 없음, `SNAPSHOT_GAP`은 직전 거래일인지 확인 불가 |
+| `previousTradingDate`, `previousSnapshotStatus`, `previousTotalAssetsKrw` | 비교한 거래일과 대조 상태, 이전 총자산. 비교 불가 시 모두 null |
+| `totalAssetsChangeKrw`, `evaluationPnlChangeKrw` | 총자산과 평가손익 각각의 당일 값에서 직전 거래일 값을 뺀 금액. 비교 불가 시 null |
+| `orderFills` | 해당 날짜의 매수·매도 체결 수량과 대금. 잔량 취소 주문도 실제 체결분만 합산한다. 체결 행이 없으면 null |
+| `trades` | 같은 날짜의 [증권사 매매손익 합계](trading-history.md#실현손익과-거래-금액). 주문 체결 대금과 중복 합산하지 않는다. |
+| `tradeStatus` | `UNCOLLECTED`는 미수집, `NO_TRADES`는 수집 완료 후 거래 없음, `INCOMPLETE`는 매도 손익 누락 또는 주문 체결과 손익 자료 불일치, `REPORTED`는 증권사 매매손익 집계 |
+| `cashFlow` | 두 잔고 조회 완료 시각 사이의 외부 입금(`depositsKrw`), 출금(`withdrawalsKrw`), 순입금(`netFlowKrw`). 확인된 0건은 `VERIFIED`와 0원, 근거 부족은 `UNVERIFIED`와 금액 세 개 모두 null |
+| `changeExcludingCashFlowKrw` | 총자산 차액 − 순입금. 비교 불가 또는 입출금 미확인 시 null |
+| `unexplainedChangeKrw` | 입출금 제외 변동액 − 평가손익 변화 − 실현손익. 계산 자료가 부족하거나 매매 자료가 불일치하면 null |
+
+예를 들어 총자산이 82,000원 늘고 입금 100,000원, 출금 30,000원이 확인되면 순입금은 70,000원이고 입출금 제외 변동은 12,000원이다. 평가손익이 5,000원 늘고 실현손익이 7,000원이면 잔차는 0원이다. 입출금을 확인할 수 없다면 총자산 차액 82,000원은 그대로 제공하고 입출금 제외 변동과 잔차를 비워 둔다.
+
+- 직전 거래일은 등록된 KRX 시간표를 사용한다. 시간표 밖에서는 주말만 건너뛴 인접 평일을 비교하며 그 외 공백은 미확인으로 둔다. 누락일에 현재 잔고를 채우지 않는다.
+- 매매는 해당 거래일의 최신 수집 버전 기준이다. 장마감 이후 체결, 배당, 이자, 결제 시차 등으로 잔차가 생길 수 있다. 잔차를 입출금으로 추정하지 않는다. 평가손익 변화에는 매도로 사라진 미실현손익도 반영된다. 매매대금을 수익으로 더하거나 증권사 실현손익에서 비용을 다시 빼지 않는다.
+- [입출금 자료](database.md#계좌-입출금-명세)는 별도 수집기가 확인한 구간만 사용한다. 이 버전은 내부 저장 경로만 제공하며 실전 입출금 자동 수집은 연결되어 있지 않다. 따라서 기존 잔고와 매매 이력만 있는 계좌의 입출금은 미확인으로 표시된다.
 
 ## 기간별 매매 내역 보관
 

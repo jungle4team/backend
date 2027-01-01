@@ -72,6 +72,16 @@ class OpenApiTests {
                 .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['504']").exists());
     }
 
+    @Test void dailyAssetChangesAreReadOnlyAndStored(@Autowired MockMvc mvc) throws Exception {
+        String path = "$.paths['/api/accounts/{accountId}/asset-changes']";
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(path + ".post").doesNotExist())
+                .andExpect(jsonPath(path + ".get.responses['502']").doesNotExist())
+                .andExpect(jsonPath("$.components.schemas.DailyAssetChange.properties.cashFlow").exists());
+        for (String status : java.util.List.of("200", "400", "401", "403", "404"))
+            result.andExpect(jsonPath(path + ".get.responses['" + status + "']").exists());
+    }
+
     @Test
     void priceAlertSchemaMustNotResolveToVirtualOrder(@Autowired MockMvc mvc) throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())

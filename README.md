@@ -158,6 +158,7 @@ java scripts/SetupKisKeys.java
 - 잔고와 매매 가능량은 개인 인증을 사용하고, 현재가는 서버 시세 인증으로 조회한다. [공통 REST 인증 클라이언트](docs/accounts.md#공통-rest-인증-클라이언트)가 요청별 인증을 구분한다. 시세를 설정해도 실전 주문 전송은 기본 비활성 상태다.
 - `local`에서 본인 계좌의 잔고·총자산·종목별 비중, 당일 주문 내역과 종목별 매매 가능량을 조회한다. 구글 세션과 필수 동의가 연결되기 전에는 보호된 요청이 거부된다.
 - [매매 가능량](docs/accounts.md#실전계좌-주문-가능량)의 매수 한도는 시장가 기준이며 지정가 참고값은 `limitReference`로 구분한다. 당일 주문의 `orderRole`로 원주문과 정정·취소 요청을 구분한다. 계좌 403 응답은 [오류 코드](docs/runtime.md#mvc-오류-응답)에 따라 처리한다.
+- [계좌 변동](docs/accounts.md#계좌-변동)은 전 거래일 대비 총자산과 평가손익의 차이, 매매와 입출금을 구분해 조회한다. 저장된 자료만 사용하고 입출금이 미확인이면 조정 금액을 비워 둔다.
 - 주문 테스트용 [가상 계좌 초기값](docs/accounts.md#주문-테스트용-가상-계좌)은 `local,order-mock`에서만 제공한다. 주문 테스트는 실전 조회와 별도 경로를 사용한다.
 - [장마감 자동 저장](docs/accounts.md#장마감-자동-저장)은 기본으로 꺼져 있다. 활성화하면 [서버 시세 인증](#한투-서버-시세)으로 KRX 개장일을 확인하고, 정규장 마감 후 개인 계좌 인증으로 조회한 잔고와 보유 종목을 하루 한 번 저장한다.
 
@@ -222,9 +223,11 @@ java scripts/SetupKisKeys.java
 | `V20` | 민희 · 실전 주문 | [누적 체결 대금](src/main/resources/db/migration/V20__execution_fill_amount.sql) |
 | `V21` | 동연 · `account` | [실전계좌 일별 자산과 종목별 보유 이력](src/main/resources/db/migration/V21__create_asset_snapshots.sql) |
 | `V25` | 동연 · `order` | [계좌별 매매 이력 수집일·주문 내역·실현손익](src/main/resources/db/migration/V25__create_trading_history.sql) |
+| `V26` | 동연 · `account` | [장마감 사이 입출금 확인 구간과 이체 내역](src/main/resources/db/migration/V26__account_cash_flows.sql) |
 
 공유 DB에는 [주문·시세 통합 PR #45](https://github.com/jungle4team/backend/pull/45)의 V17~V20을 먼저 적용하고, [장마감 잔고 PR #48](https://github.com/jungle4team/backend/pull/48)의 V21을 적용한다.
 V25는 [#49](https://github.com/jungle4team/backend/pull/49)의 V22·V23과 [#51](https://github.com/jungle4team/backend/pull/51)의 V24가 반영된 뒤에 적용한다.
+V26은 [#52](https://github.com/jungle4team/backend/pull/52)의 V25 적용 후 사용한다. 계좌 변동 조회에 필요한 실전계좌 확인 트리거와 매매 이력 테이블을 사용한다.
 
 1. **작업 시작** — 최신 `develop`과 열린 PR에서 사용 중인 번호를 확인한다. PR 설명에 버전, 파일명, 선행 PR을 적는다. 예를 들어 `V2__create_orders.sql`은 파일명 예시이며 주문 기능에 예약된 번호는 아니다.
 2. **병합 순서** — `V1`을 먼저 병합하고 이후에도 낮은 번호부터 적용한다. 회원 테이블을 참조하는 작업은 로그인 PR을 선행 PR로 표시한다. 높은 번호를 먼저 적용한 DB에서는 뒤늦게 추가한 낮은 버전이 자동 적용되지 않을 수 있다.
