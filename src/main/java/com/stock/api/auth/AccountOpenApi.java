@@ -61,6 +61,17 @@ class AccountOpenApi {
                         ? "잘못된 계좌 ID, 종목 코드 또는 지정가" : "잘못된 계좌 ID 형식");
                 error(get, "404", "본인의 활성 실전계좌를 찾을 수 없음");
             }
+            for (String suffix : new String[]{"asset-snapshots", "asset-snapshots/{tradingDate}"}) {
+                var path = api.getPaths().get("/api/accounts/{accountId}/" + suffix);
+                if (path == null || path.getGet() == null) continue;
+                Operation get = path.getGet();
+                protectedOperation(get);
+                boolean list = suffix.equals("asset-snapshots");
+                error(get, "400", list ? "잘못된 계좌 ID 형식, 날짜 누락·형식 오류, 미래·역순·366일 초과 기간"
+                        : "잘못된 계좌 ID·날짜 형식 또는 미래 거래일");
+                error(get, "404", list ? "본인의 활성 실전계좌를 찾을 수 없음"
+                        : "본인의 활성 실전계좌 또는 해당 거래일 기록을 찾을 수 없음");
+            }
         };
     }
 

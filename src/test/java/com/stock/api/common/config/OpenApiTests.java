@@ -14,6 +14,19 @@ import org.springframework.test.web.servlet.MockMvc;
 @AutoConfigureMockMvc(addFilters = false)
 @ActiveProfiles("local")
 class OpenApiTests {
+    @Test void assetSnapshotsDocumentLocalReads(@Autowired MockMvc mvc) throws Exception {
+        String route = "/api/accounts/{accountId}/asset-snapshots";
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk());
+        for (String path : java.util.List.of(route, route + "/{tradingDate}")) {
+            var responses = "$.paths['" + path + "'].get.responses";
+            for (String status : java.util.List.of("200", "400", "401", "403", "404"))
+                result.andExpect(jsonPath(responses + "['" + status + "']").exists());
+            result.andExpect(jsonPath(responses + "['502']").doesNotExist());
+        }
+        result.andExpect(jsonPath("$.components.schemas.AssetSnapshotList.properties.snapshots.type").value("array"))
+                .andExpect(jsonPath("$.components.schemas.AssetSnapshotDetail.properties.positions.type").value("array"));
+    }
+
     @Test
     void watchlistsUseStockIdsAndRequireCsrfForWrites(@Autowired MockMvc mvc) throws Exception {
         String item = "$.paths['/api/watchlists/{stockId}']";

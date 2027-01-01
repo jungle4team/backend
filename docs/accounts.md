@@ -46,6 +46,8 @@ java scripts/SetupKisKeys.java
 | POST `/api/accounts` | 201 또는 200 | 토큰과 전체 잔고 조회를 검증한다. 같은 계좌를 다시 연결하면 ID를 유지하고 인증 정보를 갱신한다. |
 | GET `/api/accounts` | 200 | 본인 활성 실전계좌 목록을 반환한다. 없으면 `{"data":[]}`이다. |
 | GET `/api/accounts/{accountId}/balance` | 200 | 예수금, D+2 추정 예수금, 총자산과 종목별 평가금액·비중을 조회한다. |
+| GET `/api/accounts/{accountId}/asset-snapshots?from=2026-12-01&to=2026-12-28` | 200 | [장마감 계좌 요약](#장마감-스냅샷-조회)을 거래일 오름차순으로 조회한다. |
+| GET `/api/accounts/{accountId}/asset-snapshots/2026-12-28` | 200 | 해당 거래일의 계좌 요약과 보유 종목을 조회한다. |
 | GET `/api/accounts/{accountId}/orders/today` | 200 | 한국 시간으로 오늘의 국내주식 주문과 누적 체결 내역을 조회한다. |
 | GET `/api/accounts/{accountId}/order-capacity?symbol=005930` | 200 | 매수 가능 금액·수량과 매도 가능 수량을 조회한다. 추가 쿼리 `limitPriceKrw`는 선택이다. |
 
@@ -82,6 +84,43 @@ java scripts/SetupKisKeys.java
 
 ```json
 {"data":{"accountId":42,"environment":"REAL","fetchedAt":"2026-12-25T06:30:00Z","depositKrw":1250000,"d2EstimatedDepositKrw":1200000,"totalAssetsKrw":1935000,"netAssetsKrw":1935000,"totalPurchaseAmountKrw":700000,"holdingsValueKrw":735000,"evaluationPnlKrw":35000,"holdings":[{"symbol":"005930","name":"삼성전자","quantity":10,"averagePriceKrw":70000,"purchaseAmountKrw":700000,"currentPriceKrw":73500,"dayChangePct":-0.4,"evaluationPnlKrw":35000,"returnPct":5.0,"evaluationAmountKrw":735000,"weightPct":37.98}]}}
+```
+
+### 장마감 스냅샷 조회
+
+본인의 연결된 한투 실전계좌에서 [장마감 자동 저장](#장마감-자동-저장)으로 남긴 기록만 조회한다. 자동 저장 설정과 무관하게 조회할 수 있으며, 누락된 날짜에 한투를 호출하거나 현재 잔고로 값을 채우지 않는다.
+
+- 목록의 `from`과 `to`는 필수다. 한국 날짜(`YYYY-MM-DD`) 기준 오늘까지 양끝 포함 최대 366일이다. `data`에는 `accountId`, `environment`(`REAL`), `from`, `to`, `snapshots`가 있다. 저장된 날만 오름차순으로 반환하고, 기간 안에 기록이 없으면 `snapshots`는 빈 배열이다.
+- 상세의 `tradingDate`는 한국 거래일이다. `data.summary`는 목록의 한 항목과 같은 구조이며, `data.positions`는 종목코드 오름차순이다. 기록은 있지만 보유 종목이 없으면 200과 빈 배열을 반환한다. 해당 날짜의 계좌 기록 자체가 없으면 404다.
+- 누락된 날짜 파라미터, 잘못된 날짜 형식, 역순·미래·366일 초과 기간은 400이다. 타인·해제·모의계좌는 404다.
+- 금액은 원 단위다. `valuationAt`은 평가 기준 시각, `fetchedAt`은 잔고 조회 완료 시각이다. 시각은 UTC로 반환한다. 순자산·평가 기준 시각·종목 ID가 미확인인 경우 해당 값은 `null`이다. `valuationPriceKrw`는 당시 잔고의 평가단가다.
+- `status`는 계좌 요약과 종목 합계의 대조 결과다. 대조 전(`PENDING`), 일치(`CONFIRMED`), 불일치(`MISMATCH`) 모두 당시 값으로 반환한다.
+
+상세 응답 예시
+
+```json
+{
+  "data": {
+    "accountId": 42,
+    "environment": "REAL",
+    "summary": {
+      "tradingDate": "2026-12-28",
+      "totalAssetsKrw": 1935000, "netAssetsKrw": null,
+      "depositKrw": 1250000, "d2EstimatedDepositKrw": 1200000,
+      "holdingsValueKrw": 735000, "totalPurchaseAmountKrw": 700000,
+      "evaluationPnlKrw": 35000, "status": "CONFIRMED",
+      "valuationAt": null, "fetchedAt": "2026-12-28T06:35:00Z"
+    },
+    "positions": [
+      {
+        "stockId": 17, "symbol": "005930", "quantity": 10,
+        "averagePriceKrw": 70000, "purchaseAmountKrw": 700000,
+        "valuationPriceKrw": 73500, "evaluationAmountKrw": 735000,
+        "evaluationPnlKrw": 35000
+      }
+    ]
+  }
+}
 ```
 
 ### 당일 주문 내역

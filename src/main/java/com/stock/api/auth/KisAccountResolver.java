@@ -50,7 +50,7 @@ public class KisAccountResolver {
     }
 
     /** Streaming inbox reads need only the active binding, never the credential payload. */
-    boolean active(long userId, long accountId) {
+    public boolean active(long userId, long accountId) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT 1 FROM broker_accounts a
                 JOIN broker_account_credentials c ON c.broker_account_id = a.id
