@@ -85,14 +85,14 @@ public class AssetChangeReader {
         return new AssetChanges(accountId, KisCredentials.REAL, from, to, changes);
     }
 
-    /** Shared by the daily change view and the period report. Verify ownership even for empty periods. */
+    /** Check the full requested range before either view can read stored data, even for empty periods. */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<BalanceWindow> balances(long userId, long accountId, LocalDate from, LocalDate to) {
         if (from.getYear() < 1000 || from.isAfter(to) || to.isAfter(LocalDate.now(AssetSnapshotJob.SEOUL))
                 || ChronoUnit.DAYS.between(from, to) >= 366) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
-        if (!accounts.active(userId, accountId)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        accounts.historyScope(new KisAccountResolver.Binding(userId, accountId), false).require(from);
 
         // 요청 첫날도 비교할 수 있도록 같은 계좌의 직전 기록을 한 건 더 읽는다.
         var snapshots = db.query("""

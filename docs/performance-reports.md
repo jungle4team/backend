@@ -121,3 +121,5 @@ GET /api/accounts/42/performance-reports?from=2026-12-29&to=2026-12-30
 - `lossLimits.observedDays`는 관측이 한 번 이상 있는 날짜 수다. `missingDays`와 `missingDates`는 관측이 전혀 없는 날짜를 나타낸다. `status`는 모든 대상일에 관측이 있으면 `OBSERVED`, 일부에만 있으면 `PARTIAL`이다. `nearDays`와 `reachedDays`는 관측일만 집계한다. 관측일이 하나도 없으면 `NO_OBSERVATIONS`와 두 건수 모두 `null`을 반환한다.
 
 [공통 오류 규격](runtime.md#mvc-오류-응답)에 따라 잘못된 기간이나 계좌 ID 형식은 400, 세션 없음은 401, 필수 동의 누락은 403, 타인·미존재·모의·해제 계좌는 404다.
+
+[과거 거래 동의](account-privacy.md)는 이미 저장한 거래를 읽을 때도 계좌별로 확인한다. 한국 날짜로 연결일부터는 과거 거래 동의가 필요 없다. 그 이전은 동의한 계좌에 한해 동의일의 1년 전 같은 날짜부터 허용한다. 허용 시작일보다 이른 날이 하나라도 포함되면 403 `HISTORY_CONSENT_REQUIRED`를 반환한다. 일부 날짜만 합산하거나 미수집으로 대체하지 않는다. 연결일부터 다시 조회하거나 동의 설정을 안내한다.

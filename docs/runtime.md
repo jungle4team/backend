@@ -71,7 +71,7 @@ public ApiResponse<HealthResponse> health() {
 | 400 | VALIDATION_FAILED | 요청 DTO 검증 실패 시 MethodArgumentNotValidException. 계좌 연결 시 environment가 REAL이 아닌 경우 포함 |
 | 401 | UNAUTHORIZED | 내 상태·가입·로그아웃·계좌 요청에서 세션이 없거나 회원이 삭제·탈퇴한 경우. 구글 세션의 동의 상태가 DB의 가입 상태와 다를 때도 해당 세션을 무효화하고 재로그인을 요구한다 |
 | 403 | CONSENT_REQUIRED | 계좌·기록 관리·탈퇴 요청에 필요한 필수 약관 동의 누락 |
-| 403 | HISTORY_CONSENT_REQUIRED | 기간별 주문·실현손익의 시작일이 연결일보다 이르며 과거 거래 동의가 없거나 허용한 1년 범위를 벗어남 |
+| 403 | HISTORY_CONSENT_REQUIRED | 기간별 주문·실현손익·성과 리포트·계좌 변동의 시작일이 연결일보다 이르며 과거 거래 동의가 없거나 허용한 1년 범위를 벗어남. 저장된 이력의 존재와 무관하게 요청 전체를 거부 |
 | 403 | CSRF_INVALID | 가입·로그아웃·기록 관리·탈퇴 및 계좌 경로의 GET·HEAD·OPTIONS 외 요청에서 `X-CSRF-TOKEN`이 없거나 세션과 불일치 |
 | 403 | KIS_AUTH_FAILED | 한투가 앱 인증 정보 또는 접근 권한을 거부함 |
 | 403 | ORDER_LOCKED | 30분 이상 주문 활동이 없어 실전 주문 초안 생성·제출이 잠김. 다시 인증한 후 진행한다. 기존 주문 조회와 접수 대조는 가능하다 |

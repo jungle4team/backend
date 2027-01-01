@@ -89,6 +89,8 @@ class OpenApiTests {
     @Test void performanceReportIsReadOnlyAndStored(@Autowired MockMvc mvc) throws Exception {
         String path = "$.paths['/api/accounts/{accountId}/performance-reports']";
         var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(path + ".get.responses['403'].description")
+                        .value(org.hamcrest.Matchers.containsString("HISTORY_CONSENT_REQUIRED")))
                 .andExpect(jsonPath(path + ".post").doesNotExist())
                 .andExpect(jsonPath(path + ".get.responses['502']").doesNotExist())
                 .andExpect(jsonPath("$.components.schemas.PerformanceReport.properties.bySymbol").exists())
@@ -101,6 +103,8 @@ class OpenApiTests {
     @Test void dailyAssetChangesAreReadOnlyAndStored(@Autowired MockMvc mvc) throws Exception {
         String path = "$.paths['/api/accounts/{accountId}/asset-changes']";
         var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(path + ".get.responses['403'].description")
+                        .value(org.hamcrest.Matchers.containsString("HISTORY_CONSENT_REQUIRED")))
                 .andExpect(jsonPath(path + ".post").doesNotExist())
                 .andExpect(jsonPath(path + ".get.responses['502']").doesNotExist())
                 .andExpect(jsonPath("$.components.schemas.DailyAssetChange.properties.cashFlow").exists());

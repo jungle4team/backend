@@ -251,7 +251,18 @@ class PrivacyTests {
                 SELECT id,(created_at AT TIME ZONE 'Asia/Seoul')::date - n,now(),now(),live
                 FROM broker_accounts CROSS JOIN (VALUES(0,true),(1,true),(1,false)) t(n,live) WHERE id=?
                 """, id);
+        String reports = "/api/accounts/" + id + "/performance-reports";
+        var day = db.queryForObject("SELECT (created_at AT TIME ZONE 'Asia/Seoul')::date FROM broker_accounts WHERE id=?",
+                java.time.LocalDate.class, id);
+        String linked = day.toString();
+        String previous = day.minusDays(1).toString();
+        mvc.perform(get(reports).session(session).param("from", previous).param("to", linked))
+                .andExpect(status().isOk());
         mvc.perform(request(delete(path)).header(CONFIRM, "history-v1")).andExpect(status().isNoContent());
+        mvc.perform(get(reports).session(session).param("from", previous).param("to", linked))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("HISTORY_CONSENT_REQUIRED"));
+        mvc.perform(get(reports).session(session).param("from", linked).param("to", linked))
+                .andExpect(status().isOk());
         assertEquals(1, count("SELECT count(*) FROM trading_history_days WHERE broker_account_id=?", id));
         assertTrue(kis.requests.isEmpty());
     }

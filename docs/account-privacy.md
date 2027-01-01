@@ -29,7 +29,7 @@
 
 `PUT /api/auth/consents/{kind}`와 `PUT /api/accounts/{accountId}/history-consent`는 본문 없이 204를 반환한다. 기존 선택을 조회할 때는 `data.consents[kind].accepted`와 `data.accounts[].importPastYear`를 사용한다. 필수 약관 `svc`, `risk`는 선택 항목 변경 경로로 처리하지 않는다.
 
-과거 거래는 한국 날짜 기준으로 동의일의 1년 전까지 허용한다. 동의 전에는 연결일을 시작일로 사용한다. [기간 조회와 자동 저장](trading-history.md)은 이 범위를 확인하며 자동 저장은 서버 설정도 켜야 한다. 선택 활동 자료의 저장 계약만 추가했다. 이 API 자체가 열람·질문 등을 새로 수집하지 않는다.
+과거 거래는 한국 날짜 기준으로 동의일의 1년 전까지 허용한다. 동의 전에는 연결일을 시작일로 사용한다. [기간 조회와 자동 저장](trading-history.md), [성과 리포트](performance-reports.md), [계좌 변동](accounts.md#계좌-변동)은 이미 저장된 거래에도 이 기준을 적용한다. 조회 기간에 허용되지 않은 날짜가 포함되면 403 `HISTORY_CONSENT_REQUIRED`로 전체 요청을 거부한다. 자동 저장은 서버 설정도 켜야 한다. 선택 활동 자료의 저장 계약만 추가했다. 이 API 자체가 열람·질문 등을 새로 수집하지 않는다.
 
 ## 배포와 검증
 

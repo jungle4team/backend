@@ -48,6 +48,7 @@ class AccountOpenApi {
                 var stored = api.getPaths().get("/api/accounts/{accountId}/" + suffix);
                 if (stored == null || stored.getGet() == null) continue;
                 protectedOperation(stored.getGet());
+                error(stored.getGet(), "403", "CONSENT_REQUIRED 또는 HISTORY_CONSENT_REQUIRED");
                 error(stored.getGet(), "400", "잘못된 계좌 ID 형식 또는 날짜 누락·형식 오류·미래·역순·366일 초과");
                 error(stored.getGet(), "404", "본인의 활성 실전계좌를 찾을 수 없음");
             }

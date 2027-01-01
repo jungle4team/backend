@@ -127,7 +127,7 @@ java scripts/SetupKisKeys.java
 
 401이면 기존 CSRF 토큰을 버리고 다시 로그인한다. 다른 세션에서 가입을 완료한 뒤 가입 전 세션으로 계좌를 요청할 때도 401이다.
 
-403이면 `code`에 따라 처리한다. `CONSENT_REQUIRED`는 필수 약관 동의, `CSRF_INVALID`는 세션과 CSRF 토큰 확인, `KIS_AUTH_FAILED`는 한투 인증 정보와 접근 권한 확인이 필요하다.
+403이면 `code`에 따라 처리한다. `CONSENT_REQUIRED`는 필수 약관 동의, `CSRF_INVALID`는 세션과 CSRF 토큰 확인, `KIS_AUTH_FAILED`는 한투 인증 정보와 접근 권한 확인이 필요하다. `HISTORY_CONSENT_REQUIRED`는 거래 이력·실현손익·성과 리포트·계좌 변동의 요청 기간이 허용 범위를 벗어났다는 뜻이다. 연결일 이후로 기간을 좁히거나 [과거 거래 동의](account-privacy.md)를 확인한다.
 
 ```json
 {"status":404,"code":"NOT_FOUND","message":"요청한 대상을 찾을 수 없습니다."}
