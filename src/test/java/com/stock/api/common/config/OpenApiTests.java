@@ -84,7 +84,7 @@ class OpenApiTests {
 
     @Test
     void readOnlyAccountPaths(@Autowired MockMvc mvc) throws Exception {
-        for (String suffix : new String[]{"orders/today", "order-capacity", "holdings/screen"}) {
+        for (String suffix : new String[]{"orders/today", "order-capacity"}) {
             String path = "$.paths['/api/accounts/{accountId}/" + suffix + "']";
             var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
                     .andExpect(jsonPath(path + ".post").doesNotExist());
@@ -96,15 +96,20 @@ class OpenApiTests {
 
     @Test
     void holdingScreenDocumentation(@Autowired MockMvc mvc) throws Exception {
-        String path = "$.paths['/api/accounts/{accountId}/holdings/screen'].get.parameters";
+        String path = "$.paths['/api/accounts/{accountId}/holdings/screen']";
         var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
-                .andExpect(jsonPath(path + ".length()").value(5))
+                .andExpect(jsonPath(path + ".post").doesNotExist())
+                .andExpect(jsonPath(path + ".get.parameters.length()").value(5))
                 .andExpect(jsonPath("$.components.schemas.HoldingScreenResponse.properties.nextAfterSymbol").exists())
                 .andExpect(jsonPath("$.components.schemas.ScreenedHolding.properties.quoteAsOf").exists())
                 .andExpect(jsonPath("$.components.schemas.ScreenedHolding.properties.quoteFetchedAt").exists())
                 .andExpect(jsonPath("$.components.schemas.UnavailableHolding.properties.missingFields").exists());
-        for (String name : new String[]{"marketCapKrw", "dayChangePct", "tradingValueKrw", "afterSymbol"})
-            result.andExpect(jsonPath(path + "[?(@.name == '" + name + "')]").isNotEmpty());
+        for (String name : new String[]{"accountId", "marketCapKrw", "dayChangePct", "tradingValueKrw", "afterSymbol"}) {
+            result.andExpect(jsonPath(path + ".get.parameters[?(@.name == '" + name + "')]").isNotEmpty());
+        }
+        for (int code : new int[]{200, 400, 401, 403, 404, 500, 502, 503, 504}) {
+            result.andExpect(jsonPath(path + ".get.responses['" + code + "']").exists());
+        }
     }
 
     @Test
