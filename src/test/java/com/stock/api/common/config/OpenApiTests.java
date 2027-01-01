@@ -72,6 +72,32 @@ class OpenApiTests {
                 .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['504']").exists());
     }
 
+    @Test void accountLossLimitDocumentsConflictsAndCoverage(@Autowired MockMvc mvc) throws Exception {
+        String path = "$.paths['/api/accounts/{accountId}/loss-limit']";
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(path + ".put.responses['409']").exists())
+                .andExpect(jsonPath(path + ".post").doesNotExist())
+                .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/loss-limit/history'].get").exists())
+                .andExpect(jsonPath("$.components.schemas.LossLimitSettings.properties.scheduled").exists())
+                .andExpect(jsonPath("$.components.schemas.LossLimitSummary.properties.missingDates").exists())
+                .andExpect(jsonPath("$.components.schemas.PerformanceReport.properties.lossLimits").exists());
+        for (String method : java.util.List.of("get", "put"))
+            for (String code : java.util.List.of("200", "400", "401", "403", "404"))
+                result.andExpect(jsonPath(path + "." + method + ".responses['" + code + "']").exists());
+    }
+
+    @Test void performanceReportIsReadOnlyAndStored(@Autowired MockMvc mvc) throws Exception {
+        String path = "$.paths['/api/accounts/{accountId}/performance-reports']";
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(path + ".post").doesNotExist())
+                .andExpect(jsonPath(path + ".get.responses['502']").doesNotExist())
+                .andExpect(jsonPath("$.components.schemas.PerformanceReport.properties.bySymbol").exists())
+                .andExpect(jsonPath("$.components.schemas.PerformanceReport.properties.accountPerformance").exists())
+                .andExpect(jsonPath("$.components.schemas.SymbolContribution.properties.contributionPp").exists());
+        for (String status : java.util.List.of("200", "400", "401", "403", "404", "500"))
+            result.andExpect(jsonPath(path + ".get.responses['" + status + "']").exists());
+    }
+
     @Test void dailyAssetChangesAreReadOnlyAndStored(@Autowired MockMvc mvc) throws Exception {
         String path = "$.paths['/api/accounts/{accountId}/asset-changes']";
         var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())

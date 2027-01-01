@@ -32,11 +32,11 @@ public class CashFlowLedger {
         }
     }
 
-    enum CashFlowStatus { VERIFIED, UNVERIFIED }
-    record CashFlow(CashFlowStatus status,
-                    @Schema(nullable = true) BigDecimal depositsKrw,
-                    @Schema(nullable = true) BigDecimal withdrawalsKrw,
-                    @Schema(nullable = true) BigDecimal netFlowKrw) {
+    public enum CashFlowStatus { VERIFIED, UNVERIFIED }
+    public record CashFlow(CashFlowStatus status,
+                           @Schema(nullable = true) BigDecimal depositsKrw,
+                           @Schema(nullable = true) BigDecimal withdrawalsKrw,
+                           @Schema(nullable = true) BigDecimal netFlowKrw) {
         static CashFlow unverified() {
             return new CashFlow(CashFlowStatus.UNVERIFIED, null, null, null);
         }
