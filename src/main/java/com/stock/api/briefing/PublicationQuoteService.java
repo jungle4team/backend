@@ -7,11 +7,13 @@ import com.stock.api.market.quote.QuoteController.Basis;
 import com.stock.api.market.quote.QuoteController.Candle;
 import com.stock.api.market.quote.QuoteController.History;
 import com.stock.api.market.quote.QuoteController.MarketCalendar;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.Optional;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -46,17 +48,42 @@ final class PublicationQuoteService {
 
     private final Optional<QuoteClientProvider> provider;
     private final Optional<KrxSessions> sessions;
+    private final Clock clock;
 
+    @Autowired
     PublicationQuoteService(Optional<QuoteClientProvider> provider, Optional<KrxSessions> sessions) {
+        this(provider, sessions, Clock.systemUTC());
+    }
+
+    PublicationQuoteService(Optional<QuoteClientProvider> provider, Optional<KrxSessions> sessions, Clock clock) {
         this.provider = provider;
         this.sessions = sessions;
+        this.clock = clock;
     }
 
     /**
      * 종목 대조가 끝난 코드와 원문의 published_at만 받는다.
      * 장중 발표는 당일 시가·종가, 장후 발표는 당일 종가·다음 거래일 시가로 비교한다.
+     *
+     * <p>지금 시세 제공자의 calendar()는 조회한 날의 일정만 알려 준다. 그래서 장후 발표는 아직 Comparison이
+     * 되지 않는다. 당일에는 다음 시가가 없어 보류하고, 다음 날부터는 TRADING_DAY_UNKNOWN이다.
+     * 날짜를 지정하는 거래일 조회가 생기면 이 경로를 연결한다.
+     */
+    Result compareNow(String confirmedSymbol, OffsetDateTime publishedAt, Basis basis) {
+        // 호출 시각이 기준 시각이다. 조회가 그보다 늦게 끝나는 것은 보류 사유가 아니다.
+        return compare(confirmedSymbol, publishedAt, OffsetDateTime.now(clock), OffsetDateTime.MAX, basis);
+    }
+
+    /**
+     * 지정한 기준 시각으로 비교한다. 시세 조회도 asOf 전에 끝나야 하므로 현재 시각을 그대로 넘기면
+     * AFTER_CUTOFF가 된다. 지금 기준이면 {@link #compareNow}를 쓴다.
      */
     Result compare(String confirmedSymbol, OffsetDateTime publishedAt, OffsetDateTime asOf, Basis basis) {
+        return compare(confirmedSymbol, publishedAt, asOf, asOf, basis);
+    }
+
+    private Result compare(String confirmedSymbol, OffsetDateTime publishedAt, OffsetDateTime asOf,
+            OffsetDateTime fetchDeadline, Basis basis) {
         if (publishedAt == null) return Deferred.PUBLICATION_TIME_UNKNOWN;
         if (!StockSymbol.valid(confirmedSymbol)) return Deferred.SYMBOL_UNCONFIRMED;
         if (asOf == null || basis == null) return Deferred.INVALID_REQUEST;
@@ -78,7 +105,7 @@ final class PublicationQuoteService {
         // calendar()의 개장 여부는 응답 날짜에만 유효하다. 시간표만으로 거래일을 판정하지 않는다.
         if (calendar.venue() != KRX || !day.equals(calendar.date()) || calendar.openDay() == null
                 || calendar.fetchedAt() == null) return Deferred.TRADING_DAY_UNKNOWN;
-        if (calendar.fetchedAt().isAfter(asOf)) return Deferred.AFTER_CUTOFF;
+        if (calendar.fetchedAt().isAfter(fetchDeadline)) return Deferred.AFTER_CUTOFF;
         if (!calendar.openDay()) return Deferred.MARKET_CLOSED;
 
         var hours = hoursOn(day);
@@ -109,7 +136,7 @@ final class PublicationQuoteService {
         }
         if (history == null || history.fetchedAt() == null || history.candles() == null)
             return Deferred.QUOTES_UNAVAILABLE;
-        if (history.fetchedAt().isAfter(asOf)) return Deferred.AFTER_CUTOFF;
+        if (history.fetchedAt().isAfter(fetchDeadline)) return Deferred.AFTER_CUTOFF;
         // 조회 완료 시각은 체결 시각이 아니다. 개장·마감 전 응답으로 이후 가격을 확정하지 않는다.
         if (history.fetchedAt().isBefore(availableAt)) return Deferred.PRICE_PENDING;
         if (history.basis() != basis) return Deferred.BASIS_MISMATCH;
