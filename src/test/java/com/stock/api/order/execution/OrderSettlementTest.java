@@ -32,7 +32,7 @@ class OrderSettlementTest {
                 null,"005930",KisOrderHistory.OrderVenue.KRX,null,KisOrderHistory.Side.BUY,null,
                 filled == 5 ? KisOrderHistory.Status.FILLED : KisOrderHistory.Status.CANCELLED,
                 BigDecimal.valueOf(70000),5,filled,0,5-filled,0,
-                BigDecimal.valueOf(filled*70000),BigDecimal.ZERO,"00012",null,null,false);
+                BigDecimal.valueOf(filled*70000),BigDecimal.ZERO,"00012","00",null,null,false);
         var totals = new KisTradeProfit.Row("현금",filled,filled*70000,0,0,fee,0L,false);
         return buy(filled).compare(today, List.of(), () -> new KisOrderHistory(date,null,List.of(entry)),
                 () -> new KisTradeProfit(date,"005930", List.of(totals)), calendar);
@@ -57,7 +57,7 @@ class OrderSettlementTest {
             return new KisOrderHistory.Entry(l.number(), null, KisOrderHistory.OrderRole.ORIGINAL,
                     date.atTime(19, sale ? 29 : 14).atOffset(java.time.ZoneOffset.ofHours(9)),
                     "010140", KisOrderHistory.OrderVenue.NXT, null, KisOrderHistory.Side.valueOf(l.side().name()), null, KisOrderHistory.Status.FILLED,
-                    price, 1, 1, 0, 0, 0, price, BigDecimal.ZERO, l.branch(), null, null, false);
+                    price, 1, 1, 0, 0, 0, price, BigDecimal.ZERO, l.branch(), "00", null, null, false);
         }).toList();
         long net = -39 - (fee == null ? 0 : fee);
         var row = new KisTradeProfit.Row("현금",1,15190,1,15180,fee,29L,false,net,0L);

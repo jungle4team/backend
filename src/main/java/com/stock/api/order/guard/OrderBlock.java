@@ -13,6 +13,8 @@ public final class OrderBlock extends IllegalStateException {
         INSUFFICIENT_SELLABLE("매도 가능 수량과 기존 미체결 주문을 확인하세요."),
         CAPACITY_STALE("주문 가능 수량 조회의 유효 시간이 지났어요."),
         MARKET_UNAVAILABLE("장 상태 또는 시세 유효 시간을 확인하세요."),
+        CANCEL_SESSION_UNAVAILABLE("취소 가능 시간과 최신 장 상태를 확인할 수 없어요."),
+        CHANGE_CAPACITY_UNAVAILABLE("한투에서 원주문의 정정·취소 가능 수량을 확인할 수 없어요. 주문 내역을 확인하세요."),
         REVIEW_MISMATCH("검토한 주문과 확인 내용이 달라요."),
         DRAFT_EXPIRED("주문 초안의 거래일 또는 유효 시간을 확인하세요."),
         ORDER_STATE_CHANGED("주문 상태가 바뀌었어요. 재전송하지 말고 내역을 확인하세요.");

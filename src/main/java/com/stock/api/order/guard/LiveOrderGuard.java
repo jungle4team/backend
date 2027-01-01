@@ -62,6 +62,7 @@ public final class LiveOrderGuard {
                          long minPrice, long maxPrice, long tickSize, long maxQuantity) implements InstrumentLimits {}
 
     public interface Checks {
+        default boolean requireExactSell() { return false; }
         default boolean manualLimits() { return false; }
         default Mode mode() { return Mode.DISABLED; }
         /** Resolve the authenticated principal again, failing on expiry or revocation. */
@@ -108,13 +109,14 @@ public final class LiveOrderGuard {
         if (key.venue() == MarketKey.Venue.NXT && !checks.manualLimits())
             throw new OrderBlock(Reason.ROUTE_UNAVAILABLE);
         checkAccess(userId, account);
-        // The manual limit path has a shared 3/s REST budget. Keep one request-local
-        // observation only. Its supplier rechecks transport, limits and age each time.
-        Supplier<Market> manualMarket = checks.manualLimits() && order.quantity() == 1
+        // Keep the single-share REST optimization separate from capacity policy.
+        // Larger orders still refresh the exchange phase after the capacity reads.
+        boolean manual = checks.manualLimits();
+        Supplier<Market> manualMarket = manual && order.quantity() == 1
                 ? checks.prepareMarket(userId, account, key, order.limitPrice()) : null;
         Market initial = manualMarket == null ? checks.market(userId, account, key, order.limitPrice()) : manualMarket.get();
         checkMarket(initial, key, order, clock.instant());
-        boolean manualBuy = manualMarket != null && order.side() == Side.BUY;
+        boolean manualBuy = manual && order.side() == Side.BUY;
         if (order.side() == Side.BUY && !checks.buyLimits(userId, key).allows(amount))
             throw new OrderBlock(Reason.BUY_LIMIT, "Buy limit exceeded");
 
@@ -123,6 +125,7 @@ public final class LiveOrderGuard {
         checkTime(draft, now);
         if (!journal.claim(draft, now)) throw new OrderBlock(Reason.ORDER_STATE_CHANGED, "Order unavailable");
         boolean dispatching = false;
+        boolean recording = false;
         try {
             requireLive(userId);
             Decision decision;
@@ -164,6 +167,7 @@ public final class LiveOrderGuard {
                     if (!order.equals(decision.order())) throw new IllegalStateException("Unexpected decision");
                 }
             }
+            recording = true;
             journal.record(decision);
             return decision;
         } catch (RuntimeException failure) {
@@ -171,6 +175,8 @@ public final class LiveOrderGuard {
                 journal.blocked(order.key());
                 throw failure;
             }
+            org.slf4j.LoggerFactory.getLogger(LiveOrderGuard.class).warn(
+                    "Live order UNKNOWN side={} stage={}", order.side(), recording ? "JOURNAL" : "DISPATCH");
             // Even a failed local commit can follow a successful remote submission.
             try {
                 journal.unknown(order.key());
@@ -224,6 +230,8 @@ public final class LiveOrderGuard {
 
     private void checkCapacity(Capacity capacity, LimitOrder order, long amount, Instant now) {
         if (!fresh(capacity.asOf(), now)) throw new OrderBlock(Reason.CAPACITY_STALE, "Invalid capacity timestamp");
+        if (order.side() == Side.SELL && checks.requireExactSell() && capacity.sellableQuantity() != order.quantity())
+            throw new OrderBlock(Reason.ORDER_STATE_CHANGED);
         boolean sufficient = switch (order.side()) {
             case BUY -> capacity.maxBuyQuantity() >= order.quantity()
                     && capacity.buyingPower().compareTo(BigDecimal.valueOf(amount)) >= 0;

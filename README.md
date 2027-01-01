@@ -219,8 +219,10 @@ java scripts/SetupKisKeys.java
 | `V19` | `market` | [회원별 관심종목](src/main/resources/db/migration/V19__member_watchlists.sql) |
 | `V20` | 민희 · 실전 주문 | [누적 체결 대금](src/main/resources/db/migration/V20__execution_fill_amount.sql) |
 | `V21` | 동연 · `account` | [실전계좌 일별 자산과 종목별 보유 이력](src/main/resources/db/migration/V21__create_asset_snapshots.sql) |
+| `V22` | 민희 · 실전 주문 | [원주문 접수 내역에 연결한 취소 요청](src/main/resources/db/migration/V22__receipt_cancellations.sql) |
+| `V23` | 민희 · 실전 주문 | [전량 매도 표시 및 중복 요청 방지](src/main/resources/db/migration/V23__sell_all_review.sql) |
 
-공유 DB에는 [주문·시세 통합 PR #45](https://github.com/jungle4team/backend/pull/45)의 V17~V20을 먼저 적용하고, [장마감 잔고 PR #48](https://github.com/jungle4team/backend/pull/48)의 V21을 적용한다.
+공유 DB에는 [주문·시세 통합 PR #45](https://github.com/jungle4team/backend/pull/45)의 V17~V20을 먼저 적용하고, [장마감 잔고 PR #48](https://github.com/jungle4team/backend/pull/48)의 V21을 거쳐 [주문 복구 PR #49](https://github.com/jungle4team/backend/pull/49)의 V22·V23을 순서대로 적용한다.
 
 1. **작업 시작** — 최신 `develop`과 열린 PR에서 사용 중인 번호를 확인한다. PR 설명에 버전, 파일명, 선행 PR을 적는다. 예를 들어 `V2__create_orders.sql`은 파일명 예시이며 주문 기능에 예약된 번호는 아니다.
 2. **병합 순서** — `V1`을 먼저 병합하고 이후에도 낮은 번호부터 적용한다. 회원 테이블을 참조하는 작업은 로그인 PR을 선행 PR로 표시한다. 높은 번호를 먼저 적용한 DB에서는 뒤늦게 추가한 낮은 버전이 자동 적용되지 않을 수 있다.

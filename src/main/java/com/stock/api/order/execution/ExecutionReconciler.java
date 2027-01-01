@@ -16,7 +16,15 @@ public final class ExecutionReconciler {
     public enum Change { FIRST, ADVANCED, DUPLICATE, OUT_OF_ORDER, STALE, CONFLICT }
     public enum Coverage { AWAITING_DAILY, UNRESOLVED, NOTICE_AHEAD, POSSIBLE_MISSING_NOTICE, MATCHED, CONFLICT }
 
-    public record Result(Change change, Coverage coverage, Optional<Snapshot> confirmed) {}
+    public record Result(Change change, Coverage coverage, Optional<Snapshot> confirmed) {
+        boolean current() {
+            return confirmed.isPresent() && (change == Change.FIRST || change == Change.ADVANCED || change == Change.DUPLICATE);
+        }
+
+        boolean complete() {
+            return current() && (coverage == Coverage.MATCHED || coverage == Coverage.POSSIBLE_MISSING_NOTICE);
+        }
+    }
 
     private final Order order;
     private final Set<Notice> seen = new LinkedHashSet<>();

@@ -47,9 +47,13 @@ public final class KisExecutionSession implements AutoCloseable {
     }
 
     public State recover(Entry entry, Runnable checkSession) {
+        return review(entry, checkSession).state();
+    }
+
+    public ExecutionRecovery.Review review(Entry entry, Runnable checkSession) {
         if (userId != entry.userId()) throw new SecurityException("Wrong owner");
         var first = authorize();
-        return recovery.recover(entry, () -> {
+        return recovery.review(entry, () -> {
             checkSession.run();
             var current = authorize();
             if (!first.owner().equals(current.owner()) || !java.util.Arrays.equals(

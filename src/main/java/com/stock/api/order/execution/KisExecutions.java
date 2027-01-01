@@ -124,7 +124,7 @@ public final class KisExecutions {
 
     /** Single-day inquire-daily-ccld page. output2 contains cross-order totals. */
     public static List<Snapshot> daily(ObjectMapper mapper, Scope scope, String json) {
-        return daily(scope, dailyRoot(mapper, json));
+        return daily(scope, dailyRoot(mapper, json).path("output1"), VerifiedCancellations.NONE);
     }
 
     static JsonNode dailyRoot(ObjectMapper mapper, String json) {
@@ -140,10 +140,10 @@ public final class KisExecutions {
         }
     }
 
-    static List<Snapshot> daily(Scope scope, JsonNode root) {
+    static List<Snapshot> daily(Scope scope, Iterable<JsonNode> rows, VerifiedCancellations cancellations) {
         try {
             var result = new LinkedHashMap<Id, Snapshot>();
-            for (var row : root.path("output1")) {
+            for (var row : rows) {
                 require(scope.day().format(DateTimeFormatter.BASIC_ISO_DATE).equals(field(row, "ord_dt")));
                 var order = order(scope, field(row, "ord_gno_brno"), field(row, "odno"),
                         field(row, "orgn_odno"), field(row, "pdno"), field(row, "sll_buy_dvsn_cd"),
@@ -151,7 +151,7 @@ public final class KisExecutions {
                 long filled = amount(field(row, "tot_ccld_qty"));
                 long remaining = amount(field(row, "rmn_qty"));
                 long rejected = amount(field(row, "rjct_qty"));
-                var cancellation = cancellation(row);
+                var cancellation = cancellations.forRow(row);
                 long canceled = cancellation.quantity();
                 require(cancellation.flagged() == (canceled > 0));
                 // Historical KRX fixtures omit this field. An NXT order always requires explicit NXT proof.

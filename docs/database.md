@@ -4,7 +4,7 @@
 
 | 구분 | SQL에 정의된 범위 | 확인 기준 |
 | --- | --- | --- |
-| [Flyway V1~V21](../src/main/resources/db/migration) | 기본 스키마에 테이블 26개, 외래키 28개 | 애플리케이션 테이블만 집계한다. V19에서 회원별 관심종목을, V21에서 일별 자산과 보유 종목을 추가한다. |
+| [Flyway V1~V23](../src/main/resources/db/migration) | 기본 스키마에 테이블 27개, 외래키 30개 | 애플리케이션 테이블만 집계한다. V19에서 회원별 관심종목을, V21에서 일별 자산과 보유 종목을, V22에서 주문 취소 요청을 추가한다. |
 | [가상 주문 SQL](../src/main/resources/db/order/virtual_orders.sql) | 가상 주문·체결·이벤트 테이블 3개, 외래키 2개 | 녹화용 스키마에 별도로 적용하며 기본 스키마 집계에서 제외한다. |
 
 특정 DB에 적용된 버전은 해당 DB의 `flyway_schema_history`에서 확인한다. 앞의 두 물리 ERD에서 연결선은 SQL 외래키를 나타낸다. [팀 논리 설계](#팀-논리-설계와-구현-후보)에는 구현 후보와 업무상 연결도 포함된다.
@@ -130,7 +130,9 @@ erDiagram
 - 보유 내역은 스냅샷별로 한투 종목코드(`symbol`)가 고유하다. 활성 종목이 정확히 하나면 `stock_id`를 연결하고 트리거로 코드 일치를 검증한다. 미등록·비활성·중복으로 확정할 수 없으면 `stock_id`만 NULL로 두고 수량과 금액을 모두 저장한다. 마스터가 바뀌어도 당시 종목코드는 유지한다.
 - 기본 상태는 `PENDING`이다. 모든 보유 내역의 합계를 대조해 일치하면 `CONFIRMED`, 불일치하면 `MISMATCH`로 구분한다. 종목 ID 연결 여부는 판정에 영향을 주지 않는다. 평가단가를 공식 종가로 간주하지 않는다.
 
-## V1~V21 기본 스키마의 물리 ERD
+## V1~V23 기본 스키마의 물리 ERD
+
+V20까지 적용된 DB에서는 V21 자산 스냅샷, V22 주문 취소 요청, V23 전량 매도 표시 순으로 적용한다. V21이 이미 적용된 경우에도 배포 파일에 V21을 포함해야 Flyway가 기존 이력을 검증할 수 있다. 이전 시연 전용 V21·V22를 적용한 임시 DB는 재사용하지 않는다.
 
 아래 그림은 기본 스키마의 전체 테이블과 외래키를 표시한다. 열은 일부만 표시하며 복합 외래키는 연결선 하나로 그린다.
 
@@ -148,7 +150,9 @@ erDiagram
 | V17~V18 | 실전 주문의 거래소와 원주문 거래소 일치 제약, 종목별 NXT 권한 |
 | [V19](../src/main/resources/db/migration/V19__member_watchlists.sql) | [회원별 관심종목](watchlists.md). 회원을 물리 삭제하면 함께 삭제한다. 종목 비활성화 시 기존 참조를 유지한다. |
 | [V20](../src/main/resources/db/migration/V20__execution_fill_amount.sql) | `live_executions.filled_amount_krw`에 해당 시점 누적 체결 대금을 저장한다. 과거·미확인 값은 NULL이다. |
-| [V21](../src/main/resources/db/migration/V21__create_asset_snapshots.sql) | 일별 실전계좌 자산과 보유 종목. 공유 DB는 [V17~V20 적용 순서](../README.md#flyway-마이그레이션-순서)를 확인한다. |
+| [V21](../src/main/resources/db/migration/V21__create_asset_snapshots.sql) | 일별 실전계좌 자산과 보유 종목. 공유 DB는 [마이그레이션 적용 순서](../README.md#flyway-마이그레이션-순서)를 확인한다. |
+| [V22](../src/main/resources/db/migration/V22__receipt_cancellations.sql) | 외부 주문과 NXT 취소 요청을 원주문 경로별로 기록하고 미확정 요청의 중복 전송을 방지한다. |
+| [V23](../src/main/resources/db/migration/V23__sell_all_review.sql) | 전량 매도 초안을 표시한다. 계좌·거래일·종목별 전량 매도 진행 건을 한 건으로 제한한다. |
 
 ```mermaid
 erDiagram
@@ -179,6 +183,8 @@ erDiagram
         date trading_day PK
         time minute_start PK
     }
+    users ||--o{ live_receipt_cancels : owns
+    broker_accounts ||--o{ live_receipt_cancels : receives
     users ||--o{ live_orders : owns
     broker_accounts ||--o{ live_orders : receives
     live_orders {
@@ -193,6 +199,7 @@ erDiagram
         varchar state
         bigint quantity
         bigint parent_canceled_before
+        boolean sell_all
     }
     live_orders |o--o{ live_orders : changes
     live_orders |o--o{ live_orders : same_venue
@@ -323,7 +330,7 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 
 마스터 갱신 시 활성 ETF의 프로필을 같은 트랜잭션에서 갱신한다. 분류표와 불일치하면 `UNMAPPED`로 덮어써서 이전 매핑을 제거한다. 같은 시장·코드가 다른 유형의 활성 종목에 재사용되면 마스터 갱신과 ETF 단독 동기화 모두 기존 프로필을 삭제한다. 비활성 ETF의 프로필은 유지하고 검색에서 제외한다.
 
-배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 V1~V21을 순서대로 적용한다.
+배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 V1~V23을 순서대로 적용한다.
 
 ## 추가 설계 대상
 

@@ -14,7 +14,7 @@ public interface AccountReader {
         return requireOwnedCapacity(userId, accountId, market, limitPrice);
     }
 
-    /** Only for a manually confirmed single-share limit buy. */
+    /** Only for a manually confirmed limit buy, at the exact reviewed price. */
     default Capacity requireManualBuyCapacity(Long userId, Long accountId, MarketKey market, long limitPrice,
                                               long upperPrice) {
         return requireOwnedCapacity(userId, accountId, market, limitPrice, OrderGateway.Side.BUY);
