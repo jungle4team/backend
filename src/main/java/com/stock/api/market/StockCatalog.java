@@ -5,14 +5,17 @@ import com.stock.api.market.KisStockMaster.StockType;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
+@Profile("!demo")
 public class StockCatalog {
     public record Sector(String code, String name, String sourceSymbol, String basis,
                          boolean needsReview, LocalDate asOf) {}
@@ -26,6 +29,20 @@ public class StockCatalog {
 
     StockCatalog(NamedParameterJdbcTemplate jdbc) {
         this.jdbc = jdbc;
+    }
+
+    /** 시장 구분이 없는 잔고 응답은 종목코드가 하나의 활성 종목을 가리킬 때만 연결한다. */
+    public Map<String, Long> findUnambiguousActiveIds(List<String> symbols) {
+        if (symbols.isEmpty()) return Map.of();
+        var ids = new HashMap<String, Long>();
+        jdbc.query("""
+                SELECT symbol, min(id) FROM stocks
+                WHERE is_active AND symbol IN (:symbols)
+                GROUP BY symbol HAVING count(*) = 1
+                """, Map.of("symbols", symbols), rs -> {
+            ids.put(rs.getString(1), rs.getLong(2));
+        });
+        return ids;
     }
 
     public List<Stock> search(String query, int limit) {

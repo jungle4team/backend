@@ -5,6 +5,7 @@ import com.stock.api.market.model.MarketPhase;
 import com.stock.api.market.model.OrderBook;
 import com.stock.api.market.model.TradeTick;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.StringJoiner;
 
 import static com.stock.api.market.recovery.MarketRecovery.*;
@@ -21,6 +22,42 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 class MarketReplayTest implements KisFrames.Receiver {
+    // Isolate the receipt-age gate from volume reconciliation, reconnects and stub REST timing.
+    // This tape has relative arrival times only. A demo tape reconstructed from HHmmss loses precision.
+    private static final LocalTime CONTINUOUS_END = LocalTime.of(15, 20);
+    private final Silence oneSecond = new Silence(1000), fiveSeconds = new Silence(5000);
+    private long lastTrade = -1, lastBook = -1, highVolume;
+    private int regularRows;
+
+    private static final class Silence {
+        final long quietMs;
+        long lastEnd = -1, blockedMs;
+        int blocks;
+
+        Silence(long quietMs) { this.quietMs = quietMs; }
+
+        void until(long trade, long book, long next) {
+            // Both quotes must be under 10 s and at least one must be under quietMs.
+            long expiry = Math.min(Math.max(trade, book) + quietMs, Math.min(trade, book) + 10_000);
+            long start = Math.max(expiry, Math.max(trade, book));
+            if (start >= next) return;
+            if (start > lastEnd) blocks++;
+            blockedMs += next - start;
+            lastEnd = next;
+        }
+    }
+
+    private void observeArrival(boolean trade, LocalTime exchangeTime) {
+        if (!exchangeTime.isBefore(CONTINUOUS_END)) return;
+        regularRows++;
+        if (lastTrade >= 0 && lastBook >= 0) {
+            oneSecond.until(lastTrade, lastBook, now);
+            fiveSeconds.until(lastTrade, lastBook, now);
+        }
+        if (trade) lastTrade = now;
+        else lastBook = now;
+    }
+
     private JsonNode expected;
     private int indicative, parsedTrades, parsedBooks, snapshotsAtIndicative;
 
@@ -34,9 +71,15 @@ class MarketReplayTest implements KisFrames.Receiver {
         assertEquals(value("stck_prpr"), tick.price());
         assertEquals(value("acml_vol"), tick.cumulativeVolume());
         assertEquals(value("cntg_vol"), tick.quantity());
+        assertEquals(0, new java.math.BigDecimal(expected.get("prdy_ctrt").asString()).compareTo(tick.changePercent()));
+        assertEquals(0, new java.math.BigDecimal(expected.get("cttr").asString()).compareTo(tick.tradeStrengthPercent()));
         assertEquals(value("vi_stnd_prc"), tick.viReferencePrice());
         assertEquals(LocalDate.of(2026, 12, 24), tick.date());
         assertEquals(MarketPhase.REGULAR, tick.phase());
+        if (tick.cumulativeVolume() > highVolume) {
+            observeArrival(true, tick.time());
+            highVolume = tick.cumulativeVolume();
+        }
         feed.trade(generation, tick);
     }
 
@@ -52,6 +95,10 @@ class MarketReplayTest implements KisFrames.Receiver {
         }
         assertEquals(value("total_askp_rsqn"), book.totalAskQuantity());
         assertEquals(value("total_bidp_rsqn"), book.totalBidQuantity());
+        var ratio = book.quantityRatio();
+        double ask = 100.0 * book.totalAskQuantity() / (book.totalAskQuantity() + book.totalBidQuantity());
+        assertEquals(ask, ratio.askPercent().doubleValue(), 0.005001);
+        assertEquals(100 - ask, ratio.bidPercent().doubleValue(), 0.005001);
         assertEquals(value("antc_cnpr"), book.expectedPrice());
         assertEquals(value("antc_cnqn"), book.expectedQuantity());
         assertEquals(value("acml_vol"), book.cumulativeVolume());
@@ -65,6 +112,8 @@ class MarketReplayTest implements KisFrames.Receiver {
             assertFalse(feed.canEvaluate(generation));
         } else {
             assertEquals(MarketPhase.REGULAR, book.phase());
+            assertTrue(book.hasExecutableTop());
+            observeArrival(false, book.time());
         }
     }
 
@@ -191,6 +240,15 @@ class MarketReplayTest implements KisFrames.Receiver {
         System.out.printf("trades=%d books=%d gapsMs=%s missing=%s reversals=%d connects=%d snapshots=%d resumesMs=%s end=%s%n",
                 trades, books, gaps, missing, reversals, connections, snapshots, resumes, feed.state());
         System.out.printf("indicative=%d final=%s%n", indicative, feed.status());
+        for (var gate : List.of(oneSecond, fiveSeconds)) {
+            System.out.printf("quietMs=%d channelMs=10000 rows=%d blocks=%d blockedMs=%d%n",
+                    gate.quietMs, regularRows, gate.blocks, gate.blockedMs);
+        }
+        assertEquals(82_578, regularRows); // exclude 20 trades below the high-water mark and 439 closing books
+        assertEquals(15, oneSecond.blocks);
+        assertEquals(196_816, oneSecond.blockedMs);
+        assertEquals(2, fiveSeconds.blocks);
+        assertEquals(175_392, fiveSeconds.blockedMs);
         assertEquals(438, indicative);
         assertEquals(9, snapshots);
         assertEquals(State.OBSERVING, feed.state());

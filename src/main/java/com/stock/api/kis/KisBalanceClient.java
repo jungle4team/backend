@@ -9,16 +9,17 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 @Service
-@Profile("local & !prod")
+@Profile("local & !prod & !demo")
 public class KisBalanceClient {
     public record Holding(String symbol, String name, long quantity, BigDecimal averagePriceKrw,
+                          @Schema(description = "개별 종목 매입금액(원)") BigDecimal purchaseAmountKrw,
                           BigDecimal currentPriceKrw, BigDecimal dayChangePct, BigDecimal evaluationPnlKrw,
                           BigDecimal returnPct, BigDecimal evaluationAmountKrw,
                           @Schema(description = "총평가금액 대비 종목 비중(%). 총평가금액이 0 이하면 null")
                           BigDecimal weightPct) {}
     public record Balance(Instant fetchedAt, BigDecimal depositKrw, BigDecimal d2EstimatedDepositKrw,
-                          BigDecimal totalAssetsKrw, BigDecimal holdingsValueKrw, BigDecimal evaluationPnlKrw,
-                          List<Holding> holdings) {}
+                          BigDecimal totalAssetsKrw, BigDecimal netAssetsKrw, BigDecimal totalPurchaseAmountKrw,
+                          BigDecimal holdingsValueKrw, BigDecimal evaluationPnlKrw, List<Holding> holdings) {}
     private final KisGateway gateway;
     private final KisTokenProvider tokens;
     private final KisAuthenticatedClient client;

@@ -1,5 +1,7 @@
 package com.stock.api.market.recovery;
 
+import com.stock.api.market.model.MarketKey.Venue;
+import com.stock.api.market.model.NxtAfterMarket;
 import com.stock.api.market.model.MarketPhase;
 import com.stock.api.market.model.OrderBook;
 import com.stock.api.market.model.TradeTick;
@@ -63,6 +65,22 @@ public final class MarketRecovery {
     private long observedAt;
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private Clock exchangeClock;
+    private Venue venue = Venue.KRX;
+
+    public MarketRecovery(Policy policy, LongSupplier millis, LocalDate day, Channel channel,
+                          Clock exchangeClock, Venue venue) {
+        this(policy, millis, day, channel, exchangeClock);
+        this.venue = Objects.requireNonNull(venue);
+    }
+
+    private boolean after(LocalTime time) {
+        return venue == Venue.NXT && NxtAfterMarket.active(time);
+    }
+
+    private boolean nxtPrint(TradeTick tick) {
+        return tick.phase() == MarketPhase.AFTER_HOURS && "20".equals(tick.operatingCode())
+                && "N".equals(tick.haltCode()) && "0".equals(tick.hourCode()) && "3".equals(tick.marketCode());
+    }
 
     /** Live feeds also have a wall clock. Recorded traces without a wall-time origin use elapsed time. */
     public MarketRecovery(Policy policy, LongSupplier monotonicMillis, LocalDate tradingDay, Clock exchangeClock) {
@@ -77,6 +95,12 @@ public final class MarketRecovery {
     /** A single channel can be fresh for display, but cannot independently authorize a price trigger. */
     public MarketRecovery(Policy policy, LongSupplier monotonicMillis, LocalDate tradingDay, Channel channel) {
         this(policy, monotonicMillis, tradingDay, EnumSet.of(channel));
+    }
+
+    public MarketRecovery(Policy policy, LongSupplier monotonicMillis, LocalDate tradingDay, Channel channel,
+                          Clock exchangeClock) {
+        this(policy, monotonicMillis, tradingDay, channel);
+        this.exchangeClock = Objects.requireNonNull(exchangeClock);
     }
 
     private MarketRecovery(Policy policy, LongSupplier monotonicMillis, LocalDate tradingDay, EnumSet<Channel> channels) {
@@ -118,6 +142,14 @@ public final class MarketRecovery {
         return hasTrade && hasBook
                 && now - Math.max(tradeAt, bookAt) < policy.quietMs()
                 && now - Math.min(tradeAt, bookAt) < policy.channelMs();
+    }
+
+    /** Use the same exchange-time ages when two independent channels share a trigger. */
+    public synchronized boolean hasRecentQuote() {
+        long now = clock.getAsLong();
+        expire(now);
+        return state == State.LIVE && ((hasTrade && now - tradeAt < policy.quietMs())
+                || (hasBook && now - bookAt < policy.quietMs()));
     }
 
     /** Returns one command, or null when there is nothing to dispatch. */
@@ -250,8 +282,31 @@ public final class MarketRecovery {
         needsSnapshot = channels.contains(Channel.TRADE);
     }
 
-    private boolean regular() {
-        phase = MarketPhase.REGULAR;
+    /** No new prints is acceptable only on a synchronized, active trade channel.
+     * Before the first accepted print, the REST baseline must cover every
+     * discarded print. A prior live gap or halt still requires a new print. */
+    public synchronized boolean synchronizedForLimit() {
+        expire(clock.getAsLong());
+        if (channels.size() != 1 || !channels.contains(Channel.TRADE) || connection != Connection.CONNECTED
+                || needsSnapshot || fetching || volume < 0 || discardedThrough > volume) return false;
+        // An earlier main-market snapshot alone cannot authorize an NXT after-market order.
+        if (venue == Venue.NXT) return (state == State.LIVE || state == State.STALE)
+                && hasTrade && phase == MarketPhase.AFTER_HOURS && lastTradeTime != null && after(lastTradeTime);
+        if (state == State.RECOVERING) return phase == MarketPhase.UNKNOWN && lastTradeTime == null;
+        return (state == State.LIVE || state == State.STALE) && hasTrade
+                && phase == MarketPhase.REGULAR;
+    }
+
+    public synchronized boolean freshLimitBook(long limitMs) {
+        long now = clock.getAsLong();
+        expire(now);
+        return channels.size() == 1 && channels.contains(Channel.BOOK) && connection == Connection.CONNECTED
+                && state == State.LIVE && hasBook && now >= bookAt && now - bookAt < limitMs
+                && phase == (venue == Venue.NXT ? MarketPhase.AFTER_HOURS : MarketPhase.REGULAR);
+    }
+
+    private boolean continuous(MarketPhase next) {
+        phase = next;
         // Silence alone is not a volume gap. The next independent tick still checks its volume fence.
         if (state == State.STALE && channels.size() == 1) {
             state = State.RECOVERING;
@@ -260,6 +315,14 @@ public final class MarketRecovery {
             needsSnapshot = channels.contains(Channel.TRADE);
         }
         return !needsSnapshot;
+    }
+
+    private void requireTradeSnapshot(long cumulative) {
+        hasTrade = false;
+        discardedThrough = Math.max(discardedThrough, cumulative);
+        needsSnapshot = true;
+        // Stale prints cannot resume a halt or an auction.
+        if (state != State.OBSERVING) state = State.RECOVERING;
     }
 
     public synchronized boolean trade(long id, TradeTick tick) {
@@ -271,11 +334,13 @@ public final class MarketRecovery {
             if (tick.phase() == MarketPhase.HALTED) observe(MarketPhase.HALTED, now);
             return false;
         }
-        if (tick.phase() != MarketPhase.REGULAR) {
+        boolean nxtAfter = after(tick.time());
+        if (nxtAfter ? !nxtPrint(tick) : tick.phase() != MarketPhase.REGULAR) {
             // A halt can be valid even when the cumulative volume has not changed.
             lastTradeTime = tick.time();
             observe(tick.phase(), now - lag);
-            return true;
+            // State-only notices (including a zero-volume halt) are not trades for candle consumers.
+            return tick.price() > 0 && tick.quantity() > 0 && tick.cumulativeVolume() >= tick.quantity();
         }
 
         long cumulative = tick.cumulativeVolume(), quantity = tick.quantity();
@@ -287,11 +352,13 @@ public final class MarketRecovery {
             return false;
         }
         if (lag >= policy.channelMs()) {
-            hasTrade = false;
-            discardedThrough = Math.max(discardedThrough, cumulative);
+            // An expired print is not silence. Even before the first accepted trade it
+            // raises the minimum REST baseline. Keep an in-flight request and validate
+            // its response against the latest discarded volume in snapshot().
+            requireTradeSnapshot(cumulative);
             return false;
         }
-        if (!regular()) {
+        if (!continuous(tick.phase())) {
             if (fetching && buffered.size() < BUFFER_LIMIT) {
                 buffered.addLast(tick);
             } else {
@@ -304,9 +371,7 @@ public final class MarketRecovery {
             return false;
         }
         if (cumulative - volume != quantity) {
-            discardedThrough = Math.max(discardedThrough, cumulative);
-            state = State.RECOVERING;
-            needsSnapshot = channels.contains(Channel.TRADE);
+            requireTradeSnapshot(cumulative);
             return false;
         }
         // Rejected and buffered rows must not move the live ordering fence.
@@ -326,7 +391,10 @@ public final class MarketRecovery {
         if (lag < 0) return false;
         lastBookTime = book.time();
         // A book has no TRHT_YN. It cannot confirm a trading resumption.
-        if (phase == MarketPhase.HALTED || book.phase() != MarketPhase.REGULAR) {
+        // H0NXASP0 lacks the trade market suffix. A book cannot authorize a trade.
+        boolean nxtBook = after(book.time()) && book.phase() == MarketPhase.UNKNOWN
+                && "0".equals(book.hourCode()) && "".equals(book.marketCode());
+        if (phase == MarketPhase.HALTED || (!nxtBook && book.phase() != MarketPhase.REGULAR)) {
             observe(phase == MarketPhase.HALTED ? phase : book.phase(), now - lag);
             return true;
         }
@@ -334,7 +402,7 @@ public final class MarketRecovery {
             hasBook = false;
             return false;
         }
-        if (!regular()) return false;
+        if (!continuous(nxtBook ? MarketPhase.AFTER_HOURS : book.phase())) return false;
         twoSided = book.hasExecutableTop();
         bookAt = now - lag;
         hasBook = true;

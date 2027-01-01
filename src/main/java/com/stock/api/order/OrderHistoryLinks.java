@@ -1,0 +1,72 @@
+package com.stock.api.order;
+
+import com.stock.api.kis.KisOrderHistory;
+import com.stock.api.kis.KisOrderHistory.Entry;
+import com.stock.api.kis.KisOrderHistory.OrderVenue;
+import java.math.BigDecimal;
+import java.util.HashMap;
+import java.util.Objects;
+import java.util.UUID;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+/** Resolve only receipts already bound by the live journal. A history read never binds an order. */
+@Repository
+@Profile("local & !prod & !demo")
+class OrderHistoryLinks {
+    private record Receipt(String branch, String number) {}
+    private record Local(UUID id, UUID clientId, String symbol, String side, String venue, long quantity,
+                         BigDecimal limit, String original, String kind, String state, Long remaining,
+                         boolean pendingChange) {
+        Entry attach(Entry row) {
+            if (row.venue() == null || !venue.equals(row.venue().name()) || !symbol.equals(row.symbol())
+                    || !side.equals(row.side().name()) || quantity != row.quantity()
+                    || !Objects.equals(original, row.originalOrderNo())
+                    || (limit != null && limit.compareTo(row.orderPriceKrw()) != 0)
+                    || ("MARKET".equals(kind) && row.orderPriceKrw().signum() != 0)) return row;
+
+            // Even an accepted change may not yet be reflected by KIS. Do not offer a second
+            // change until it is clear which order holds the remaining shares.
+            boolean candidate = row.venue() == OrderVenue.KRX && original == null && !pendingChange
+                    && row.remainingQuantity() > 0 && row.cancelledQuantity() == 0 && row.rejectedQuantity() == 0
+                    && row.filledQuantity() == quantity - row.remainingQuantity()
+                    && (state.equals("OPEN") || state.equals("PARTIALLY_FILLED"))
+                    && (remaining == null ? state.equals("OPEN") && row.remainingQuantity() == quantity
+                                          : remaining == row.remainingQuantity());
+            return row.linked(id, clientId, candidate);
+        }
+    }
+
+    private final JdbcTemplate db;
+
+    OrderHistoryLinks(JdbcTemplate db) {
+        this.db = db;
+    }
+
+    KisOrderHistory attach(long user, long account, KisOrderHistory history) {
+        if (history.orders().isEmpty()) return history;
+        var mapped = new HashMap<Receipt, Local>();
+        db.query("""
+                SELECT o.id, o.client_order_id, o.broker_branch, o.broker_order_no, o.symbol, o.side,
+                       o.venue, o.quantity, o.limit_price, o.action_kind, o.state, p.broker_order_no AS original,
+                       (SELECT remaining FROM live_executions e WHERE e.order_id=o.id
+                        ORDER BY sequence_no DESC LIMIT 1) AS remaining,
+                       EXISTS (SELECT 1 FROM live_orders c WHERE c.original_id=o.id
+                               AND c.state NOT IN ('DRAFT','REJECTED')) AS pending_change
+                FROM live_orders o LEFT JOIN live_orders p ON p.id=o.original_id
+                WHERE o.user_id=? AND o.account_id=? AND o.trading_day=? AND o.broker_order_no IS NOT NULL
+                  AND o.state IN ('OPEN','PARTIALLY_FILLED','FILLED','CANCELED','REJECTED')
+                """, rs -> {
+            var key = new Receipt(rs.getString("broker_branch"), rs.getString("broker_order_no"));
+            mapped.put(key, new Local(rs.getObject("id", UUID.class), rs.getObject("client_order_id", UUID.class),
+                    rs.getString("symbol"), rs.getString("side"), rs.getString("venue"), rs.getLong("quantity"),
+                    rs.getBigDecimal("limit_price"), rs.getString("original"), rs.getString("action_kind"),
+                    rs.getString("state"), rs.getObject("remaining", Long.class), rs.getBoolean("pending_change")));
+        }, user, account, history.date());
+        return new KisOrderHistory(history.date(), history.fetchedAt(), history.orders().stream().map(row -> {
+            var local = mapped.get(new Receipt(row.branch(), row.orderNo()));
+            return local == null ? row : local.attach(row);
+        }).toList());
+    }
+}

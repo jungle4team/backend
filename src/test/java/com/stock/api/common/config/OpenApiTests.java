@@ -15,6 +15,19 @@ import org.springframework.test.web.servlet.MockMvc;
 @ActiveProfiles("local")
 class OpenApiTests {
     @Test
+    void watchlistsUseStockIdsAndRequireCsrfForWrites(@Autowired MockMvc mvc) throws Exception {
+        String item = "$.paths['/api/watchlists/{stockId}']";
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths['/api/watchlists'].get.responses['401']").exists())
+                .andExpect(jsonPath("$.components.schemas.WatchlistItem.properties.stockId").exists())
+                .andExpect(jsonPath(item + ".put.responses['204']").exists())
+                .andExpect(jsonPath(item + ".put.responses['404']").exists())
+                .andExpect(jsonPath(item + ".delete.responses['204']").exists())
+                .andExpect(jsonPath(item + ".put.parameters[?(@.name == 'X-CSRF-TOKEN' && @.required)]").isNotEmpty())
+                .andExpect(jsonPath(item + ".delete.parameters[?(@.name == 'X-CSRF-TOKEN' && @.required)]").isNotEmpty());
+    }
+
+    @Test
     void accountDocumentation(@Autowired MockMvc mvc) throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths['/api/stocks'].get.responses['200'].content").exists())
@@ -26,6 +39,10 @@ class OpenApiTests {
                 .andExpect(jsonPath("$.components.schemas.EtfProfile.properties.multiplier.type").value("number"))
                 .andExpect(jsonPath("$.components.schemas.EtfProfile.properties.needsReview.type").value("boolean"))
                 .andExpect(jsonPath("$.components.schemas.Sector.properties.needsReview").exists())
+                .andExpect(jsonPath("$.paths['/api/trading/status'].get.responses['400']").exists())
+                .andExpect(jsonPath("$.components.schemas.TradingStatus.properties.instrument").exists())
+                .andExpect(jsonPath("$.components.schemas.InstrumentPermission.properties.permitted.type").value("boolean"))
+                .andExpect(jsonPath("$.components.schemas.Entry.properties.venue.enum[1]").value("NXT"))
                 .andExpect(jsonPath("$.components.schemas.Entry.properties.unfilledAmountKrw.type").value("number"))
                 .andExpect(jsonPath("$.components.schemas.Entry.properties.orderRole.enum[1]").value("AMEND_OR_CANCEL"))
                 .andExpect(jsonPath("$.components.schemas.OrderCapacityResponse.properties.limitReference").exists())
@@ -40,6 +57,10 @@ class OpenApiTests {
                         .value("#/components/schemas/ApiError"))
                 .andExpect(jsonPath("$.paths['/api/accounts'].get.responses['401']").exists())
                 .andExpect(jsonPath("$.components.schemas.BalanceResponse.properties.totalAssetsKrw.type").value("number"))
+                .andExpect(jsonPath("$.components.schemas.BalanceResponse.properties.netAssetsKrw.type")
+                        .value(org.hamcrest.Matchers.containsInAnyOrder("number", "null")))
+                .andExpect(jsonPath("$.components.schemas.BalanceResponse.properties.totalPurchaseAmountKrw.type").value("number"))
+                .andExpect(jsonPath("$.components.schemas.Holding.properties.purchaseAmountKrw.type").value("number"))
                 .andExpect(jsonPath("$.components.schemas.Holding.properties.weightPct.type").value("number"))
                 .andExpect(jsonPath("$.components.schemas.BalanceResponse.properties.d2EstimatedDepositKrw.type")
                         .value("number"))
@@ -49,6 +70,16 @@ class OpenApiTests {
                 .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['502']").exists())
                 .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['503']").exists())
                 .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['504']").exists());
+    }
+
+    @Test
+    void priceAlertSchemaMustNotResolveToVirtualOrder(@Autowired MockMvc mvc) throws Exception {
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.components.schemas.ApiResponseListAlertView.properties.data.items['$ref']")
+                        .value("#/components/schemas/AlertView"))
+                .andExpect(jsonPath("$.components.schemas.AlertView.properties.rule['$ref']")
+                        .value("#/components/schemas/Rule"))
+                .andExpect(jsonPath("$.components.schemas.AlertView.properties.terms").doesNotExist());
     }
 
     @Test

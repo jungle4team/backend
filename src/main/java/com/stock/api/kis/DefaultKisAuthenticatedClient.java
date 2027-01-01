@@ -5,15 +5,17 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 @Service
-@Profile("local & !prod")
+@Profile("local & !prod & !demo")
 final class DefaultKisAuthenticatedClient implements KisAuthenticatedClient {
     private final KisAccountResolver accounts;
     private final KisVault vault;
     private final KisTokenProvider tokens;
     private final KisGateway gateway;
+    private final KisServerQuotes quotes;
 
     DefaultKisAuthenticatedClient(KisAccountResolver accounts, KisVault vault,
-                                  KisTokenProvider tokens, KisGateway gateway) {
+                                  KisTokenProvider tokens, KisGateway gateway, KisServerQuotes quotes) {
+        this.quotes = quotes;
         this.accounts = accounts;
         this.vault = vault;
         this.tokens = tokens;
@@ -22,6 +24,11 @@ final class DefaultKisAuthenticatedClient implements KisAuthenticatedClient {
 
     @Override
     public <T> T executeRead(long userId, long accountId, KisReadRequest<T> request) {
+        // Older internal callers supply an account. Verify ownership but never use its key for a quote.
+        if (request instanceof KisReadRequest.MarketRead<T> market) {
+            accounts.requireOwnedAccount(userId, accountId);
+            return quotes.read(market);
+        }
         for (int attempt = 0; attempt < 2; attempt++) {
             // 캐시 적중과 재시도 때도 해제된 계좌나 타인 계좌의 인증 정보를 사용하지 않는다.
             var account = accounts.requireOwnedAccount(userId, accountId);

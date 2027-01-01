@@ -4,6 +4,8 @@ import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.stream.MarketDataProvider.Source;
 import java.time.LocalTime;
 import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 import javax.sql.DataSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -20,7 +22,9 @@ public final class JdbcCandleStore implements CandleStore {
 
     @Override public Source source() { return Source.LIVE; }
 
-    @Override public void save(MinuteCandle row) {
+    @Override public void save(MinuteCandle row) { write(row, false); }
+
+    private void write(MinuteCandle row, boolean history) {
         var m = row.market();
         db.update("""
                 INSERT INTO minute_candles (symbol,venue,trading_day,minute_start,open_price,high_price,
@@ -30,8 +34,20 @@ public final class JdbcCandleStore implements CandleStore {
                     low_price=excluded.low_price, close_price=excluded.close_price,
                     volume=excluded.volume, state=excluded.state
                 WHERE minute_candles.state = 'PROVISIONAL'
+                  AND (NOT ? OR excluded.volume >= minute_candles.volume)
                 """, m.symbol(), m.venue().name(), m.tradingDay(), row.start(), row.open(), row.high(), row.low(),
-                row.close(), row.volume(), row.state().name());
+                row.close(), row.volume(), row.state().name(), history);
+    }
+
+    @Override public void backfill(List<MinuteCandle> rows, BooleanSupplier allowed) {
+        tx.executeWithoutResult(status -> {
+            for (var row : rows) {
+                if (!allowed.getAsBoolean()) throw new CancellationException();
+                if (row.state() != MinuteCandle.State.CONFIRMED) throw new IllegalArgumentException("Unconfirmed history");
+                write(row, true);
+            }
+            if (!allowed.getAsBoolean()) throw new CancellationException();
+        });
     }
 
     @Override public void replace(MarketKey market, LocalTime from, LocalTime through, List<MinuteCandle> rows) {

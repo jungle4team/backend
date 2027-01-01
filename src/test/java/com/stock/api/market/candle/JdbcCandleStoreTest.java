@@ -38,6 +38,12 @@ class JdbcCandleStoreTest {
             store.save(partial);
             store.save(other);
             store.save(last);
+            var late = new MinuteCandle(SAMSUNG, time, 95, 95, 95, 95, 1, CONFIRMED);
+            store.backfill(List.of(late), () -> true);
+            assertEquals(List.of(partial, last), store.before(SAMSUNG, Optional.empty(), 10));
+            store.backfill(List.of(first), () -> true);
+            store.backfill(List.of(late), () -> true);
+            assertEquals(List.of(first, last), store.before(SAMSUNG, Optional.empty(), 10));
             store.replace(SAMSUNG, time, time.plusMinutes(1), List.of(first));
             store.save(partial);
             var history = new JdbcCandleStore(source);

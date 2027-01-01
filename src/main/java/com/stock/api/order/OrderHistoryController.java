@@ -9,13 +9,15 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@Profile("local & !prod")
+@Profile("local & !prod & !demo")
 class OrderHistoryController {
     record OrderHistoryResponse(long accountId, String environment, KisOrderHistory history) {}
 
     private final KisAuthenticatedClient client;
+    private final OrderHistoryLinks links;
 
-    OrderHistoryController(KisAuthenticatedClient client) {
+    OrderHistoryController(KisAuthenticatedClient client, OrderHistoryLinks links) {
+        this.links = links;
         this.client = client;
     }
 
@@ -26,6 +28,7 @@ class OrderHistoryController {
             @Parameter(hidden = true) @RequestAttribute(AccountSession.ATTRIBUTE) AccountSession session,
             @PathVariable("accountId") long accountId) {
         var history = client.executeRead(session.userId(), accountId, new KisReadRequest.TodayOrders());
-        return new ApiResponse<>(new OrderHistoryResponse(accountId, KisCredentials.REAL, history));
+        return new ApiResponse<>(new OrderHistoryResponse(accountId, KisCredentials.REAL,
+                links.attach(session.userId(), accountId, history)));
     }
 }

@@ -86,8 +86,9 @@ PostgreSQL을 켜고 backend 폴더에서 [TagMvcTests](src/test/java/com/stock/
 - 보호된 API는 세션 쿠키를 사용한다. 변경 요청에는 `GET /api/auth/me`에서 받은 `X-CSRF-TOKEN`을 보낸다. 인증 필터의 401·403은 본문이 없을 수 있다.
 - 컨트롤러에 `@Operation(summary = "서버 상태 확인", tags = "공통")`처럼 기능과 도메인을 적고, 응답 필드는 구체적인 DTO로 선언한다.
 
-### 국내 종목 검색
+### 국내 종목 검색과 관심종목
 
+- [관심종목 API](docs/watchlists.md)는 로그인한 회원의 목록을 조회하고 종목 검색 결과의 `id`로 추가·삭제한다. 한투 계좌 연결은 필요 없다.
 - `GET /api/stocks?query=삼성전자`, `GET /api/stocks?stockType=ETF&limit=20&offset=0`으로 활성 종목을 검색한다. `market`, `stockType`, `sectorCode` 필터를 조합할 수 있다. [요청·응답 및 갱신 규칙](docs/stocks.md)을 참고한다.
 - 최초 실행 시 한투의 공개 코스피·코스닥 마스터를 내려받아 일반 종목 섹터 자료와 [ETF 분류표](docs/stocks.md#etf-분류표)를 PostgreSQL에 저장한다. 매일 한국 시간 07시에 갱신한다. 검색 요청은 DB만 조회하며 로그인·개인 키가 필요 없다.
 
@@ -128,6 +129,21 @@ docker run --rm --network infra_default -p 127.0.0.1:8080:8080 \
 - [구글 로그인 설정과 API](docs/google-login.md)를 참고해 `local,google`로 실행한다. 프론트의 Google 버튼은 `/oauth2/authorization/google`로 이동한다.
 - 이 브랜치에서는 V13과 V14를 적용하기 전에 [마이그레이션 순서](#flyway-마이그레이션-순서)를 확인하고 전용 DB나 스키마를 쓴다. `local,google`에서 `POST /api/auth/signup`으로 약관 동의와 프로필을 저장하면 가입이 완료된다.
 
+## 한투 서버 시세
+
+`local` 프로필에서 [환경설정 예시](.env.example)의 다음 항목을 로컬 `.env`에 설정한다. 시세 공유 권한이 있는 서버 전용 키를 사용하고 실제 키는 커밋하지 않는다.
+
+| 설정 | 기본값 | 용도 |
+|---|---|---|
+| `market.server.sharing-enabled` | `false` | 공통 REST 시세와 실시간 시세에 서버 인증을 사용하려면 `true`로 바꾼다. |
+| `market.server.app-key`, `market.server.app-secret` | 빈 값 | 시세 전용 앱키와 비밀키를 함께 입력한다. |
+| `market.websocket.enabled` | `false` | 실시간 차트가 필요하면 `true`로 설정한다. |
+| `market.executions.enabled` | `false` | 개인 체결통보를 별도 소켓으로 받는 선택 기능이다. |
+
+공유 설정이 꺼져 있거나 시세 인증 정보가 누락되면 서버 시세 조회가 HTTP 503으로 실패하고 LIVE 구독도 열리지 않는다. 휴장일·현재가를 확인할 수 없어 [실전 주문 전 검사](docs/live-order-guard.md)도 통과할 수 없다. 개인 키로 자동 전환하지 않는다.
+
+**활성 시세 앱키와 개인 앱키가 같으면** 해당 계좌 연결과 개인 토큰이 필요한 조회를 HTTP 403으로 거절하며 개인 체결통보 소켓도 열지 않는다. 개인 계좌를 연결하지 않은 회원도 로그인과 필수 동의를 마치면 시세를 볼 수 있다. [LIVE 구독 한도와 실패 처리](docs/market-websocket.md#live-구독-한도와-실패-처리)를 참고한다.
+
 ## 한투 실전계좌 조회
 
 개인 로컬 DB를 사용하는 팀원은 `backend` 폴더에서 한 번 실행한다. JDK 21로 키 파일을 생성하고 `.env`에 경로를 설정한다. 기존 키는 재사용한다.
@@ -137,10 +153,11 @@ java scripts/SetupKisKeys.java
 ```
 
 - [계좌 설정과 API](docs/accounts.md)에서 로컬 저장 키 설정과 로그인 연동 조건을 확인한다. 기존 모의계좌는 전환하지 않는다. 본인의 실전 인증 정보로 새로 연결한다.
-- 잔고·현재가·매수 가능 금액과 수량·매도 가능 수량 조회는 [공통 REST 인증 클라이언트](docs/accounts.md#공통-rest-인증-클라이언트)를 사용한다. 주문 테스트는 가상 데이터로 팀 Mock Server에서만 진행한다. 실전 주문 경로는 제공하지 않는다.
+- 잔고와 매매 가능량은 개인 인증을 사용하고, 현재가는 서버 시세 인증으로 조회한다. [공통 REST 인증 클라이언트](docs/accounts.md#공통-rest-인증-클라이언트)가 요청별 인증을 구분한다. 시세를 설정해도 실전 주문 전송은 기본 비활성 상태다.
 - `local`에서 본인 계좌의 잔고·총자산·종목별 비중, 당일 주문 내역과 종목별 매매 가능량을 조회한다. 구글 세션과 필수 동의가 연결되기 전에는 보호된 요청이 거부된다.
 - [매매 가능량](docs/accounts.md#실전계좌-주문-가능량)의 매수 한도는 시장가 기준이며 지정가 참고값은 `limitReference`로 구분한다. 당일 주문의 `orderRole`로 원주문과 정정·취소 요청을 구분한다. 계좌 403 응답은 [오류 코드](docs/runtime.md#mvc-오류-응답)에 따라 처리한다.
 - 주문 테스트용 [가상 계좌 초기값](docs/accounts.md#주문-테스트용-가상-계좌)은 `local,order-mock`에서만 제공한다. 주문 테스트는 실전 조회와 별도 경로를 사용한다.
+- [장마감 자동 저장](docs/accounts.md#장마감-자동-저장)은 기본으로 꺼져 있다. 활성화하면 [서버 시세 인증](#한투-서버-시세)으로 KRX 개장일을 확인하고, 정규장 마감 후 개인 계좌 인증으로 조회한 잔고와 보유 종목을 하루 한 번 저장한다.
 
 ## 담당 범위
 
@@ -190,9 +207,20 @@ java scripts/SetupKisKeys.java
 | `V3` | 동연 · `market` | `V3__create_stock_catalog.sql` 종목·섹터·시장별 동기화 기록. V2 다음 적용 |
 | `V4`~`V8` | 민희 | [분봉·주문·체결·알림·실계좌 소유권](docs/minhee-storage.md) |
 | `V9` | 동연 · `market` | `V9__create_etf_profiles.sql` ETF 지수·배수·분류 결과 |
-| `V10`~`V12` | 민희 | #27 실전 주문 정정·취소, 예상값, 거래 권한. V13 적용 전 develop 반영을 확인한다 |
+| `V10` | 민희 · 실전 주문 | [주문 유형과 원주문 참조](src/main/resources/db/migration/V10__live_order_actions.sql) |
+| `V11` | 민희 · 실전 주문 | [초안 예상 단가와 예상 비중](src/main/resources/db/migration/V11__live_order_preview.sql) |
+| `V12` | 민희 · 실전 주문 | [계좌별 거래 잠금과 종목별 수량 한도](src/main/resources/db/migration/V12__live_trading_permissions.sql) |
 | `V13` | 동연 · `auth` | `V13__split_social_accounts.sql` 회원과 로그인 수단 분리. 공유 DB 적용 전 선행 버전과 병합 순서를 다시 확인한다 |
 | `V14` | 동연 · `auth` | `V14__signup_profile_and_consent.sql` 회원별 프로필과 약관 항목별 결정 저장 |
+| `V15` | 민희 · 실전 주문 | [원주문 변경 전 취소 누계](src/main/resources/db/migration/V15__live_change_baseline.sql) |
+| `V16` | 민희 · 실전 주문 | [접수번호 확인 전 체결통보 보관](src/main/resources/db/migration/V16__pending_execution_notices.sql) |
+| `V17` | 민희 · 실전 주문 | [거래소와 원주문 거래소 일치 제약](src/main/resources/db/migration/V17__live_order_venue.sql) |
+| `V18` | 민희 · 실전 주문 | [종목별 NXT 권한](src/main/resources/db/migration/V18__nxt_symbol_permission.sql) |
+| `V19` | `market` | [회원별 관심종목](src/main/resources/db/migration/V19__member_watchlists.sql) |
+| `V20` | 민희 · 실전 주문 | [누적 체결 대금](src/main/resources/db/migration/V20__execution_fill_amount.sql) |
+| `V21` | 동연 · `account` | [실전계좌 일별 자산과 종목별 보유 이력](src/main/resources/db/migration/V21__create_asset_snapshots.sql) |
+
+공유 DB에는 [주문·시세 통합 PR #45](https://github.com/jungle4team/backend/pull/45)의 V17~V20을 먼저 적용하고, [장마감 잔고 PR #48](https://github.com/jungle4team/backend/pull/48)의 V21을 적용한다.
 
 1. **작업 시작** — 최신 `develop`과 열린 PR에서 사용 중인 번호를 확인한다. PR 설명에 버전, 파일명, 선행 PR을 적는다. 예를 들어 `V2__create_orders.sql`은 파일명 예시이며 주문 기능에 예약된 번호는 아니다.
 2. **병합 순서** — `V1`을 먼저 병합하고 이후에도 낮은 번호부터 적용한다. 회원 테이블을 참조하는 작업은 로그인 PR을 선행 PR로 표시한다. 높은 번호를 먼저 적용한 DB에서는 뒤늦게 추가한 낮은 버전이 자동 적용되지 않을 수 있다.

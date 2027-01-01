@@ -3,6 +3,7 @@ package com.stock.api.kis;
 import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.model.MarketPhase;
 import com.stock.api.market.recovery.MarketRecovery.Channel;
+import java.math.BigDecimal;
 import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -12,6 +13,27 @@ import static org.mockito.Mockito.*;
 class KisVenueTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private final KisFrames.Receiver sink = mock(KisFrames.Receiver.class);
+
+    @Test void strengthBelongsToEachTradeAndAnInvalidIndicatorDoesNotLoseTicks() {
+        for (var tr : new String[]{"H0STCNT0", "H0NXCNT0", "H0UNCNT0"}) {
+            var f = new String[47];
+            Arrays.fill(f, "0");
+            f[0] = "005930"; f[1] = "090100"; f[2] = "100"; f[33] = "20261224";
+            var rows = new java.util.StringJoiner("^");
+            for (String value : new String[]{" 105.08 ", "0.00", "", "-1", "NaN", "87.21"}) {
+                f[18] = value;
+                rows.add(String.join("^", f));
+            }
+            var target = mock(KisFrames.Receiver.class);
+            KisFrames.routeMarkets("0|" + tr + "|006|" + rows, sink, route -> target);
+            var sequence = inOrder(target);
+            sequence.verify(target).trade(argThat(t -> new BigDecimal("105.08").equals(t.tradeStrengthPercent())));
+            sequence.verify(target).trade(argThat(t -> t.tradeStrengthPercent() != null
+                    && t.tradeStrengthPercent().signum() == 0));
+            sequence.verify(target, times(3)).trade(argThat(t -> t.price() == 100 && t.tradeStrengthPercent() == null));
+            sequence.verify(target).trade(argThat(t -> new BigDecimal("87.21").equals(t.tradeStrengthPercent())));
+        }
+    }
 
     @Test void allSixSubscriptionsAndAcknowledgementsRoundTripThroughTheVenueKey() {
         for (var venue : Venue.values()) for (var channel : Channel.values()) {

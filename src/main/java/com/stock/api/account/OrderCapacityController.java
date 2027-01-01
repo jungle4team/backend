@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
 @RestController
-@Profile("local & !prod")
+@Profile("local & !prod & !demo")
 class OrderCapacityController {
     record OrderCapacityResponse(long accountId, String environment, Instant fetchedAt, String symbol,
                                  Long limitPriceKrw, BigDecimal buyableAmountKrw,

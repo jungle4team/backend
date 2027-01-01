@@ -1,0 +1,37 @@
+# Only the loopback training session uses this schema. No brokerage credentials.
+server:
+  address: 127.0.0.1
+  port: 18080
+spring:
+  # The recording schema contains JDBC virtual orders and alerts only, never the user store.
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration
+      - org.springframework.boot.data.jpa.autoconfigure.DataJpaRepositoriesAutoConfiguration
+  datasource:
+    url: jdbc:postgresql://127.0.0.1:5432/stock?currentSchema=wts_replay
+    hikari:
+      maximum-pool-size: 4
+  flyway:
+    schemas: wts_replay
+    locations: classpath:db/replay
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+market:
+  websocket:
+    enabled: false
+
+---
+# Quote-only simulation never connects to the recorded-order schema.
+spring:
+  config:
+    activate:
+      on-profile: "!mock-orders"
+  flyway:
+    enabled: false
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration
+      - org.springframework.boot.data.jpa.autoconfigure.DataJpaRepositoriesAutoConfiguration
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
