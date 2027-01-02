@@ -377,6 +377,30 @@ class BriefingNewsApiTest {
                 .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"));
     }
 
+    // 요청마다 따로 열리는 트랜잭션을 확인해야 해서 테스트 트랜잭션 밖에서 돈다. 만든 종목과 업종은 직접 지운다.
+    @Test @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void plansSectorQueriesWithTheActualCodesAndOnlyWithinThatRequest() throws Exception {
+        long chips = sector("TEST_PLAN", "계획업종");
+        long stock = stock("KOSPI", "005930", chips, true);
+        try {
+            tagged("1", "2026-12-24", "005930");
+            // 계획 설정을 제목으로 되돌려 주는 View로 바꿔, 목록을 읽는 트랜잭션의 설정을 확인한다.
+            db.execute("ALTER TABLE ai.briefing_documents_v1 RENAME TO documents");
+            db.execute("""
+                    CREATE VIEW ai.briefing_documents_v1 AS
+                    SELECT normalized_id, source, document_id, document_version, document_type, publisher,
+                           current_setting('plan_cache_mode') AS title, original_url, published_date, published_at,
+                           body_text, original_filing_id, symbols FROM ai.documents""");
+
+            mvc.perform(get(LIST).param("sector", "계획업종").session(session))
+                    .andExpect(jsonPath("$.data.items[0].title").value("force_custom_plan"));
+            mvc.perform(get(LIST).session(session)).andExpect(jsonPath("$.data.items[0].title").value("auto"));
+        } finally {
+            db.update("DELETE FROM stocks WHERE id = ?", stock);
+            db.update("DELETE FROM sectors WHERE id = ?", chips);
+        }
+    }
+
     @Test void holdingsAreUnavailableWhereAccountsAreNotServed() throws Exception {
         sectorNews();
 

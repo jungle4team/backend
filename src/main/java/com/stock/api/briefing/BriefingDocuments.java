@@ -87,10 +87,16 @@ class BriefingDocuments {
                 SELECT DISTINCT symbol FROM ai.briefing_documents_v1 CROSS JOIN LATERAL unnest(symbols) AS symbol
                 WHERE symbol IS NOT NULL
                 """;
-        return read(() -> snapshot.execute(status -> new Page(
-                jdbc.query(sql, params, BriefingDocuments::row),
-                jdbc.queryForObject(count, params, Long.class),
-                jdbc.queryForList(symbols, params, String.class))));
+        return read(() -> snapshot.execute(status -> {
+            if (criteria.sectorSymbols() != null) {
+                // 값을 보지 않고 만든 계획을 재사용하면 업종의 = ANY가 배열을 하나씩 훑어 몇 배 느려진다.
+                jdbc.getJdbcOperations().execute("SET LOCAL plan_cache_mode = force_custom_plan");
+            }
+            return new Page(
+                    jdbc.query(sql, params, BriefingDocuments::row),
+                    jdbc.queryForObject(count, params, Long.class),
+                    jdbc.queryForList(symbols, params, String.class));
+        }));
     }
 
     Optional<Row> find(String source, String documentId, int version) {
