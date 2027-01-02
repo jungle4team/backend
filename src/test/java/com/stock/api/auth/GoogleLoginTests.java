@@ -136,6 +136,7 @@ class GoogleLoginTests {
                 .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.data.registered").value(false))
                 .andExpect(jsonPath("$.data.nextStep").value("AGREEMENTS"))
+                .andExpect(jsonPath("$.data.termsVersion").value("local-v1"))
                 .andExpect(jsonPath("$.data.kisConnected").value(false))
                 .andExpect(jsonPath("$.data.orderLocked").value(true))
                 .andExpect(jsonPath("$.data.csrfToken").isNotEmpty()).andReturn().getResponse();
@@ -403,6 +404,9 @@ class GoogleLoginTests {
 
     @Test void documentationIncludesSessionAndCsrf() throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.components.schemas.MyStatus.properties.termsVersion").exists())
+                .andExpect(jsonPath("$.paths['/api/auth/signup'].post.responses['400'].description")
+                        .value(org.hamcrest.Matchers.containsString("약관 버전")))
                 .andExpect(jsonPath("$.paths['/api/auth/privacy'].get.responses['403']").exists())
                 .andExpect(jsonPath("$.paths['/api/auth/me'].delete.responses['204']").exists())
                 .andExpect(jsonPath("$.paths['/api/auth/consents/{kind}'].delete.responses['400']").exists())

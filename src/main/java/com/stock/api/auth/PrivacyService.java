@@ -20,9 +20,11 @@ class PrivacyService {
     private final BrokerAccountService accounts;
     private final KisAccountResolver resolver;
     private final ApplicationEventPublisher events;
+    private final SignupTerms terms;
 
     PrivacyService(JdbcTemplate db, BrokerAccountService accounts, KisAccountResolver resolver,
-                   ApplicationEventPublisher events) {
+                   ApplicationEventPublisher events, SignupTerms terms) {
+        this.terms = terms;
         this.db = db;
         this.accounts = accounts;
         this.resolver = resolver;
@@ -69,7 +71,7 @@ class PrivacyService {
                 """, rs -> {
             var kind = Choice.valueOf(rs.getString(1));
             choices.put(kind, new ChoiceState(rs.getBoolean(2), revoke(kind)));
-        }, user, SignupService.VERSION);
+        }, user, terms.version());
         var linked = db.query("""
                 SELECT a.id, a.history_consent_at IS NOT NULL FROM broker_accounts a
                 JOIN broker_account_credentials c ON c.broker_account_id = a.id
@@ -92,7 +94,7 @@ class PrivacyService {
                 ON CONFLICT (user_id, version, kind) DO UPDATE
                 SET accepted = excluded.accepted, decided_at = excluded.decided_at
                 WHERE user_consents.accepted <> excluded.accepted
-                """, user, SignupService.VERSION, kind.name(), accepted);
+                """, user, terms.version(), kind.name(), accepted);
         if (!accepted) {
             db.update("DELETE FROM optional_activity_records WHERE user_id = ? AND ? = ANY(source_kinds)",
                     user, kind.name());

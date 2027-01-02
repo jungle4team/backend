@@ -126,8 +126,8 @@ docker run --rm --network infra_default -p 127.0.0.1:8080:8080 \
 - `GET /api/health`로 기동을 확인한다. 프론트에서는 Vite 프록시를 통해 상대 경로 `/api/...`를 호출한다.
 - `auth`에서 요청 DTO에 Jakarta Validation 제약을 지정하고 컨트롤러에 `@Valid @RequestBody`를 사용한다.
 - `auth`의 `SocialUserService.findOrCreateGoogleUserId`는 검증된 구글 ID 토큰의 `sub`로 회원을 찾는다. 처음이면 회원을 등록하고 이후에는 같은 내부 회원 ID를 반환한다. 클라이언트가 보낸 식별자를 직접 전달하지 않는다.
-- [구글 로그인 설정과 API](docs/google-login.md)를 참고해 `local,google`로 실행한다. 프론트의 Google 버튼은 `/oauth2/authorization/google`로 이동한다.
-- 이 브랜치에서는 V13과 V14를 적용하기 전에 [마이그레이션 순서](#flyway-마이그레이션-순서)를 확인하고 전용 DB나 스키마를 쓴다. `local,google`에서 `POST /api/auth/signup`으로 약관 동의와 프로필을 저장하면 가입이 완료된다.
+- [구글 로그인 설정과 API](docs/google-login.md)를 참고해 `local,google` 또는 `prod,google`로 실행한다. 프론트의 Google 버튼은 `/oauth2/authorization/google`로 이동한다.
+- [마이그레이션 순서](#flyway-마이그레이션-순서)에 따라 V13과 V14를 적용한다. 운영에는 HTTPS 콜백과 `TERMS_VERSION`을 설정한다. `GET /api/auth/me`의 `termsVersion`에 맞는 약관을 보여 주고 `POST /api/auth/signup`으로 동의와 프로필을 저장한다.
 
 ## 한투 서버 시세
 

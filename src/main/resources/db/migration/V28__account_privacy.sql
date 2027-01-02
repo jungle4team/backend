@@ -24,7 +24,9 @@ BEGIN
     PERFORM 1 FROM users WHERE id = NEW.user_id AND status = 'ACTIVE' FOR SHARE;
     IF NOT FOUND OR NOT NEW.source_kinds <@ ARRAY(
         SELECT kind::text FROM user_consents
-        WHERE user_id = NEW.user_id AND version = 'local-v1' AND accepted AND decided_at <= NEW.created_at
+        -- A connection without a configured version cannot authorize collection.
+        WHERE user_id = NEW.user_id AND version = NULLIF(current_setting('stock.terms_version', true), '')
+            AND accepted AND decided_at <= NEW.created_at
     ) THEN
         RAISE EXCEPTION 'Optional activity consent required' USING ERRCODE = '23514';
     END IF;

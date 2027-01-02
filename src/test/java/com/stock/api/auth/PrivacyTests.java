@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest(properties = {"GOOGLE_CLIENT_ID=fixture", "GOOGLE_CLIENT_SECRET=fixture"})
+@SpringBootTest(properties = {"GOOGLE_CLIENT_ID=fixture", "GOOGLE_CLIENT_SECRET=fixture", "TERMS_VERSION=consent-v2"})
 @ActiveProfiles({"local", "google"})
 @Import(MockKisConfig.class)
 @AutoConfigureMockMvc
@@ -39,7 +39,7 @@ class PrivacyTests {
         db.update("UPDATE users SET status='ACTIVE' WHERE id=?", id);
         db.update("""
                 INSERT INTO user_consents(user_id,version,kind,accepted)
-                SELECT ?, 'local-v1', kind, true FROM unnest(ARRAY['svc','risk','views','acts','asks']) kind
+                SELECT ?, 'consent-v2', kind, true FROM unnest(ARRAY['svc','risk','views','acts','asks']) kind
                 """, id);
         return new AccountSession(id, true);
     }
@@ -221,6 +221,10 @@ class PrivacyTests {
 
     @Test void consentRevocationErasesOnlyMatchingInputsAndResultsAndStopsDelayedEvents() throws Exception {
         long user = owner.userId();
+        // An older, still-accepted choice must not authorize a write after the current one is revoked.
+        db.update("INSERT INTO user_consents(user_id,version,kind,accepted) VALUES (?, 'local-v1', 'views', true)", user);
+        mvc.perform(get("/api/auth/privacy").session(session))
+                .andExpect(jsonPath("$.data.consents.views.accepted").value(true));
         long account = connect("00123456", false);
         var order = ledger(account);
         activity(user, null, "EVENT", "views");
@@ -236,6 +240,7 @@ class PrivacyTests {
         assertEquals(1, count("SELECT count(*) FROM optional_activity_records WHERE user_id=?",other.userId()));
         assertEquals(1, count("SELECT count(*) FROM live_orders WHERE id=?",order));
         assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () -> activity(user,null,"EVENT","views"));
+        assertEquals(1, count("SELECT count(*) FROM user_consents WHERE user_id=? AND version='local-v1' AND accepted", user));
         mvc.perform(request(put(path))).andExpect(status().isNoContent());
         assertEquals(1, count("SELECT count(*) FROM optional_activity_records WHERE user_id=?",user));
         activity(user,null,"EVENT","views");

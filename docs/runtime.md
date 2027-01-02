@@ -25,7 +25,7 @@ cp -n .env.example .env
 
 배포 시 `SPRING_PROFILES_ACTIVE=prod`를 지정하고 DB 변수 세 개를 모두 배포 환경에서 주입한다. 로컬 프로필을 함께 켜지 않는다. HTTPS에서 Secure 세션 쿠키를 사용한다.
 
-[구글 로그인](google-login.md)은 `local,google` 또는 `prod,google`에서 사용한다. `demo`와 함께 켜면 비활성화된다. 백엔드에만 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`을 주입한다. `GOOGLE_REDIRECT_URI` 기본값은 `http://localhost:5173/login/oauth2/code/google`이며 prod에서는 HTTPS 주소를 명시한다.
+[구글 로그인](google-login.md)은 `local,google` 또는 `prod,google`에서 사용한다. `demo`와 함께 켜면 비활성화된다. 백엔드에만 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`을 주입한다. `GOOGLE_REDIRECT_URI` 기본값은 `http://localhost:5173/login/oauth2/code/google`이며 prod에서는 HTTPS 주소를 명시한다. `prod,google`의 `TERMS_VERSION`은 필수다. `/api/auth/me`는 `data.termsVersion`으로 가입 약관 버전을 제공한다.
 
 ## 헬스 체크
 
@@ -70,7 +70,7 @@ public ApiResponse<HealthResponse> health() {
 | 상태 | code | 발생 예 |
 | --- | --- | --- |
 | 400 | BAD_REQUEST | [장마감 스냅샷 조회](accounts.md#장마감-스냅샷-조회)의 날짜 누락·형식 오류, 미래 날짜·역순·366일 초과 기간 |
-| 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류, 가입 약관 버전·동의·프로필 오류, 잘못된 종목 검색어·필터·limit·offset, 주문 가능량 조회의 잘못된 종목 코드·지정가 |
+| 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류, 가입 약관 버전 누락·불일치, 동의·프로필 오류, 잘못된 종목 검색어·필터·limit·offset, 주문 가능량 조회의 잘못된 종목 코드·지정가 |
 | 400 | BAD_REQUEST | [기간별 주문·실현손익](trading-history.md)의 날짜 누락·역순·미래일·366일 초과, 잘못된 종목 코드·주문 상태·매매 방향 |
 | 400 | BAD_REQUEST | [기록 관리](account-privacy.md)에서 선택 항목 오류, 삭제 확인 헤더 누락·불일치, 잘못된 `importPastYear` |
 | 400 | BAD_REQUEST | [계좌 변동](accounts.md#계좌-변동)과 [성과 리포트](performance-reports.md) 조회의 계좌 ID 형식 오류, 날짜 누락·형식 오류·역순·미래일·366일 초과 |
