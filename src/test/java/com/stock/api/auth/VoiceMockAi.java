@@ -20,6 +20,7 @@ public final class VoiceMockAi implements AutoCloseable {
                 boolean leaked,boolean voice,String type,String body) {}
     static final BlockingQueue<Call> calls = new LinkedBlockingQueue<>();
     static final BlockingQueue<Boolean> closed = new LinkedBlockingQueue<>();
+    static final Semaphore release = new Semaphore(0);
     private final Tomcat server = new Tomcat();
     private final Path folder;
 
@@ -51,6 +52,10 @@ public final class VoiceMockAi implements AutoCloseable {
             response.setHeader("Set-Cookie","ai=private");
             if ("redirect".equals(id)) {
                 response.sendRedirect("/__jay/voice");
+            } else if ("slow".equals(id)) {
+                try { release.tryAcquire(8,TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                response.getWriter().write("{\"sdp\":\"answer\",\"limit\":120}");
             } else if ("busy".equals(id)) {
                 response.setStatus(409);
                 response.getWriter().write("{\"error\":\"busy\"}");

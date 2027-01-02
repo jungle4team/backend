@@ -4,14 +4,17 @@ import com.stock.api.auth.AccountSession;
 import com.stock.api.kis.KisProfiles;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.http.*;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -23,10 +26,15 @@ import static org.springframework.http.HttpStatus.*;
 @ConditionalOnProperty(name = "voice.relay.enabled", havingValue = "true")
 final class VoiceHttp {
     private static final int MAX_SDP = 65536;
+    private static final Duration SETTINGS = Duration.ofSeconds(5), SESSION = Duration.ofSeconds(30);
     private static final String CONNECTION = "X-Jay-Voice-Connection-Id";
     private final VoiceTarget target;
+    private final VoiceLimits limits;
 
-    VoiceHttp(VoiceTarget target) { this.target = target; }
+    VoiceHttp(VoiceTarget target, VoiceLimits limits) {
+        this.target = target;
+        this.limits = limits;
+    }
 
     @RequestMapping(value = VoiceTarget.PATH, method = {RequestMethod.GET, RequestMethod.POST})
     ResponseEntity<byte[]> relay(HttpServletRequest request,
@@ -38,7 +46,7 @@ final class VoiceHttp {
         if (!"1".equals(one(request,"X-Jay-Voice")) || (post || origin != null) && !target.origin.equals(origin))
             throw new ResponseStatusException(FORBIDDEN);
 
-        var upstream = HttpRequest.newBuilder(target.http).timeout(Duration.ofSeconds(30))
+        var upstream = HttpRequest.newBuilder(target.http).timeout(post ? SESSION : SETTINGS)
                 .header("Authorization",target.authorization()).header("X-Jay-Voice","1");
         if (origin != null) upstream.header("Origin",origin);
         if (post) {
@@ -56,10 +64,45 @@ final class VoiceHttp {
             upstream.header("Content-Type","application/sdp").POST(HttpRequest.BodyPublishers.ofByteArray(body));
         }
 
-        // Never forward browser cookies, CSRF, inbound Authorization, redirects or upstream cookies.
-        var call = target.client.sendAsync(upstream.build(), info -> new JsonBytes());
+        if (!limits.enter()) return refuse(SERVICE_UNAVAILABLE,"지금 음성 요청이 많아요. 잠시 후 다시 시도해 주세요.");
         try {
-            var result = call.get(30,TimeUnit.SECONDS);
+            return post ? start(upstream.build(),request,login) : exchange(upstream.build(),request,login);
+        } finally {
+            limits.leave();
+        }
+    }
+
+    private ResponseEntity<byte[]> start(HttpRequest upstream, HttpServletRequest request, AccountSession login) {
+        switch (limits.start(login.userId())) {
+            case IN_PROGRESS -> { return refuse(CONFLICT,"이미 음성 연결을 준비 중이에요."); }
+            case HOURLY_LIMIT -> {
+                return refuse(TOO_MANY_REQUESTS,"음성은 1시간에 " + VoiceLimits.HOURLY + "번까지 시작할 수 있어요. 잠시 후 다시 시도해 주세요.");
+            }
+            case ACCEPTED -> {}
+        }
+        boolean counted = true;
+        try {
+            var reply = exchange(upstream,request,login);
+            counted = !reply.getStatusCode().isError();
+            return reply;
+        } catch (ResponseStatusException e) {
+            counted = !(e.getCause() instanceof ConnectException || e.getCause() instanceof HttpConnectTimeoutException);
+            throw e;
+        } finally {
+            limits.finish(login.userId(),counted);
+        }
+    }
+
+    private static ResponseEntity<byte[]> refuse(HttpStatus status, String message) {
+        return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON)
+                .body(("{\"error\":\"" + message + "\"}").getBytes(StandardCharsets.UTF_8));
+    }
+
+    private ResponseEntity<byte[]> exchange(HttpRequest upstream, HttpServletRequest request, AccountSession login) {
+        // Never forward browser cookies, CSRF, inbound Authorization, redirects or upstream cookies.
+        var call = target.client.sendAsync(upstream, info -> new JsonBytes());
+        try {
+            var result = call.get(upstream.timeout().orElse(SESSION).toSeconds(),TimeUnit.SECONDS);
             int status = result.statusCode();
             String type = result.headers().firstValue("content-type").orElse("").split(";",2)[0].trim();
             if ((status != 200 && (status < 400 || status > 599)) || !"application/json".equalsIgnoreCase(type))
@@ -73,7 +116,8 @@ final class VoiceHttp {
             Thread.currentThread().interrupt();
             throw new ResponseStatusException(SERVICE_UNAVAILABLE);
         } catch (ExecutionException e) {
-            throw new ResponseStatusException(e.getCause() instanceof HttpTimeoutException ? GATEWAY_TIMEOUT : BAD_GATEWAY);
+            throw new ResponseStatusException(e.getCause() instanceof HttpTimeoutException ? GATEWAY_TIMEOUT : BAD_GATEWAY,
+                    null, e.getCause());
         } finally {
             if (!call.isDone()) call.cancel(true);
         }

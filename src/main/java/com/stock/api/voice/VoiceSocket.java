@@ -21,12 +21,14 @@ final class VoiceSocket extends TextWebSocketHandler implements HandshakeInterce
     private static final int MAX_EVENT = 16384;
     private static final long DEADLINE = Duration.ofSeconds(180).toNanos();
     private final VoiceTarget target;
+    private final VoiceLimits limits;
     private final Map<String, Link> links = new ConcurrentHashMap<>();
     private final ScheduledExecutorService expiry = Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().daemon().name("voice-session-expiry").factory());
 
-    VoiceSocket(VoiceTarget target) {
+    VoiceSocket(VoiceTarget target, VoiceLimits limits) {
         this.target = target;
+        this.limits = limits;
         expiry.scheduleWithFixedDelay(() -> links.values().forEach(Link::check), 1, 1, TimeUnit.SECONDS);
     }
 
@@ -50,7 +52,13 @@ final class VoiceSocket extends TextWebSocketHandler implements HandshakeInterce
         browser.setTextMessageSizeLimit(MAX_EVENT * 4);
         var link = new Link(browser, member);
         links.put(browser.getId(), link);
-        link.connect();
+        long open = links.values().stream().filter(l -> l.member.userId() == member.userId()).count();
+        if (open > VoiceLimits.SOCKETS || !limits.enter()) {
+            link.stop(new CloseStatus(1013));
+            return;
+        }
+        try { link.connect(); }
+        finally { limits.leave(); }
     }
 
     @Override protected void handleTextMessage(WebSocketSession browser, TextMessage message) {

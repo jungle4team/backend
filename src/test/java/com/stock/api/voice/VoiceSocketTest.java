@@ -49,7 +49,7 @@ class VoiceSocketTest {
              var worker = Executors.newSingleThreadExecutor();
              var target = new VoiceTarget(false,"http://127.0.0.1:"+server.getLocalPort(),
                      "http://localhost:5173",UUID.randomUUID().toString());
-             var relay = new VoiceSocket(target)) {
+             var relay = new VoiceSocket(target,new VoiceLimits())) {
             var released = worker.submit(() -> relayReleases(server));
             relay.afterConnectionEstablished(browser);
             assertTrue(released.get(12,TimeUnit.SECONDS));

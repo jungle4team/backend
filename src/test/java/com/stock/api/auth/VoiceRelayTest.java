@@ -149,6 +149,46 @@ class VoiceRelayTest {
         assertTrue(calls.isEmpty());
     }
 
+    @Test void limitsPaidStartsPerMemberButDoesNotCountRefusals() throws Exception {
+        login(true);
+        for (int i=0;i<3;i++) assertEquals(409,send(post(ORIGIN,"busy",SDP)).statusCode());
+        for (int i=0;i<10;i++) assertEquals(200,send(post(ORIGIN,null,SDP)).statusCode());
+        calls.clear();
+        var limited=send(post(ORIGIN,null,SDP));
+        assertEquals(429,limited.statusCode());
+        assertTrue(limited.body().startsWith("{\"error\":\"음성은 1시간에 10번"),limited.body());
+        assertTrue(calls.isEmpty());
+        assertEquals(200,send(request(PATH).header("X-Jay-Voice","1")).statusCode());
+    }
+
+    @Test void oneMemberCannotPrepareTwoSessionsAtOnce() throws Exception {
+        login(true);
+        release.drainPermits();
+        var first=browser.sendAsync(post(ORIGIN,"slow",SDP).build(),HttpResponse.BodyHandlers.ofString());
+        call("POST");
+        var second=send(post(ORIGIN,null,SDP));
+        assertEquals(409,second.statusCode());
+        assertEquals("{\"error\":\"이미 음성 연결을 준비 중이에요.\"}",second.body());
+        assertTrue(calls.isEmpty());
+        release.release();
+        assertEquals(200,first.get(5,TimeUnit.SECONDS).statusCode());
+        assertEquals(200,send(post(ORIGIN,null,SDP)).statusCode());
+    }
+
+    @Test void fourthTabIsRefusedWithoutTouchingTheOthers() throws Exception {
+        login(true);
+        var first=new Listener();
+        var ws=open(ORIGIN,first).get(6,TimeUnit.SECONDS);
+        for (int i=0;i<2;i++) open(ORIGIN,new Listener()).get(6,TimeUnit.SECONDS);
+        for (int i=0;i<3;i++) call("WS");
+        var fourth=new Listener();
+        open(ORIGIN,fourth).get(6,TimeUnit.SECONDS);
+        assertEquals(1013,fourth.code.get(5,TimeUnit.SECONDS));
+        assertTrue(calls.isEmpty());
+        ws.sendText("1",true).join();
+        assertEquals("{\"type\":\"caption\",\"data\":1}",first.events.poll(5,TimeUnit.SECONDS));
+    }
+
     private CompletableFuture<WebSocket> open(String origin,WebSocket.Listener listener) {
         var builder=browser.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(5));
         if(origin!=null) builder.header("Origin",origin);

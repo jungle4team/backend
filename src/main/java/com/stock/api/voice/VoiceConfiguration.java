@@ -24,7 +24,10 @@ class VoiceConfiguration {
     }
 
     @Bean
-    VoiceSocket voiceSocket(VoiceTarget target) { return new VoiceSocket(target); }
+    VoiceLimits voiceLimits() { return new VoiceLimits(); }
+
+    @Bean
+    VoiceSocket voiceSocket(VoiceTarget target, VoiceLimits limits) { return new VoiceSocket(target, limits); }
 
     @Bean
     WebSocketConfigurer voiceRoutes(VoiceTarget target, VoiceSocket socket) {
