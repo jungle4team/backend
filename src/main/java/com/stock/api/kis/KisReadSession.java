@@ -262,14 +262,22 @@ final class KisReadSession {
 
     private void orderRange(KisReadRequest.TradingPeriod period, LocalDate from, LocalDate to,
                             boolean archived, List<KisOrderHistory.Entry> orders) {
-        record Receipt(LocalDate day, String branch, String number) {}
-        var seen = new HashSet<Receipt>();
+        var daily = new LinkedHashMap<LocalDate, List<JsonNode>>();
         readPeriod((fk, nk, next) -> gateway.periodOrders(input, token, from, to, period.symbol,
                 archived, fk, nk, next), row -> {
             var day = periodDay(row, "ord_dt", from, to, period.symbol);
-            var order = KisOrderHistory.parse(row, day);
-            if (!seen.add(new Receipt(day, order.branch(), order.orderNo()))) throw invalid();
-            orders.add(order);
+            daily.computeIfAbsent(day, ignored -> new ArrayList<>()).add(row);
+        });
+        // 원주문과 취소가 다른 페이지에 올 수 있다. 주문번호는 날짜와 지점별로 구분한다.
+        record Receipt(String branch, String number) {}
+        daily.forEach((day, rows) -> {
+            var cancellations = VerifiedCancellations.resolve(db, accountId, day, rows);
+            var seen = new HashSet<Receipt>();
+            for (var row : rows) {
+                var order = KisOrderHistory.parse(row, day, cancellations);
+                if (!seen.add(new Receipt(order.branch(), order.orderNo()))) throw invalid();
+                orders.add(order);
+            }
         });
     }
 
