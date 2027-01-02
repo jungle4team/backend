@@ -62,7 +62,7 @@ public ApiResponse<HealthResponse> health() {
 | --- | --- | --- |
 | 400 | BAD_REQUEST | [장마감 스냅샷 조회](accounts.md#장마감-스냅샷-조회)의 날짜 누락·형식 오류, 미래 날짜·역순·366일 초과 기간 |
 | 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류, 가입 약관 버전·동의·프로필 오류, 잘못된 종목 검색어·필터·limit·offset, 주문 가능량 조회의 잘못된 종목 코드·지정가 |
-| 400 | BAD_REQUEST | [브리핑 뉴스·공시](briefing-news.md)의 잘못된 검색어·종류·기간·정렬·limit·version, 다른 조건에서 만든 커서 |
+| 400 | BAD_REQUEST | [브리핑 뉴스·공시](briefing-news.md)의 잘못된 종류·기간·정렬·limit·version, 다른 조건에서 만든 커서 |
 | 400 | VALIDATION_FAILED | 요청 DTO 검증 실패 시 MethodArgumentNotValidException. 계좌 연결 시 environment가 REAL이 아닌 경우 포함 |
 | 401 | UNAUTHORIZED | 내 상태·가입·로그아웃·계좌 요청에서 세션이 없거나 회원이 삭제·탈퇴한 경우. 구글 세션의 동의 상태가 DB의 가입 상태와 다를 때도 해당 세션을 무효화하고 재로그인을 요구한다 |
 | 403 | CONSENT_REQUIRED | 계좌 요청에 필요한 필수 약관 동의 누락 |

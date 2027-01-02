@@ -13,13 +13,10 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
-import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -30,8 +27,6 @@ import org.springframework.web.server.ResponseStatusException;
 class BriefingNewsService {
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     private static final DateTimeFormatter HOUR_MINUTE = DateTimeFormatter.ofPattern("HH:mm");
-    // 화면의 /\s+/처럼 전각 빈칸에서도 나눈다.
-    private static final Pattern SPACES = Pattern.compile("(?U)\\s+");
 
     enum Access { FULL, EXCERPT, LINK_ONLY }
 
@@ -74,7 +69,7 @@ class BriefingNewsService {
         this.catalog = catalog;
     }
 
-    BriefingFeed feed(String q, String kind, LocalDate from, LocalDate to, String sort, int limit, String cursor) {
+    BriefingFeed feed(String kind, LocalDate from, LocalDate to, String sort, int limit, String cursor) {
         if (limit < 1 || limit > 50 || from != null && to != null && from.isAfter(to)) throw badRequest();
         checkYear(from);
         checkYear(to);
@@ -89,19 +84,18 @@ class BriefingNewsService {
             case "desc" -> false;
             default -> throw badRequest();
         };
-        var search = new BriefingDocuments.Search(words(q), documentType, from, to);
+        var criteria = new BriefingDocuments.Criteria(documentType, from, to);
         // 커서는 만든 조건에서만 쓴다. 조건이 바뀌면 건너뛰는 문서가 생긴다.
-        String filter = String.join("\n", kind, sort, Objects.toString(from, ""), Objects.toString(to, ""),
-                String.join(" ", search.words()));
+        String filter = String.join("\n", kind, sort, Objects.toString(from, ""), Objects.toString(to, ""));
         var after = cursor == null ? null : position(cursor, filter);
 
         // 한 건을 더 읽어 다음 페이지가 있는지 확인한다.
-        var rows = documents.page(search, ascending, after, limit + 1);
+        var rows = documents.page(criteria, ascending, after, limit + 1);
         boolean more = rows.size() > limit;
         if (more) rows = rows.subList(0, limit);
         var items = rows.stream().map(BriefingNewsService::news).toList();
         String nextCursor = more ? cursor(filter, rows.getLast()) : null;
-        return new BriefingFeed(now(), List.of(), items, stocks(items), List.of(), documents.count(search), nextCursor);
+        return new BriefingFeed(now(), List.of(), items, stocks(items), List.of(), documents.count(criteria), nextCursor);
     }
 
     BriefingDocument document(String id, int version) {
@@ -144,12 +138,6 @@ class BriefingNewsService {
         } catch (URISyntaxException invalid) {
             return null;
         }
-    }
-
-    private static List<String> words(String q) {
-        if (q == null) return List.of();
-        if (q.length() > 100 || q.indexOf(0) >= 0) throw badRequest();
-        return Arrays.stream(SPACES.split(q.toLowerCase(Locale.ROOT))).filter(word -> !word.isEmpty()).toList();
     }
 
     private static String cursor(String filter, BriefingDocuments.Row last) {

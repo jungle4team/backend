@@ -38,8 +38,6 @@ class BriefingNewsController {
             description = "잘못된 조건 또는 다른 조건에서 만든 커서",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class)))
     ApiResponse<BriefingFeed> list(
-            @Parameter(description = "제목·본문·매체 검색. 100자 이하, 모든 단어 포함")
-            @RequestParam(value = "q", required = false) String q,
             @Parameter(schema = @Schema(allowableValues = {"전체", "기사", "공시"}, defaultValue = "전체"))
             @RequestParam(value = "kind", defaultValue = "전체") String kind,
             @Parameter(description = "발표일 시작(포함)") @RequestParam(value = "from", required = false)
@@ -51,7 +49,7 @@ class BriefingNewsController {
             @Parameter(description = "1~50") @RequestParam(value = "limit", defaultValue = "15") int limit,
             @Parameter(description = "앞 응답의 nextCursor. 같은 조건으로 보냅니다.")
             @RequestParam(value = "cursor", required = false) String cursor) {
-        return new ApiResponse<>(news.feed(q, kind, from, to, sort, limit, cursor));
+        return new ApiResponse<>(news.feed(kind, from, to, sort, limit, cursor));
     }
 
     @GetMapping(value = "/{id}", produces = "application/json")

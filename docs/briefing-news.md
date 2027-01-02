@@ -13,20 +13,20 @@
 
 | 파라미터 | 규칙 |
 | --- | --- |
-| `q` | 100자 이하. 공백으로 나눈 모든 단어가 제목·본문·매체 중 한 곳에 있어야 한다. 대소문자와 빈칸은 무시한다 |
 | `kind` | `전체`(기본), `기사`, `공시` |
 | `from`, `to` | 발표일. 양끝 포함, 한쪽만 보내도 된다 |
 | `sort` | `desc`(기본), `asc` |
 | `limit` | 기본 15, 1~50 |
-| `cursor` | 앞 응답의 `nextCursor`. 같은 `q`·`kind`·`from`·`to`·`sort`로 보내지 않으면 400 |
+| `cursor` | 앞 응답의 `nextCursor`. 같은 `kind`·`from`·`to`·`sort`로 보내지 않으면 400 |
 
+- 단어 검색(`q`)은 제공하지 않는다. 보내도 무시한다.
 - 발표 날짜, 시각, `id` 순으로 정렬한다. 시각이 없는 문서는 두 방향 모두 같은 날짜의 끝에 둔다.
 - `total`은 요청 시점의 전체 일치 건수다. 첫 페이지 시점을 고정하지 않으므로 그 사이 새 문서가 들어오면 늘 수 있다. 앞 페이지 범위에 들어온 새 문서는 처음부터 다시 조회해야 보인다.
 - `scope`, `sector`, `accountId`는 [backend#61](https://github.com/jungle4team/backend/issues/61) 전까지 무시한다. `sectors`도 그때까지 빈 배열이다.
 
 ## 응답에서 아직 비어 있는 값
 
-- 상세의 `access`는 본문 제공 범위를 정하기 전까지 `LINK_ONLY`이고 `text`는 null이다. 검색은 본문까지 찾는다.
+- 상세의 `access`는 본문 제공 범위를 정하기 전까지 `LINK_ONLY`이고 `text`는 null이다.
 - `stocks`의 `changePct`, `quoteAt`은 시세를 연결하지 않아 null이다. `stocks`에는 활성 종목 하나를 가리키는 코드만 담고, `items[].symbols`는 View의 값을 그대로 둔다.
 - `updatedAt`은 null이다.
 
@@ -45,7 +45,7 @@ Spring은 AI 서버가 소유한 `ai.briefing_documents_v1`만 읽는다([ai#64]
 | `original_url` | text | 예 | `url` (http·https만) |
 | `published_date` | date | 아니오 | `date` |
 | `published_at` | timestamptz | 공시는 null | `time` |
-| `body_text` | text | 아니오 | 검색에만 사용 |
+| `body_text` | text | 아니오 | 지금은 읽지 않는다. 본문 제공 범위를 정하면 `text`에 사용 |
 | `original_filing_id` | text | 예 | `originalId` (`DART:` 접두) |
 | `symbols` | text[] | 아니오(없으면 빈 배열) | `symbols` |
 

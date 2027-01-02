@@ -203,35 +203,32 @@ class BriefingNewsApiTest {
                 .andExpect(jsonPath("$.data.items[1].time").value("23:59"));
     }
 
-    @Test void filtersByWordsKindAndDatesBeforePaging() throws Exception {
+    @Test void filtersByKindAndDatesBeforePaging() throws Exception {
         insert("NAVER", "1", 1, "NEWS", "새벽경제", "HBM 공급 계약", null, "2026-12-22", "2026-12-22T00:00:00Z",
                 "증설 일정은 100% 확정", null);
         insert("PUBLISHER", "2", 1, "NEWS", "예시신문", "반도체 수출", "javascript:alert(1)", "2026-12-23",
                 "2026-12-23T00:00:00Z", "hbm 수요", null);
         filing("20261224000001", "2026-12-24");
 
-        assertEquals(List.of("PUBLISHER:2", "NAVER:1"), ids(get(LIST).param("q", "Hbm")));
-        assertEquals(List.of("NAVER:1"), ids(get(LIST).param("q", "  공급계약\u3000새벽  100%  ")));
-        assertEquals(List.of(), ids(get(LIST).param("q", "hbm 없는말")));
-        assertEquals(List.of(), ids(get(LIST).param("q", "_")));
-        assertEquals(3, ids(get(LIST).param("q", "  ")).size());
+        // 단어 검색은 제공하지 않으므로 q를 보내도 목록을 거르지 않는다.
+        assertEquals(List.of("DART:20261224000001", "PUBLISHER:2", "NAVER:1"), ids(get(LIST).param("q", "없는말")));
         assertEquals(List.of("DART:20261224000001"), ids(get(LIST).param("kind", "공시")));
         assertEquals(List.of("PUBLISHER:2", "NAVER:1"), ids(get(LIST).param("kind", "기사")));
         assertEquals(List.of("PUBLISHER:2", "NAVER:1"), ids(get(LIST).param("from", "2026-12-22").param("to", "2026-12-23")));
         assertEquals(List.of("PUBLISHER:2"), ids(get(LIST).param("from", "2026-12-23").param("to", "2026-12-23")));
         // 웹 주소가 아니면 링크를 만들지 않는다.
-        String body = body(get(LIST).param("q", "수출"));
+        String body = body(get(LIST).param("kind", "기사"));
         assertNull(JsonPath.read(body, "$.data.items[0].url"));
 
-        String first = body(get(LIST).param("q", "hbm").param("limit", "1"));
+        String first = body(get(LIST).param("kind", "기사").param("limit", "1"));
         assertEquals(2, (int) JsonPath.read(first, "$.data.total"));
         String cursor = JsonPath.read(first, "$.data.nextCursor");
-        assertEquals(List.of("NAVER:1"), ids(get(LIST).param("q", " HBM ").param("limit", "50").param("cursor", cursor)));
+        assertEquals(List.of("NAVER:1"), ids(get(LIST).param("kind", "기사").param("limit", "50").param("cursor", cursor)));
         for (var changed : List.of(get(LIST).param("cursor", cursor),
-                get(LIST).param("q", "hbm").param("sort", "asc").param("cursor", cursor),
-                get(LIST).param("q", "hbm").param("kind", "기사").param("cursor", cursor),
-                get(LIST).param("q", "hbm").param("from", "2026-12-01").param("cursor", cursor),
-                get(LIST).param("q", "hbm").param("to", "2026-12-31").param("cursor", cursor))) {
+                get(LIST).param("kind", "기사").param("sort", "asc").param("cursor", cursor),
+                get(LIST).param("kind", "공시").param("cursor", cursor),
+                get(LIST).param("kind", "기사").param("from", "2026-12-01").param("cursor", cursor),
+                get(LIST).param("kind", "기사").param("to", "2026-12-31").param("cursor", cursor))) {
             mvc.perform(changed.session(session)).andExpect(status().isBadRequest());
         }
     }
@@ -241,8 +238,8 @@ class BriefingNewsApiTest {
         for (var request : List.of(get(LIST).param("limit", "0"), get(LIST).param("limit", "51"),
                 get(LIST).param("limit", "열"), get(LIST).param("kind", "NEWS"), get(LIST).param("sort", "newest"),
                 get(LIST).param("from", "2026-12-25").param("to", "2026-12-24"), get(LIST).param("from", "2026-13-01"),
-                get(LIST).param("to", "+999999999-01-01"), get(LIST).param("q", "가".repeat(101)),
-                get(LIST).param("q", "a\u0000"), get(LIST).param("cursor", "!!"), get(LIST).param("cursor", "aGVsbG8"),
+                get(LIST).param("to", "+999999999-01-01"), get(LIST).param("cursor", "!!"),
+                get(LIST).param("cursor", "aGVsbG8"),
                 get(ITEM, "PUBLISHER:102"), get(ITEM, "PUBLISHER:102").param("version", "0"),
                 get(ITEM, "PUBLISHER:102").param("version", "둘"))) {
             mvc.perform(request.session(session)).andExpect(status().isBadRequest())
@@ -255,7 +252,7 @@ class BriefingNewsApiTest {
                     .andExpect(jsonPath("$.code").value("NOT_FOUND"));
         }
         ok(get(ITEM, "PUBLISHER:102").param("version", "2")).andExpect(jsonPath("$.data.item.title").value("수정본"));
-        ok(get(LIST).param("limit", "50").param("q", "가".repeat(100))).andExpect(jsonPath("$.data.total").value(0));
+        ok(get(LIST).param("limit", "50")).andExpect(jsonPath("$.data.total").value(1));
     }
 
     @Test void requiresTheExistingLoginAndConsent() throws Exception {

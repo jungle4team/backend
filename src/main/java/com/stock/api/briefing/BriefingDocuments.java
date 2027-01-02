@@ -33,8 +33,8 @@ class BriefingDocuments {
             FROM ai.briefing_documents_v1
             """;
 
-    /** words는 소문자이며 빈칸이 없다. documentType, from, to는 조건이 없으면 null이다. */
-    record Search(List<String> words, String documentType, LocalDate from, LocalDate to) {}
+    /** 조건이 없는 값은 null이다. */
+    record Criteria(String documentType, LocalDate from, LocalDate to) {}
 
     /** 앞 페이지 마지막 행의 정렬 값. 시각이 없는 행은 publishedAt이 null이다. */
     record Position(LocalDate publishedDate, OffsetDateTime publishedAt, String id) {}
@@ -53,16 +53,16 @@ class BriefingDocuments {
         this.jdbc = jdbc;
     }
 
-    long count(Search search) {
+    long count(Criteria criteria) {
         var params = new MapSqlParameterSource();
-        String sql = "SELECT count(*) FROM ai.briefing_documents_v1 WHERE " + where(search, params);
+        String sql = "SELECT count(*) FROM ai.briefing_documents_v1 WHERE " + where(criteria, params);
         return read(() -> jdbc.queryForObject(sql, params, Long.class));
     }
 
     /** 날짜, 시각, id 순서다. 시각이 없는 행은 두 정렬 방향 모두 같은 날짜의 끝에 둔다. */
-    List<Row> page(Search search, boolean ascending, Position after, int limit) {
+    List<Row> page(Criteria criteria, boolean ascending, Position after, int limit) {
         var params = new MapSqlParameterSource("limit", limit);
-        String where = where(search, params);
+        String where = where(criteria, params);
         if (after != null) where += " AND " + after(after, ascending, params);
         String direction = ascending ? "ASC" : "DESC";
         String sql = SELECT + " WHERE " + where
@@ -82,29 +82,19 @@ class BriefingDocuments {
         return read(() -> jdbc.query(sql, params, BriefingDocuments::row)).stream().findFirst();
     }
 
-    private static String where(Search search, MapSqlParameterSource params) {
+    private static String where(Criteria criteria, MapSqlParameterSource params) {
         var where = new StringBuilder("TRUE");
-        if (search.documentType() != null) {
+        if (criteria.documentType() != null) {
             where.append(" AND document_type = :documentType");
-            params.addValue("documentType", search.documentType());
+            params.addValue("documentType", criteria.documentType());
         }
-        if (search.from() != null) {
+        if (criteria.from() != null) {
             where.append(" AND published_date >= :from");
-            params.addValue("from", search.from());
+            params.addValue("from", criteria.from());
         }
-        if (search.to() != null) {
+        if (criteria.to() != null) {
             where.append(" AND published_date <= :to");
-            params.addValue("to", search.to());
-        }
-        // 화면의 검색과 같이 빈칸을 없앤 소문자 문자열에 모든 단어가 있어야 한다. strpos는 %와 _를 글자로 본다.
-        for (int i = 0; i < search.words().size(); i++) {
-            String word = "word" + i;
-            where.append("""
-                     AND (strpos(replace(lower(title), ' ', ''), :%1$s) > 0
-                       OR strpos(replace(lower(body_text), ' ', ''), :%1$s) > 0
-                       OR strpos(replace(lower(publisher), ' ', ''), :%1$s) > 0)
-                    """.formatted(word));
-            params.addValue(word, search.words().get(i));
+            params.addValue("to", criteria.to());
         }
         return where.toString();
     }
