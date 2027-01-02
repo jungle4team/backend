@@ -121,6 +121,21 @@ class MarketWatchEngineTest {
         assertTrue(store.after(owner,0).isEmpty());
     }
 
+    @Test void volumeCooldownDoesNotHideTargetPriceButStillLimitsTheNextSpike() {
+        var spike=watch(Condition.VOLUME_SPIKE,null,0L);
+        var target=watch(Condition.AT_OR_ABOVE,180000L,null);
+        long sum=0;
+        for (int i=0;i<6;i++) feed(i*60,176500,VOLUMES[i],sum+=VOLUMES[i]);
+        feed(360,176500,500000,sum+=500000);
+        // Closes another spike minute and crosses the target inside the five-minute volume cooldown.
+        feed(420,181000,1,sum+1);
+        var hits=store.after(owner,0);
+        assertEquals(2,hits.size());
+        assertEquals(List.of(spike.id()),hits.getFirst().alertIds());
+        assertEquals(List.of(target.id()),hits.getLast().alertIds());
+        assertNull(hits.getLast().volume());
+    }
+
     @Test void staleOrDisconnectedFrameCannotTriggerAndPreviousMinutesAreLost() {
         watch(Condition.VOLUME_SPIKE,null,0L);
         long sum=0;

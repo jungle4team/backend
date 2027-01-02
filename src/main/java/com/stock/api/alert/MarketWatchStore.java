@@ -115,10 +115,11 @@ public class MarketWatchStore {
             var valid = matches.stream().filter(a->current.contains(Map.entry(a.watch.id(),a.since))).toList();
             if (valid.isEmpty()) return false;
             var now = clock.instant();
+            // Price-only and volume notices cool down separately, so a spike cannot hide a target price.
             var last = db.query("""
                     SELECT next_allowed_at FROM member_market_notices
-                    WHERE user_id=? AND symbol=? ORDER BY id DESC LIMIT 1
-                    """,(r,i)->r.getTimestamp(1).toInstant(),owner,symbol);
+                    WHERE user_id=? AND symbol=? AND (volume IS NULL)=? ORDER BY id DESC LIMIT 1
+                    """,(r,i)->r.getTimestamp(1).toInstant(),owner,symbol,bar==null);
             if (!last.isEmpty() && now.isBefore(last.getFirst()) || !fresh.getAsBoolean()) return false;
             int seconds = valid.stream().mapToInt(a->a.watch.cooldownSeconds()).max().orElseThrow();
             UUID[] ids = valid.stream().map(a->a.watch.id()).toArray(UUID[]::new);
