@@ -5,6 +5,7 @@ import com.stock.api.market.KisStockMaster.StockType;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +44,25 @@ public class StockCatalog {
             ids.put(rs.getString(1), rs.getLong(2));
         });
         return ids;
+    }
+
+    public record Listing(String name, String sectorName) {}
+
+    /** 표시용 종목명과 업종. 시장 구분 없이 받은 코드는 활성 종목 하나를 가리킬 때만 반환한다. */
+    public Map<String, Listing> findUnambiguousActiveListings(Collection<String> symbols) {
+        if (symbols.isEmpty()) return Map.of();
+        var listings = new HashMap<String, Listing>();
+        jdbc.query("""
+                SELECT s.symbol, min(s.name), min(c.name) FROM stocks s
+                LEFT JOIN etf_profiles e ON s.stock_type = 'ETF' AND e.stock_id = s.id
+                    AND e.isin = s.isin AND e.listing_name = s.name
+                LEFT JOIN sectors c ON c.id = coalesce(s.sector_id, e.sector_id)
+                WHERE s.is_active AND s.symbol IN (:symbols)
+                GROUP BY s.symbol HAVING count(*) = 1
+                """, Map.of("symbols", symbols), rs -> {
+            listings.put(rs.getString(1), new Listing(rs.getString(2), rs.getString(3)));
+        });
+        return listings;
     }
 
     public List<Stock> search(String query, int limit) {
