@@ -244,7 +244,7 @@ java scripts/SetupKisKeys.java
 | `V28` | 동연 · `auth` | [계좌별 과거 거래 동의와 선택 활동 자료](src/main/resources/db/migration/V28__account_privacy.sql) |
 | `V29` | 동연 · `order` | [계좌 해제 후 당일 매수 한도 유지](src/main/resources/db/migration/V29__preserve_daily_buy_budget.sql) |
 | `V30` | 민희 · 운영 | [계좌·거래일별 주문 대조 실행권](src/main/resources/db/migration/V30__live_reconciliation_leases.sql) |
-| `V31` | 민희 · 운영 | [키움 수신 순번·분봉 및 기존 배치 테이블](src/main/resources/db/migration/V31__kiwoom_ingest.sql) |
+| `V31` | 민희 · 운영 | [키움 수신 순번·분봉](src/main/resources/db/migration/V31__kiwoom_ingest.sql) |
 | `V32` | 민희 · 운영 | [키움 종목 초기 적재와 ISIN 검증](src/main/resources/db/migration/V32__kiwoom_stock_seed.sql) |
 | `V33` | 민희 · 운영 | [키움 실전 개장 근거](src/main/resources/db/migration/V33__kiwoom_trading_days.sql) |
 | `V34` | 민희 · 운영 | [키움 종목별 과거 차트 조회 인덱스](src/main/resources/db/migration/V34__kiwoom_history_lookup.sql) |

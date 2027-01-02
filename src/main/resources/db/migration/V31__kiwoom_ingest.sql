@@ -6,16 +6,7 @@ CREATE TABLE kiwoom_cursor (
     feed_id bigint NOT NULL UNIQUE,
     ack bigint NOT NULL DEFAULT 0 CHECK (ack >= 0)
 );
--- Preserve signed fields without expanding every book into a separate SQL row.
-CREATE TABLE kiwoom_batches (
-    collector text NOT NULL,
-    session_us bigint NOT NULL,
-    first_seq bigint NOT NULL,
-    last_seq bigint NOT NULL CHECK (last_seq >= first_seq),
-    received_at timestamptz NOT NULL DEFAULT now(),
-    payload_gzip bytea NOT NULL,
-    PRIMARY KEY (collector, session_us, first_seq)
-);
+-- Only the durable cursor and the derived minute bars belong in PostgreSQL.
 CREATE TABLE kiwoom_minutes (
     collector text NOT NULL,
     trading_day date NOT NULL,

@@ -81,7 +81,7 @@ public final class LiveFeedFixture implements AutoCloseable {
 
     public void close() {
         disconnect();
-        for (String table: List.of("kiwoom_batches","kiwoom_cursor","kiwoom_minutes","kiwoom_trading_days"))
+        for (String table: List.of("kiwoom_cursor","kiwoom_minutes","kiwoom_trading_days"))
             db.update("DELETE FROM "+table+" WHERE collector=?",id);
     }
 

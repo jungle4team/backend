@@ -74,7 +74,7 @@ class KiwoomIngressTest {
     }
 
     @AfterEach void clear() {
-        for (var table:List.of("kiwoom_batches","kiwoom_cursor","kiwoom_minutes","kiwoom_trading_days"))
+        for (var table:List.of("kiwoom_cursor","kiwoom_minutes","kiwoom_trading_days"))
             db.update("DELETE FROM "+table+" WHERE collector IN (?, 'fixture') OR collector LIKE ?", id, "compare:"+id+":%");
         assertTrue(kis.requests.isEmpty());
     }
@@ -370,7 +370,7 @@ class KiwoomIngressTest {
                 var gap=json.readTree(messages.poll(5,TimeUnit.SECONDS));
                 assertEquals("GAP",gap.path("type").asString());
                 assertEquals(2,gap.path("ack").asLong());
-                assertEquals(0,db.queryForObject("SELECT count(*) FROM kiwoom_batches WHERE collector='fixture'",Integer.class));
+                assertEquals(2L,db.queryForObject("SELECT ack FROM kiwoom_cursor WHERE collector='fixture'",Long.class));
             } finally { socket.abort(); }
         }
     }
@@ -488,7 +488,7 @@ class KiwoomIngressTest {
             var session = new Comparison(ten);
             session.batch("NXT",List.of(good,bad));
             org.mockito.Mockito.verify(session.peer).close(org.springframework.web.socket.CloseStatus.BAD_DATA);
-            assertEquals(0, db.queryForObject("SELECT count(*) FROM kiwoom_batches WHERE collector LIKE ?",
+            assertEquals(0, db.queryForObject("SELECT count(*) FROM kiwoom_cursor WHERE ack > 0 AND collector LIKE ?",
                     Integer.class, "compare:"+id+":%"));
         }
         assertThrows(IllegalArgumentException.class, () -> KiwoomRow.parse(trade(1,"081000",15880),

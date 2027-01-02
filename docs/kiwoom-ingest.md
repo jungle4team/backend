@@ -48,7 +48,7 @@ py -3 scripts\kiwoom\relay.py C:\kiwoom-bridge\data\<YYYYMMDD>\mock_<16자리세
 ## 복구 및 운영 한계
 
 - 같은 ID에 송신기 한 개와 활성 백엔드 한 개를 둔다. DB가 재연결마다 새 연결 번호를 발급한다. 이전 연결의 쓰기와 이전 세션 진입을 막는다. 새 세션을 열기 전에 기존 세션의 마지막 순번을 확인한다. 파일을 교체하거나 세션 폴더를 재사용하지 않는다.
-- PostgreSQL 한 트랜잭션에서 커서를 잠그고 이미 처리한 순번을 제외한다. 틱·호가 원본은 Windows에서 보관하고 장 마감 후 S3에 올린다. V31의 kiwoom_batches 테이블에는 새 원본을 쓰지 않으며 기존 데이터나 마이그레이션을 삭제하지 않는다. 종목·거래일·분 단위 OHLCV와 순번이 함께 커밋된 뒤 ACK가 나간다. 전송기는 재접속 시 DB 순번이 로컬 체크포인트보다 앞서면 그만큼 건너뛰고, 뒤처지면 원본 처음부터 다시 읽는다. 시세 소켓을 다시 구독해야 새 연결의 데이터가 표시된다.
+- PostgreSQL 한 트랜잭션에서 커서를 잠그고 이미 처리한 순번을 제외한다. 틱·호가 원본은 Windows에서 보관하고 장 마감 후 S3에 올린다. V31은 원본 배치 테이블을 생성하지 않는다. 이전 시험판 V31을 적용한 DB는 먼저 이력을 대조하고 체크섬이 다르면 중단한다. 종목·거래일·분 단위 OHLCV와 순번이 함께 커밋된 뒤 ACK가 나간다. 전송기는 재접속 시 DB 순번이 로컬 체크포인트보다 앞서면 그만큼 건너뛰고, 뒤처지면 원본 처음부터 다시 읽는다. 시세 소켓을 다시 구독해야 새 연결의 데이터가 표시된다.
 - 순번이 빠지면 마지막 연속 번호와 `GAP`을 반환하고 중단한다. 파일 쓰기 중 불완전한 행은 기다린다. 종료 후 session.txt의 last_seq, queue_drops, write_error를 검사한다. OCX 미수신, 원본 유실, 큐 드롭은 재전송으로 복구할 수 없다. 임의로 순번을 당기지 않는다.
 - 자동 삭제는 없다. Windows 세션 파일은 대조가 끝날 때까지 보존한다. 운영 전 PostgreSQL의 kiwoom_cursor, kiwoom_minutes 및 WAL 증가량, 피크 전송 지연, 보존 기간과 삭제 절차를 점검한다. 실제 Windows OCX의 장 상태 등록과 체결·호가 동시 수신, 장중 서버 재시작은 모의 서버에서 별도 확인한다.
 
@@ -105,7 +105,7 @@ py -3 scripts\kiwoom\relay.py C:\kiwoom-bridge\data\<YYYYMMDD>\mock_<16자리세
 
 ## 재생 검증
 
-`build/kiwoom-replay.zip`으로 2026년 12월 30일 팀 KRX 모의 녹화 ZIP을 연결하고 격리 DB에서 `KiwoomIngressTest.backfillKeepsExchangeOrderAndReplaysOptionalArchive`를 실행한다. ZIP이 없으면 소형 역순 사례만 실행한다. 대규모 검증은 ZIP에서 순번으로 병합한 512건 이하 배치를 Spring 수신기에 직접 전달한다. 중간 재연결과 재전송을 포함해 최종 ACK, 원본 배치 저장 0건, 원본 분봉별 OHLCV와 체결 수를 확인한다. 결과는 `build/kiwoom-replay-result.txt`에 남는다. 전체 ZIP을 매번 재생하지 않도록 검증 후 링크를 분리한다.
+`build/kiwoom-replay.zip`으로 2026년 12월 30일 팀 KRX 모의 녹화 ZIP을 연결하고 격리 DB에서 `KiwoomIngressTest.backfillKeepsExchangeOrderAndReplaysOptionalArchive`를 실행한다. ZIP이 없으면 소형 역순 사례만 실행한다. 대규모 검증은 ZIP에서 순번으로 병합한 512건 이하 배치를 Spring 수신기에 직접 전달한다. 중간 재연결과 재전송을 포함해 최종 ACK, 원본 배치 테이블 미생성, 원본 분봉별 OHLCV와 체결 수를 확인한다. 결과는 `build/kiwoom-replay-result.txt`에 남는다. 전체 ZIP을 매번 재생하지 않도록 검증 후 링크를 분리한다.
 
 속도 측정에는 CSV 판독과 DB 커밋이 들어간다. OCX 이전의 누락이나 TLS 네트워크, 브라우저까지의 전달 성능은 별도로 확인한다. 원본을 실시간 TAIL로 전환하지 않는다. `build/reference`에 팀 `symbols.txt`와 공개 마스터 ZIP 두 개가 있으면 별도 종목 대조 테스트도 실행된다.
 

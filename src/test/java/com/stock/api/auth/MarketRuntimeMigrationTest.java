@@ -38,6 +38,7 @@ class MarketRuntimeMigrationTest {
                     + ".broker_accounts WHERE id=? AND user_id=?", UUID.class, account, user));
             assertEquals(6, db.queryForObject("SELECT count(*) FROM " + schema
                     + ".flyway_schema_history WHERE success AND version::int BETWEEN 30 AND 35", Integer.class));
+            assertNull(db.queryForObject("SELECT to_regclass(?)::text", String.class, schema+".kiwoom_batches"));
             for (String table : new String[]{"live_trading_permissions", "live_reconciliation_leases", "live_permission_audit"}) {
                 assertEquals(0, db.queryForObject("SELECT count(*) FROM " + schema + "." + table, Integer.class));
             }
