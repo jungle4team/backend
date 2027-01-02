@@ -27,10 +27,10 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Service
 @Profile("local & !prod & !demo")
-class AssetChangeReader {
+public class AssetChangeReader {
     record AssetChanges(long accountId, String environment, LocalDate from, LocalDate to,
                         List<DailyAssetChange> changes) {}
-    enum ComparisonStatus { AVAILABLE, NO_PREVIOUS_SNAPSHOT, SNAPSHOT_GAP }
+    public enum ComparisonStatus { AVAILABLE, NO_PREVIOUS_SNAPSHOT, SNAPSHOT_GAP }
     enum TradeStatus { UNCOLLECTED, NO_TRADES, REPORTED, INCOMPLETE }
     record DailyAssetChange(
             LocalDate tradingDate, Instant fetchedAt, String snapshotStatus, BigDecimal totalAssetsKrw,
@@ -51,8 +51,15 @@ class AssetChangeReader {
             @Schema(nullable = true, description = "입출금 제외 변동액에서 평가손익 변화와 실현손익을 뺀 잔차")
             BigDecimal unexplainedChangeKrw) {}
 
-    private record Snapshot(LocalDate day, Instant fetchedAt, String status, BigDecimal assets,
-                            BigDecimal evaluationPnl) {}
+    public record Snapshot(LocalDate day, Instant fetchedAt, String status, BigDecimal assets,
+                           BigDecimal evaluationPnl) {}
+    public record BalanceWindow(Snapshot current, Snapshot prior, ComparisonStatus comparison,
+                                CashFlowLedger.CashFlow cashFlow) {
+        public BigDecimal adjustedChange() {
+            return prior == null || cashFlow.netFlowKrw() == null ? null
+                    : current.assets().subtract(prior.assets()).subtract(cashFlow.netFlowKrw());
+        }
+    }
 
     private final JdbcTemplate db;
     private final KisAccountResolver accounts;
@@ -71,6 +78,16 @@ class AssetChangeReader {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public AssetChanges read(long userId, long accountId, LocalDate from, LocalDate to) {
+        var windows = balances(userId, accountId, from, to);
+        if (windows.isEmpty()) return new AssetChanges(accountId, KisCredentials.REAL, from, to, List.of());
+        var trades = history.dailyActivity(accountId, from, to);
+        var changes = windows.stream().map(w -> compare(w, trades.get(w.current().day()))).toList();
+        return new AssetChanges(accountId, KisCredentials.REAL, from, to, changes);
+    }
+
+    /** Shared by the daily change view and the period report. Verify ownership even for empty periods. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<BalanceWindow> balances(long userId, long accountId, LocalDate from, LocalDate to) {
         if (from.getYear() < 1000 || from.isAfter(to) || to.isAfter(LocalDate.now(AssetSnapshotJob.SEOUL))
                 || ChronoUnit.DAYS.between(from, to) >= 366) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
@@ -89,12 +106,10 @@ class AssetChangeReader {
                 rs.getTimestamp("fetched_at").toInstant(), rs.getString("status"),
                 rs.getBigDecimal("total_assets_krw"), rs.getBigDecimal("evaluation_pnl_krw")),
                 accountId, accountId, from, from, to);
-        if (snapshots.isEmpty() || snapshots.getLast().day().isBefore(from))
-            return new AssetChanges(accountId, KisCredentials.REAL, from, to, List.of());
+        if (snapshots.isEmpty() || snapshots.getLast().day().isBefore(from)) return List.of();
 
-        var trades = history.dailyActivity(accountId, from, to);
         var flows = cashFlows.read(accountId, from, to);
-        var changes = new ArrayList<DailyAssetChange>();
+        var windows = new ArrayList<BalanceWindow>();
         Snapshot previous = null;
         for (var current : snapshots) {
             if (!current.day().isBefore(from)) {
@@ -105,11 +120,11 @@ class AssetChangeReader {
                 var flow = flows.get(current.day());
                 var cash = prior != null && flow != null && flow.previousDay().equals(prior.day())
                         ? flow.totals() : CashFlowLedger.CashFlow.unverified();
-                changes.add(compare(current, prior, comparison, trades.get(current.day()), cash));
+                windows.add(new BalanceWindow(current, prior, comparison, cash));
             }
             previous = current;
         }
-        return new AssetChanges(accountId, KisCredentials.REAL, from, to, changes);
+        return List.copyOf(windows);
     }
 
     private boolean consecutive(LocalDate previous, LocalDate current) {
@@ -122,13 +137,16 @@ class AssetChangeReader {
         return previous.equals(expected);
     }
 
-    private static DailyAssetChange compare(Snapshot current, Snapshot prior, ComparisonStatus comparison,
-                                             DailyActivity activity, CashFlowLedger.CashFlow cash) {
+    private static DailyAssetChange compare(BalanceWindow window, DailyActivity activity) {
+        var current = window.current();
+        var prior = window.prior();
+        var comparison = window.comparison();
+        var cash = window.cashFlow();
         var trades = activity == null ? null : activity.profits();
         var status = tradeStatus(activity);
         var delta = prior == null ? null : current.assets().subtract(prior.assets());
         var evaluation = prior == null ? null : current.evaluationPnl().subtract(prior.evaluationPnl());
-        var adjusted = delta == null || cash.netFlowKrw() == null ? null : delta.subtract(cash.netFlowKrw());
+        var adjusted = window.adjustedChange();
         // 매매대금은 자산 구성의 변화다. 증권사 실현손익에서 수수료·세금을 다시 빼지 않는다.
         var residual = adjusted == null || status == TradeStatus.UNCOLLECTED || status == TradeStatus.INCOMPLETE ? null
                 : adjusted.subtract(evaluation).subtract(BigDecimal.valueOf(trades.realizedProfitKrw()));

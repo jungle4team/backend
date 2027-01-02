@@ -77,6 +77,11 @@ public class TradingHistoryStore {
     }
 
     public record OrderFills(long buyQuantity, BigDecimal buyAmountKrw, long sellQuantity, BigDecimal sellAmountKrw) {
+        public OrderFills plus(OrderFills other) {
+            return new OrderFills(Math.addExact(buyQuantity, other.buyQuantity), buyAmountKrw.add(other.buyAmountKrw),
+                    Math.addExact(sellQuantity, other.sellQuantity), sellAmountKrw.add(other.sellAmountKrw));
+        }
+
         public boolean agreesWith(KisPeriodProfit.ProfitTotals totals) {
             return buyQuantity == totals.buyQuantity() && sellQuantity == totals.sellQuantity()
                     && buyAmountKrw.compareTo(BigDecimal.valueOf(totals.buyAmountKrw())) == 0
@@ -85,28 +90,39 @@ public class TradingHistoryStore {
     }
     public record DailyActivity(OrderFills fills, KisPeriodProfit.ProfitTotals profits) {}
 
-    /** 미수집일은 맵에 없다. 주문별 체결 누계와 종목별 실현손익은 각각 집계해 중복 합산을 피한다. */
-    public Map<LocalDate, DailyActivity> dailyActivity(long account, LocalDate from, LocalDate to) {
+    public record ReportDay(Instant checkedAt, List<Trade> trades, Map<String, OrderFills> fillsBySymbol) {}
+
+    /** Pin the same revision for both sources. Group receipts before comparing to avoid multiplying trades. */
+    Map<LocalDate, ReportDay> reportDays(long account, LocalDate from, LocalDate to) {
         var days = current(account, from, to);
         if (days.isEmpty()) return Map.of();
         var ids = ids(days);
-        var fills = new HashMap<Long, OrderFills>();
+        var fills = new HashMap<Long, Map<String, OrderFills>>();
         named.query("""
-                SELECT day_id, sum(filled_quantity) FILTER (WHERE side='BUY') AS bought,
+                SELECT day_id, symbol, sum(filled_quantity) FILTER (WHERE side='BUY') AS bought,
                        coalesce(sum(filled_amount_krw) FILTER (WHERE side='BUY'), 0) AS paid,
                        sum(filled_quantity) FILTER (WHERE side='SELL') AS sold,
                        coalesce(sum(filled_amount_krw) FILTER (WHERE side='SELL'), 0) AS received
                 FROM broker_order_history WHERE day_id IN (:ids) AND filled_quantity > 0
-                GROUP BY day_id
+                GROUP BY day_id, symbol
                 """, Map.of("ids", ids), rs -> {
-            fills.put(rs.getLong("day_id"), new OrderFills(rs.getLong("bought"), rs.getBigDecimal("paid"),
-                    rs.getLong("sold"), rs.getBigDecimal("received")));
+            fills.computeIfAbsent(rs.getLong("day_id"), k -> new HashMap<>()).put(rs.getString("symbol"),
+                    new OrderFills(rs.getLong("bought"), rs.getBigDecimal("paid"),
+                            rs.getLong("sold"), rs.getBigDecimal("received")));
         });
-        var byDay = readTrades(ids, null).stream().collect(Collectors.groupingBy(Trade::tradingDay));
+        var trades = readTrades(ids, null).stream().collect(Collectors.groupingBy(Trade::tradingDay));
+        var result = new HashMap<LocalDate, ReportDay>();
+        days.forEach((day, revision) -> result.put(day, new ReportDay(revision.checkedAt(),
+                trades.getOrDefault(day, List.of()), fills.getOrDefault(revision.id(), Map.of()))));
+        return result;
+    }
+
+    /** 미수집일은 맵에 없다. 주문별 체결 누계와 종목별 실현손익은 각각 집계해 중복 합산을 피한다. */
+    public Map<LocalDate, DailyActivity> dailyActivity(long account, LocalDate from, LocalDate to) {
         var result = new HashMap<LocalDate, DailyActivity>();
-        days.forEach((day, revision) -> {
-            var orders = fills.get(revision.id());
-            var rows = byDay.getOrDefault(day, List.of());
+        reportDays(account, from, to).forEach((day, data) -> {
+            var orders = data.fillsBySymbol().values().stream().reduce(OrderFills::plus).orElse(null);
+            var rows = data.trades();
             // 체결은 있지만 손익 내역이 전부 빠진 날을 '거래 없음'으로 확정하지 않는다.
             var totals = orders != null && rows.isEmpty() ? null : KisPeriodProfit.fromTrades(rows).totals();
             result.put(day, new DailyActivity(orders, totals));
