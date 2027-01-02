@@ -88,8 +88,13 @@ public final class KisMarketProvider implements MarketDataProvider {
     long accountId() { return accountId; }
 
     synchronized boolean executionFeedConnected() {
-        return !closed && active != null && active.socket != null && executions != null
-                && executions.subscribed() && millis.getAsLong() - active.lastFrame < policy.silenceMs();
+        return executionSnapshot().connected();
+    }
+
+    synchronized ExecutionFeedStatus.Snapshot executionSnapshot() {
+        if (closed || executions == null || !executions.current()) return ExecutionFeedStatus.Snapshot.IDLE;
+        return executions.snapshot(active != null && active.socket != null
+                && millis.getAsLong() - active.lastFrame < policy.silenceMs());
     }
 
     /** Bind before the first subscription using the server feed ID and its lifetime check. */

@@ -30,7 +30,7 @@ public class KisTokenProvider {
 
     @Autowired
     KisTokenProvider(KisGateway gateway, KisVault vault, KisServerQuotes quotes) {
-        this(gateway, vault, Clock.systemUTC(), quotes::uses);
+        this(gateway, vault, Clock.systemUTC(), quotes::reserved);
     }
 
     KisTokenProvider(KisGateway gateway, KisVault vault, Clock clock) {

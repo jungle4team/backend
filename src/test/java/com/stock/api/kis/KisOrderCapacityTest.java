@@ -31,7 +31,16 @@ class KisOrderCapacityTest {
 
     @Test void ceilingExceedsAvailableCashButReviewedLimitIsCovered() {
         assertEquals(new Capacity(BigDecimal.valueOf(19900), 1, 0, Instant.EPOCH), check(market, limit));
-        assertEquals(1, check(quote(90000, 4, 90000, 20600), quote(90000, 5, 90000, 15160)).maxBuyQuantity());
+    }
+
+    @Test void reviewedLimitUsesActualQuantityAndFloorsEachCashCeiling() {
+        var marketFour = quote(90000, 4, 90000, 20600);
+        var limitFive = quote(90000, 5, 90000, 15160);
+        assertEquals(5, check(marketFour, limitFive).maxBuyQuantity());
+        assertEquals(3, check(marketFour, quote(90000, 3, 90000, 15160)).maxBuyQuantity());
+        assertEquals(2, check(quote(90000, 2, 45479, 20600), limitFive).maxBuyQuantity());
+        assertEquals(2, check(marketFour, quote(45479, 5, 90000, 15160)).maxBuyQuantity());
+        assertEquals(3, check(marketFour, quote(90000, 5, 45480, 15160)).maxBuyQuantity());
     }
 
     @Test void rejectUnexplainedZeroOrUnconfirmedLimit() {

@@ -4,7 +4,10 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import com.stock.api.order.execution.ExecutionRecovery;
+import com.stock.api.kis.ExecutionFeedStatus.Rest;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.Base64;
@@ -34,6 +37,23 @@ final class KisExecutionFeed implements AutoCloseable {
     private volatile boolean closed;
     private volatile boolean refreshing;
     private boolean pending;
+    private volatile Rest reconciliation = Rest.NOT_CHECKED;
+    private volatile Instant lastNoticeAt;
+
+    ExecutionFeedStatus.Snapshot snapshot(boolean healthy) {
+        var phase = !healthy ? ExecutionFeedStatus.Phase.DISCONNECTED
+                : subscribed() ? ExecutionFeedStatus.Phase.SUBSCRIBED
+                : pending || retryAt == Long.MIN_VALUE ? ExecutionFeedStatus.Phase.CONNECTING
+                : ExecutionFeedStatus.Phase.DISCONNECTED;
+        return new ExecutionFeedStatus.Snapshot(phase, reconciliation, lastNoticeAt);
+    }
+
+    private void checked(ExecutionRecovery.Report report, String stage) {
+        reconciliation = report == null ? Rest.FAILED : report.complete() ? Rest.COMPLETE : Rest.INCOMPLETE;
+        if (reconciliation != Rest.COMPLETE)
+            log.warn("KIS executions stage={} reason={} missing={}", stage,
+                    report == null ? "NO_REPORT" : report.diagnostic(), report == null ? 0 : report.missing().size());
+    }
     private long retryAt = Long.MIN_VALUE, refreshAt = Long.MIN_VALUE;
 
     KisExecutionFeed(String htsId, KisExecutionSession session, BooleanSupplier active, Clock clock) {
@@ -112,10 +132,10 @@ final class KisExecutionFeed implements AutoCloseable {
     private void refresh() {
         try {
             if (!current()) return;
-            var report = session.refresh();
-            if (report == null || !report.complete()) failure("REST_INCOMPLETE");
+            checked(session.refresh(), "REST_INCOMPLETE");
         } catch (RuntimeException unavailable) {
-            failure("REST_FAILED");
+            reconciliation = Rest.FAILED;
+            log.warn("KIS executions stage=REST_FAILED type={}", unavailable.getClass().getSimpleName());
         } finally {
             refreshing = false;
         }
@@ -143,8 +163,13 @@ final class KisExecutionFeed implements AutoCloseable {
             for (int i = 0; i < expected; i += WIDTH) {
                 if (generation != keys || !current()) return;
                 try {
+                    var receivedAt = clock.instant();
                     var report = session.onNotice(String.join("^", Arrays.asList(fields).subList(i, i + WIDTH)));
-                    if (report != null && !report.complete()) failure("NOTICE_PENDING");
+                    if (generation != keys || !current()) return;
+                    if (report != null) {
+                        lastNoticeAt = receivedAt;
+                        checked(report, "NOTICE_PENDING");
+                    }
                 } catch (RuntimeException invalidOrUnavailable) {
                     failure("NOTICE_UNMAPPED_OR_UNAVAILABLE");
                 }

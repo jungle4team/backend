@@ -14,6 +14,19 @@ import org.springframework.test.web.servlet.MockMvc;
 @AutoConfigureMockMvc(addFilters = false)
 @ActiveProfiles("local")
 class OpenApiTests {
+    @Test void assetSnapshotsDocumentLocalReads(@Autowired MockMvc mvc) throws Exception {
+        String route = "/api/accounts/{accountId}/asset-snapshots";
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk());
+        for (String path : java.util.List.of(route, route + "/{tradingDate}")) {
+            var responses = "$.paths['" + path + "'].get.responses";
+            for (String status : java.util.List.of("200", "400", "401", "403", "404"))
+                result.andExpect(jsonPath(responses + "['" + status + "']").exists());
+            result.andExpect(jsonPath(responses + "['502']").doesNotExist());
+        }
+        result.andExpect(jsonPath("$.components.schemas.AssetSnapshotList.properties.snapshots.type").value("array"))
+                .andExpect(jsonPath("$.components.schemas.AssetSnapshotDetail.properties.positions.type").value("array"));
+    }
+
     @Test
     void watchlistsUseStockIdsAndRequireCsrfForWrites(@Autowired MockMvc mvc) throws Exception {
         String item = "$.paths['/api/watchlists/{stockId}']";
@@ -25,6 +38,22 @@ class OpenApiTests {
                 .andExpect(jsonPath(item + ".delete.responses['204']").exists())
                 .andExpect(jsonPath(item + ".put.parameters[?(@.name == 'X-CSRF-TOKEN' && @.required)]").isNotEmpty())
                 .andExpect(jsonPath(item + ".delete.parameters[?(@.name == 'X-CSRF-TOKEN' && @.required)]").isNotEmpty());
+    }
+
+    @Test
+    void buyReasonDocumentation(@Autowired MockMvc mvc) throws Exception {
+        String base = "$.paths['/api/accounts/{accountId}/";
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(base + "purchases'].get.responses['401']").exists())
+                .andExpect(jsonPath(base + "purchases/{orderId}'].get.responses['404']").exists())
+                .andExpect(jsonPath(base + "buy-reasons'].post.responses['201'].content").exists())
+                .andExpect(jsonPath(base + "buy-reasons'].post.parameters[*].name")
+                        .value(org.hamcrest.Matchers.containsInAnyOrder("accountId", "X-CSRF-TOKEN")))
+                .andExpect(jsonPath(base + "buy-reasons/{reasonId}'].put.responses['409'].content").exists())
+                .andExpect(jsonPath(base + "buy-reasons/{reasonId}'].delete.responses['204']").exists())
+                .andExpect(jsonPath(base + "buy-reasons/{reasonId}/versions'].get.parameters[*].name")
+                        .value(org.hamcrest.Matchers.containsInAnyOrder("accountId", "reasonId", "beforeVersion")))
+                .andExpect(jsonPath("$.components.schemas.VersionPage.properties.nextBeforeVersion").exists());
     }
 
     @Test
@@ -107,6 +136,9 @@ class OpenApiTests {
     @Test
     void localDocumentation(@Autowired MockMvc mvc) throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths['/api/health/live'].get.responses['200']").exists())
+                .andExpect(jsonPath("$.paths['/api/health/ready'].get.responses['200']").exists())
+                .andExpect(jsonPath("$.paths['/api/health/ready'].get.responses['503']").exists())
                 .andExpect(jsonPath("$.paths['/api/health'].get.summary").value("서버 상태 확인"))
                 .andExpect(jsonPath("$.paths['/api/health'].get.responses['500'].content['application/json'].schema['$ref']")
                         .value("#/components/schemas/ApiError"))

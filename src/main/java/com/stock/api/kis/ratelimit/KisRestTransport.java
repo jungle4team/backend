@@ -90,6 +90,15 @@ public final class KisRestTransport {
                 client.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray()).thenApply(decode));
     }
 
+    public static final class InvalidPayload extends IllegalStateException {
+        private final int status;
+        private InvalidPayload(int status) {
+            super("Invalid KIS response (HTTP " + status + ")");
+            this.status = status;
+        }
+        public int status() { return status; }
+    }
+
     private static Response decode(ObjectMapper json, HttpResponse<String> response) {
         int status = response.statusCode();
         RateLimited.check(status, null);
@@ -100,10 +109,10 @@ public final class KisRestTransport {
                     .readTree(response.body());
         } catch (RuntimeException malformed) {
             // Do not expose raw broker payloads in parsing exceptions.
-            throw new IllegalStateException("Unreadable KIS response (HTTP " + status + ")");
+            throw new InvalidPayload(status);
         }
         if (body == null || !body.isObject()) {
-            throw new IllegalStateException("Invalid KIS response (HTTP " + status + ")");
+            throw new InvalidPayload(status);
         }
         RateLimited.check(status, body.path("msg_cd").asString(""));
         var headers = response.headers();

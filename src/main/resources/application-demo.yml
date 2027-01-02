@@ -3,7 +3,7 @@ server:
   address: 127.0.0.1
   port: 18080
 spring:
-  # The recording schema contains JDBC virtual orders and alerts only, never the user store.
+  # Virtual orders, alerts and buy reasons use the replay schema, isolated from the user store.
   autoconfigure:
     exclude:
       - org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration

@@ -8,12 +8,14 @@ import com.stock.api.order.execution.KisExecutions.Snapshot;
 import com.stock.api.order.port.OrderGateway.State;
 import com.stock.api.order.guard.JdbcLiveActions.Entry;
 import org.springframework.context.ApplicationEventPublisher;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import javax.sql.DataSource;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -49,14 +51,13 @@ public final class ExecutionRecovery implements AutoCloseable {
     public record Report(Map<Id, ExecutionReconciler.Result> results, Set<Id> missing) {
         /** Missing private notices are expected during fallback. Missing daily rows are not. */
         public boolean complete() {
-            return missing.isEmpty() && results.values().stream().allMatch(result ->
-                    result.confirmed().isPresent() && switch (result.change()) {
-                        case FIRST, ADVANCED, DUPLICATE -> true;
-                        default -> false;
-                    } && switch (result.coverage()) {
-                        case MATCHED, POSSIBLE_MISSING_NOTICE -> true;
-                        default -> false;
-                    });
+            return missing.isEmpty() && results.values().stream().allMatch(ExecutionReconciler.Result::complete);
+        }
+
+        public String diagnostic() {
+            if (!missing.isEmpty()) return "MISSING_ORDER";
+            return results.values().stream().filter(r -> !r.complete())
+                    .map(r -> r.change().name() + "_" + r.coverage().name()).sorted().findFirst().orElse("OK");
         }
     }
 
@@ -201,7 +202,14 @@ public final class ExecutionRecovery implements AutoCloseable {
     }
 
     /** Recover one durable submission only. No broker call runs under a database lock. */
-    public synchronized State recover(Entry entry, Runnable authorize) {
+    public State recover(Entry entry, Runnable authorize) {
+        return review(entry, authorize).state();
+    }
+
+    public enum ReviewReason { NO_MATCH, BROKER_CANDIDATE, PENDING_NOTICE, RECEIPT_MISMATCH, CANCEL_RECEIPT_MISSING }
+    public record Review(State state, ReviewReason reason) {}
+
+    public synchronized Review review(Entry entry, Runnable authorize) {
         checkReady();
         if (ledger == null) throw new IllegalStateException("Live ledger required");
         refreshing = true;
@@ -280,25 +288,20 @@ public final class ExecutionRecovery implements AutoCloseable {
     }
 
     private Map<Id, Snapshot> loadCompleteDay() {
-        var rows = new LinkedHashMap<Id, Snapshot>();
+        var daily = new ArrayList<JsonNode>();
         var visited = new HashSet<Cursor>();
         var cursor = new Cursor("", "", "");
         for (int pageNo = 0; pageNo < MAX_PAGES; pageNo++) {
             var page = lookup.fetch(scope, cursor);
             if (page == null || !scope.equals(page.scope()) || page.trCont() == null) throw incomplete();
             var root = KisExecutions.dailyRoot(mapper, page.json());
-            var batch = KisExecutions.daily(scope, root);
+            var batch = root.path("output1");
             String header = page.trCont().strip();
             if (pageNo > 0 && (header.equals("F") || batch.isEmpty())) throw incomplete();
             if (batch.isEmpty() && (header.equals("M") || header.equals("F"))) throw incomplete();
-            for (var row : batch) {
-                Id id = row.order().id();
-                var previous = rows.putIfAbsent(id, row);
-                if (previous != null && !previous.equals(row)) throw incomplete();
-                if (orders.containsKey(id) && !orders.get(id).equals(row.order())) throw incomplete();
-            }
+            batch.forEach(daily::add);
             switch (header) {
-                case "", "D", "E" -> { return rows; }
+                case "", "D", "E" -> { return parseCompleteDay(daily); }
                 case "F", "M" -> {
                     var fk = root.path("ctx_area_fk100");
                     var nk = root.path("ctx_area_nk100");
@@ -312,6 +315,17 @@ public final class ExecutionRecovery implements AutoCloseable {
             }
         }
         throw incomplete();
+    }
+
+    private Map<Id, Snapshot> parseCompleteDay(List<JsonNode> daily) {
+        var cancellations = ledger == null ? VerifiedCancellations.NONE : ledger.cancellations(daily);
+        var rows = new LinkedHashMap<Id, Snapshot>();
+        for (var row : KisExecutions.daily(scope, daily, cancellations)) {
+            Id id = row.order().id();
+            if (orders.containsKey(id) && !orders.get(id).equals(row.order())) throw incomplete();
+            rows.put(id, row);
+        }
+        return rows;
     }
 
     private static IllegalStateException incomplete() {

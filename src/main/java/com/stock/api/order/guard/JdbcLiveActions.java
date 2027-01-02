@@ -97,6 +97,8 @@ public final class JdbcLiveActions {
     public Entry draft(long userId, KisOrder command, long riskPrice, Instant now, LiveOrderPreview preview) {
         if (userId <= 0 || !command.tradingDay().equals(now.atZone(SEOUL).toLocalDate()))
             throw new IllegalArgumentException("Invalid principal or trading day");
+        if (command instanceof Cancel cancel && cancel.target() != null)
+            throw new IllegalArgumentException("Use the receipt cancellation journal");
         if (command instanceof Cash cash && cash.price() instanceof Limit)
             throw new IllegalArgumentException("Use the limit journal");
         Long limit = command instanceof Revise revision && revision.price() instanceof Limit price ? price.won() : null;
@@ -183,6 +185,21 @@ public final class JdbcLiveActions {
         // A previous accepted transfer may not be included in the daily row yet.
         long cap = Math.max(0, Math.min(row.remaining(), total - row.filled() - reserved));
         return new Balance(parent, cap, row.canceled() >= reserved ? row.canceled() : null);
+    }
+
+    /** Restore only the POST receipt. Leave the reservation and state intact until reconciliation. */
+    public Entry restoreReceipt(Entry expected, Reference receipt, Runnable authorize) {
+        return tx.execute(status -> {
+            var command = expected.command();
+            var current = byKey(expected.userId(), command.key(), true).orElseThrow();
+            authorize.run();
+            if (!(command instanceof Cash) || !expected.equals(current) || current.reference() != null
+                    || current.state() != State.UNKNOWN || !receipt.account().equals(command.key().account())
+                    || !receipt.tradingDay().equals(command.tradingDay())) throw new IllegalStateException();
+            limits.bindReceipt(current.id(), receipt.branch(), receipt.orderNumber());
+            limits.event(current.id(), "RECEIPT_RESTORED");
+            return find(current.userId(), current.id()).orElseThrow();
+        });
     }
 
     private Entry lock(Entry draft) {

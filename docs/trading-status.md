@@ -20,6 +20,11 @@
     "orderEnabled": true,
     "orderLocked": false,
     "executionFeedConnected": true,
+    "executionFeed": {
+      "phase": "SUBSCRIBED",
+      "reconciliation": "COMPLETE",
+      "lastNoticeAt": "2026-12-30T07:19:02Z"
+    },
     "reason": "READY"
   }
 }
@@ -46,8 +51,16 @@ const canReview = data?.mode === 'LIVE' && data.reason === 'READY'
 
 - `mode`는 `LIVE` 또는 `DISABLED`다. `DISABLED`에서는 계좌를 조회하지 않고 ID는 null, 플래그는 모두 false다. 실전 주문은 기존과 같이 `local`에서 `orders.live.enabled=true`일 때만 지원한다. `prod`, `demo`, `mock-orders`는 제외한다.
 - `LIVE`에서 `accountConnected`는 본인의 실전계좌 연결 상태다. 여러 계좌면 true이고 `accountId`는 null이다. `orderLocked`는 세션의 미사용 잠금만 나타낸다. `orderEnabled`는 세션과 당일 계좌 권한을 포함한다. 종목 허용 여부, 거래 시간, 가격·수량 한도, 호가, 잔고 등은 주문 단계에서 별도로 검사한다.
-- `executionFeedConnected`는 본인 계좌의 한투 개인 체결통보 구독이 승인되어 유지 중인지 나타낸다. 시세 WebSocket 연결이나 브라우저 SSE 연결 상태와 구분한다. false일 때는 ‘개인 체결통보 미연결’로 표시한다. 이 값으로 주문 성공·실패나 체결을 판단하지 않는다. [체결 알림 및 재조회](krx-live-frontend.md) 절차를 따른다.
+- `executionFeedConnected`는 본인 계좌의 한투 개인 체결통보 구독이 승인되어 유지 중인지 나타낸다. 시세 WebSocket 연결이나 브라우저 SSE 연결 상태와 구분한다. 상세 상태가 있으면 `executionFeed.phase`를 우선 표시한다. 이 값으로 주문 성공·실패나 체결을 판단하지 않는다. [체결 알림 및 재조회](krx-live-frontend.md) 절차를 따른다.
 - 상태 조회는 권한을 부여하지 않는다. 초안 및 제출의 403·409는 해당 주문의 오류 코드에 따라 처리한다. 접수 결과가 불명확하면 기존 주문을 대조한다.
+
+## 개인 체결통보와 원장 대조
+
+- `phase`는 구독 대기(IDLE), 연결 중(CONNECTING), 승인됨(SUBSCRIBED), 미연결(DISCONNECTED) 중 하나다. SUBSCRIBED일 때만 `executionFeedConnected`가 true다.
+- `reconciliation`은 당일 주문 원장 대조의 최근 결과다. NOT_CHECKED는 아직 대조 전, COMPLETE는 대조 완료, INCOMPLETE는 누락·불일치 등 미해결 항목 존재, FAILED는 조회 또는 대조 실패다. SUBSCRIBED와 INCOMPLETE가 동시에 올 수 있다. COMPLETE여도 모든 주문의 체결이나 통보 수신을 보장하지 않는다.
+- `lastNoticeAt`은 현재 구독 세션에서 처리 결과를 받은 마지막 개인 통보의 서버 수신 시각이다. 접수·취소 통보도 포함하며 기록이 없으면 null이다.
+- 기존 `GET /api/accounts/{accountId}/live-notifications/stream`에서 최초 상태와 이후 변경을 이벤트 `execution-feed`로 받는다. 데이터는 위 `executionFeed` 객체와 동일하다. 알림 ID가 없으며 주문 내역, 읽음 상태, 재연결 커서에는 반영하지 않는다. 상태 조회 도중 새 이벤트가 오면 늦은 조회 응답으로 덮어쓰지 않는다.
+- 브라우저 SSE 장애는 별도로 표시한다. 재접속 후에는 최신 상태로 갱신하고 실제 주문의 진행 상황은 주문 상세로 확인한다. 연결 상태나 대조 경고만 보고 주문을 재전송하지 않는다.
 
 ## 종목과 거래소별 권한 확인
 

@@ -46,6 +46,8 @@ java scripts/SetupKisKeys.java
 | POST `/api/accounts` | 201 또는 200 | 토큰과 전체 잔고 조회를 검증한다. 같은 계좌를 다시 연결하면 ID를 유지하고 인증 정보를 갱신한다. |
 | GET `/api/accounts` | 200 | 본인 활성 실전계좌 목록을 반환한다. 없으면 `{"data":[]}`이다. |
 | GET `/api/accounts/{accountId}/balance` | 200 | 예수금, D+2 추정 예수금, 총자산과 종목별 평가금액·비중을 조회한다. |
+| GET `/api/accounts/{accountId}/asset-snapshots?from=2026-12-01&to=2026-12-28` | 200 | [장마감 계좌 요약](#장마감-스냅샷-조회)을 거래일 오름차순으로 조회한다. |
+| GET `/api/accounts/{accountId}/asset-snapshots/2026-12-28` | 200 | 해당 거래일의 계좌 요약과 보유 종목을 조회한다. |
 | GET `/api/accounts/{accountId}/orders/today` | 200 | 한국 시간으로 오늘의 국내주식 주문과 누적 체결 내역을 조회한다. |
 | GET `/api/accounts/{accountId}/orders?from=2026-12-01&to=2026-12-28` | 200 | [기간별 주문](trading-history.md)과 누적 체결. 종목·매매 방향·주문 상태 필터를 지원한다. |
 | GET `/api/accounts/{accountId}/trade-profits?from=2026-12-01&to=2026-12-28` | 200 | [매매 내역과 실현손익](trading-history.md). 매매일·종목별 내역과 일별·종목별·기간 합계를 반환한다. |
@@ -87,6 +89,43 @@ java scripts/SetupKisKeys.java
 {"data":{"accountId":42,"environment":"REAL","fetchedAt":"2026-12-25T06:30:00Z","depositKrw":1250000,"d2EstimatedDepositKrw":1200000,"totalAssetsKrw":1935000,"netAssetsKrw":1935000,"totalPurchaseAmountKrw":700000,"holdingsValueKrw":735000,"evaluationPnlKrw":35000,"holdings":[{"symbol":"005930","name":"삼성전자","quantity":10,"averagePriceKrw":70000,"purchaseAmountKrw":700000,"currentPriceKrw":73500,"dayChangePct":-0.4,"evaluationPnlKrw":35000,"returnPct":5.0,"evaluationAmountKrw":735000,"weightPct":37.98}]}}
 ```
 
+### 장마감 스냅샷 조회
+
+본인의 연결된 한투 실전계좌에서 [장마감 자동 저장](#장마감-자동-저장)으로 남긴 기록만 조회한다. 자동 저장 설정과 무관하게 조회할 수 있으며, 누락된 날짜에 한투를 호출하거나 현재 잔고로 값을 채우지 않는다.
+
+- 목록의 `from`과 `to`는 필수다. 한국 날짜(`YYYY-MM-DD`) 기준 오늘까지 양끝 포함 최대 366일이다. `data`에는 `accountId`, `environment`(`REAL`), `from`, `to`, `snapshots`가 있다. 저장된 날만 오름차순으로 반환하고, 기간 안에 기록이 없으면 `snapshots`는 빈 배열이다.
+- 상세의 `tradingDate`는 한국 거래일이다. `data.summary`는 목록의 한 항목과 같은 구조이며, `data.positions`는 종목코드 오름차순이다. 기록은 있지만 보유 종목이 없으면 200과 빈 배열을 반환한다. 해당 날짜의 계좌 기록 자체가 없으면 404다.
+- 누락된 날짜 파라미터, 잘못된 날짜 형식, 역순·미래·366일 초과 기간은 400이다. 타인·해제·모의계좌는 404다.
+- 금액은 원 단위다. `valuationAt`은 평가 기준 시각, `fetchedAt`은 잔고 조회 완료 시각이다. 시각은 UTC로 반환한다. 순자산·평가 기준 시각·종목 ID가 미확인인 경우 해당 값은 `null`이다. `valuationPriceKrw`는 당시 잔고의 평가단가다.
+- `status`는 계좌 요약과 종목 합계의 대조 결과다. 대조 전(`PENDING`), 일치(`CONFIRMED`), 불일치(`MISMATCH`) 모두 당시 값으로 반환한다.
+
+상세 응답 예시
+
+```json
+{
+  "data": {
+    "accountId": 42,
+    "environment": "REAL",
+    "summary": {
+      "tradingDate": "2026-12-28",
+      "totalAssetsKrw": 1935000, "netAssetsKrw": null,
+      "depositKrw": 1250000, "d2EstimatedDepositKrw": 1200000,
+      "holdingsValueKrw": 735000, "totalPurchaseAmountKrw": 700000,
+      "evaluationPnlKrw": 35000, "status": "CONFIRMED",
+      "valuationAt": null, "fetchedAt": "2026-12-28T06:35:00Z"
+    },
+    "positions": [
+      {
+        "stockId": 17, "symbol": "005930", "quantity": 10,
+        "averagePriceKrw": 70000, "purchaseAmountKrw": 700000,
+        "valuationPriceKrw": 73500, "evaluationAmountKrw": 735000,
+        "evaluationPnlKrw": 35000
+      }
+    ]
+  }
+}
+```
+
 ### 당일 주문 내역
 
 `GET /api/accounts/42/orders/today`는 `Asia/Seoul`의 달력 날짜를 조회 시작 시 한 번 확정한다. 국내 전체 시장에서 매수·매도와 체결·미체결을 모두 조회한다. 휴장일에도 전 거래일로 바꾸지 않는다. 주문이 없으면 `orders`는 빈 배열이다. 주문번호는 앞자리 0을 유지한다. 원주문번호가 없으면 `originalOrderNo`는 `null`이다.
@@ -97,7 +136,8 @@ java scripts/SetupKisKeys.java
 
 - `data.history.orders[].venue`는 한투의 주문별 `excg_id_dvsn_cd`가 `KRX`, `NXT` 또는 `SOR`일 때 해당 값을 반환한다. 누락·공백·미지원 코드는 `null`로 표시한다. 이 경우 거래소를 추정하지 않는다.
 - 같은 회원·계좌·거래일의 원장과 지점·주문번호 및 주문 조건을 대조한 행에만 서버 `orderId`와 요청 `clientOrderId`를 제공한다. 외부 주문 등 식별 불가 시 둘 다 `null`이다.
-- `cancelable`은 잔량을 대조할 수 있고 진행 중인 변경 요청이 없는 KRX 원주문에 대한 취소 후보 표시다. 실제 권한과 장 상태는 요청 시 재검증한다. [취소 초안](krx-live-frontend.md)에는 같은 행의 `clientOrderId`와 **`orderNo`**를 사용한다. 행의 `originalOrderNo`는 원주문 자체에서는 비어 있다.
+- `cancelable`은 잔량을 대조할 수 있고 진행 중인 변경 요청이 없는 KRX·NXT·SOR 원주문에 대한 취소 후보 표시다. 실제 권한과 장 상태는 요청 시 재검증한다. [취소 초안](krx-live-frontend.md)에는 같은 행의 `clientOrderId`와 **`orderNo`**를 사용한다. 외부 주문은 `clientOrderId`가 비어 있어도 취소 후보가 될 수 있다. 원주문 행의 `originalOrderNo`는 비어 있다.
+- 원장과 연결되지 않은 주문의 체결·잔량·취소·거절 수량이 모두 0이고 취소 여부도 비어 있으면 취소를 추정하지 않고 `UNKNOWN`으로 표시한다.
 - `orderRole`은 주문 상태와 별개다. 원주문번호가 비었거나 0으로만 이루어지면 `ORIGINAL`, 값이 있으면 `AMEND_OR_CANCEL`이다. 예를 들어 주문 `00008`의 `originalOrderNo`가 `00007`이면 `00007`의 정정·취소 요청으로 표시한다. 두 행의 상태가 모두 취소여도 원주문 수는 한 건이다. 두 행은 모두 보존하며 번호만으로 정정과 취소를 세분하지 않는다.
 - 종목명 `name`과 주문구분명 `orderType`은 없거나 공백이면 `null`이다. 종목 코드, 주문번호, 날짜, 수량 등 필수 값은 계속 검증한다.
 - `unfilledAmountKrw`는 주문단가 × 미체결 잔량이다. 잔량이 없으면 0원, 잔량이 있지만 시장가 등으로 주문단가가 0원이면 `null`이다. 실제 예약 금액과 다를 수 있다. 한투에서 조회한 주문 가능 금액에서 다시 빼지 않는다.
@@ -113,7 +153,7 @@ java scripts/SetupKisKeys.java
 {"data":{"accountId":42,"environment":"REAL","fetchedAt":"2026-12-24T06:30:00Z","symbol":"005930","limitPriceKrw":70000,"buyableAmountKrw":80000,"buyableQuantity":1,"sellableQuantity":3,"limitReference":{"limitPriceKrw":70000,"buyableAmountKrw":140000,"buyableQuantity":2}}}
 ```
 
-최상위 `buyableAmountKrw`와 `buyableQuantity`는 항상 시장가 기준이다. 이 예에서 전량 매수 가능 수량은 1주다. 지정가 기준 2주는 참고값으로만 표시한다. 지정가를 생략하면 `limitPriceKrw`와 `limitReference`는 모두 `null`이다.
+최상위 `buyableAmountKrw`와 `buyableQuantity`는 항상 시장가 기준이다. 이 예에서 시장가 기준은 1주이고, 지정가 기준 참고 수량은 2주다. 수동 지정가 매수 제출 시 두 응답의 현금과 미수 없는 금액, 지정가 기준 수량을 재검증한다. 지정가를 생략하면 `limitPriceKrw`와 `limitReference`는 모두 `null`이다.
 
 ### 오류 응답
 
