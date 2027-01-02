@@ -146,7 +146,21 @@ public record KisQuotes(Transport client, String symbol, Venue venue, KrxCalenda
     }
 
     @Override public Price price() {
+        return price(get(Endpoint.PRICE, Map.of()).required("output"));
+    }
+
+    @Override public QuoteClientProvider.ScreeningQuote screeningQuote() {
         var row = get(Endpoint.PRICE, Map.of()).required("output");
+        var price = price(row);
+        if (price == null) return null;
+        Long value = row.path("acml_tr_pbmn").asString("").isBlank() ? null : number(row, "acml_tr_pbmn");
+        String time = row.path("stck_cntg_hour").asString("");
+        var asOf = price.tradingDay() == null || time.isBlank() || time.equals("000000") ? null
+                : price.tradingDay().atTime(LocalTime.parse(time, TIME)).toInstant(ZoneOffset.ofHours(9));
+        return new QuoteClientProvider.ScreeningQuote(price, value, asOf);
+    }
+
+    private Price price(JsonNode row) {
         if (row.isObject() && row.isEmpty()) return null;
         verifySymbol(row);
         long price = number(row, "stck_prpr");

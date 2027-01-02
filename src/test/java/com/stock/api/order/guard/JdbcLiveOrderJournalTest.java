@@ -60,7 +60,8 @@ class JdbcLiveOrderJournalTest {
                 new ClassPathResource("db/migration/V15__live_change_baseline.sql"),
                 new ClassPathResource("db/migration/V16__pending_execution_notices.sql"),
                 new ClassPathResource("db/migration/V17__live_order_venue.sql"),
-                new ClassPathResource("db/migration/V20__execution_fill_amount.sql")).execute(isolated);
+                new ClassPathResource("db/migration/V20__execution_fill_amount.sql"),
+                new ClassPathResource("db/migration/V29__preserve_daily_buy_budget.sql")).execute(isolated);
         db = new JdbcTemplate(isolated);
         journal = new JdbcLiveOrderJournal(isolated);
     }

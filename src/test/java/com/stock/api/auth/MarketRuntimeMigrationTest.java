@@ -26,8 +26,12 @@ class MarketRuntimeMigrationTest {
                     VALUES (?, 'KIS', false, ?) RETURNING id
                     """, Long.class, user, ref);
 
+            var team = config.target("29").load();
+            assertEquals(6, team.migrate().migrationsExecuted);
+            team.validate();
+            assertEquals(0, team.migrate().migrationsExecuted);
             var upgrade = config.target("35").load();
-            upgrade.migrate();
+            assertEquals(6, upgrade.migrate().migrationsExecuted);
             upgrade.validate();
             assertEquals(0, upgrade.migrate().migrationsExecuted);
             assertEquals(ref, db.queryForObject("SELECT account_ref FROM " + schema

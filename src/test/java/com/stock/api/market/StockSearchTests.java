@@ -61,6 +61,19 @@ class StockSearchTests {
                 .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"));
     }
 
+    @Test void holdingSectorsRequireExactlyOneActiveListing() {
+        store.replace(KOSPI, KOSDAQ);
+        var symbols = List.of("005930", "005935", "069500", "999999");
+        var sectors = catalog.findHoldingSectors(symbols);
+        assertEquals(2, sectors.size());
+        assertEquals("반도체", sectors.get("005930").name());
+        assertEquals("SEMICONDUCTOR", sectors.get("005935").code());
+        assertTrue(catalog.findHoldingSectors(List.of()).isEmpty());
+        db.update("INSERT INTO stocks(market, symbol, isin, name, stock_type) VALUES ('KOSDAQ', '005930', 'AB', '중복', 'OTHER')");
+        db.update("UPDATE stocks SET is_active = false WHERE symbol = '005935'");
+        assertTrue(catalog.findHoldingSectors(symbols).isEmpty());
+    }
+
     @Test void matchesNamesAndCodesWithoutAnAccount() throws Exception {
         store.replace(KOSPI, KOSDAQ);
         mvc.perform(get("/api/stocks").param("query", "0001a0")).andExpect(status().isOk())
@@ -103,6 +116,8 @@ class StockSearchTests {
         assertTrue(listings.size() >= 1207);
         store.replace(new Snapshot(Market.KOSPI, DATE, listings), KOSDAQ);
         store.refreshEtfs();
+        assertEquals("BATTERY", catalog.findHoldingSectors(List.of("305720")).get("305720").code());
+        assertTrue(catalog.findHoldingSectors(List.of("069500", "284430")).isEmpty());
         assertEquals(listings.size(), db.queryForObject("SELECT count(*) FROM etf_profiles", Integer.class));
         assertEquals(etfs.entries().stream().filter(e -> e.sector() != null).count(),
                 db.queryForObject("SELECT count(sector_id) FROM etf_profiles", Long.class));
@@ -137,6 +152,9 @@ class StockSearchTests {
         var known = new Listing("091160", "KR7091160002", "KODEX 반도체", StockType.ETF);
         var original = new Snapshot(Market.KOSPI, DATE, List.of(known));
         store.replace(original, KOSDAQ);
+        assertEquals("SEMICONDUCTOR", catalog.findHoldingSectors(List.of("091160")).get("091160").code());
+        db.update("UPDATE etf_profiles SET listing_name = '불일치'");
+        assertTrue(catalog.findHoldingSectors(List.of("091160")).isEmpty());
         for (var changed : List.of(
                 new Listing(known.symbol(), known.isin(), "이름 변경", StockType.ETF),
                 new Listing(known.symbol(), "KR7091160001", known.name(), StockType.ETF),

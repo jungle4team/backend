@@ -1,11 +1,13 @@
 package com.stock.api.kis;
 
 import com.stock.api.market.quote.KisQuotes.Endpoint;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import tools.jackson.databind.JsonNode;
-import java.math.BigDecimal;
-import java.time.LocalDate;
 
 /** 허용된 읽기 작업만 추가한다. 호출자는 호스트, URL, 거래 ID, 인증 헤더를 지정할 수 없다. */
 public sealed interface KisReadRequest<T> {
@@ -58,6 +60,37 @@ public sealed interface KisReadRequest<T> {
 
         @Override public KisOrderHistory execute(KisReadSession session) {
             return session.dailyOrders(day);
+        }
+    }
+
+    /** Capture the Seoul cutover once, including when a token refresh restarts the read. */
+    final class TradingPeriod {
+        final LocalDate from, to, recentFrom;
+        final String symbol;
+
+        public TradingPeriod(LocalDate from, LocalDate to, String symbol) {
+            var today = LocalDate.now(KisOrderHistory.SEOUL);
+            if (from == null || to == null || from.getYear() < 1000 || from.isAfter(to) || to.isAfter(today)
+                    || ChronoUnit.DAYS.between(from, to) >= 366) {
+                throw new IllegalArgumentException("조회 기간을 확인하세요.");
+            }
+            if (symbol != null) requireSymbol(symbol);
+            this.from = from;
+            this.to = to;
+            this.symbol = symbol == null ? "" : symbol;
+            this.recentFrom = today.minusMonths(3);
+        }
+    }
+
+    record PeriodOrders(TradingPeriod period) implements KisReadRequest<List<KisOrderHistory.Entry>> {
+        @Override public List<KisOrderHistory.Entry> execute(KisReadSession session) {
+            return session.periodOrders(period);
+        }
+    }
+
+    record PeriodProfits(TradingPeriod period) implements KisReadRequest<KisPeriodProfit> {
+        @Override public KisPeriodProfit execute(KisReadSession session) {
+            return session.periodProfits(period);
         }
     }
 

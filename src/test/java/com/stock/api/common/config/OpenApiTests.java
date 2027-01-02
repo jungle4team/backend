@@ -41,6 +41,22 @@ class OpenApiTests {
     }
 
     @Test
+    void buyReasonDocumentation(@Autowired MockMvc mvc) throws Exception {
+        String base = "$.paths['/api/accounts/{accountId}/";
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(base + "purchases'].get.responses['401']").exists())
+                .andExpect(jsonPath(base + "purchases/{orderId}'].get.responses['404']").exists())
+                .andExpect(jsonPath(base + "buy-reasons'].post.responses['201'].content").exists())
+                .andExpect(jsonPath(base + "buy-reasons'].post.parameters[*].name")
+                        .value(org.hamcrest.Matchers.containsInAnyOrder("accountId", "X-CSRF-TOKEN")))
+                .andExpect(jsonPath(base + "buy-reasons/{reasonId}'].put.responses['409'].content").exists())
+                .andExpect(jsonPath(base + "buy-reasons/{reasonId}'].delete.responses['204']").exists())
+                .andExpect(jsonPath(base + "buy-reasons/{reasonId}/versions'].get.parameters[*].name")
+                        .value(org.hamcrest.Matchers.containsInAnyOrder("accountId", "reasonId", "beforeVersion")))
+                .andExpect(jsonPath("$.components.schemas.VersionPage.properties.nextBeforeVersion").exists());
+    }
+
+    @Test
     void accountDocumentation(@Autowired MockMvc mvc) throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths['/api/stocks'].get.responses['200'].content").exists())
@@ -85,6 +101,46 @@ class OpenApiTests {
                 .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['504']").exists());
     }
 
+    @Test void accountLossLimitDocumentsConflictsAndCoverage(@Autowired MockMvc mvc) throws Exception {
+        String path = "$.paths['/api/accounts/{accountId}/loss-limit']";
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(path + ".put.responses['409']").exists())
+                .andExpect(jsonPath(path + ".post").doesNotExist())
+                .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/loss-limit/history'].get").exists())
+                .andExpect(jsonPath("$.components.schemas.LossLimitSettings.properties.scheduled").exists())
+                .andExpect(jsonPath("$.components.schemas.LossLimitSummary.properties.missingDates").exists())
+                .andExpect(jsonPath("$.components.schemas.PerformanceReport.properties.lossLimits").exists());
+        for (String method : java.util.List.of("get", "put"))
+            for (String code : java.util.List.of("200", "400", "401", "403", "404"))
+                result.andExpect(jsonPath(path + "." + method + ".responses['" + code + "']").exists());
+    }
+
+    @Test void performanceReportIsReadOnlyAndStored(@Autowired MockMvc mvc) throws Exception {
+        String path = "$.paths['/api/accounts/{accountId}/performance-reports']";
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(path + ".get.responses['403'].description")
+                        .value(org.hamcrest.Matchers.containsString("HISTORY_CONSENT_REQUIRED")))
+                .andExpect(jsonPath(path + ".post").doesNotExist())
+                .andExpect(jsonPath(path + ".get.responses['502']").doesNotExist())
+                .andExpect(jsonPath("$.components.schemas.PerformanceReport.properties.bySymbol").exists())
+                .andExpect(jsonPath("$.components.schemas.PerformanceReport.properties.accountPerformance").exists())
+                .andExpect(jsonPath("$.components.schemas.SymbolContribution.properties.contributionPp").exists());
+        for (String status : java.util.List.of("200", "400", "401", "403", "404", "500"))
+            result.andExpect(jsonPath(path + ".get.responses['" + status + "']").exists());
+    }
+
+    @Test void dailyAssetChangesAreReadOnlyAndStored(@Autowired MockMvc mvc) throws Exception {
+        String path = "$.paths['/api/accounts/{accountId}/asset-changes']";
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(path + ".get.responses['403'].description")
+                        .value(org.hamcrest.Matchers.containsString("HISTORY_CONSENT_REQUIRED")))
+                .andExpect(jsonPath(path + ".post").doesNotExist())
+                .andExpect(jsonPath(path + ".get.responses['502']").doesNotExist())
+                .andExpect(jsonPath("$.components.schemas.DailyAssetChange.properties.cashFlow").exists());
+        for (String status : java.util.List.of("200", "400", "401", "403", "404"))
+            result.andExpect(jsonPath(path + ".get.responses['" + status + "']").exists());
+    }
+
     @Test
     void priceAlertSchemaMustNotResolveToVirtualOrder(@Autowired MockMvc mvc) throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
@@ -97,13 +153,66 @@ class OpenApiTests {
 
     @Test
     void readOnlyAccountPaths(@Autowired MockMvc mvc) throws Exception {
-        for (String suffix : new String[]{"orders/today", "order-capacity"}) {
+        for (String suffix : new String[]{"orders/today", "orders", "trade-profits", "order-capacity"}) {
             String path = "$.paths['/api/accounts/{accountId}/" + suffix + "']";
             var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
                     .andExpect(jsonPath(path + ".post").doesNotExist());
             for (int code : new int[]{200, 400, 401, 403, 404, 500, 502, 503, 504}) {
                 result.andExpect(jsonPath(path + ".get.responses['" + code + "']").exists());
             }
+        }
+    }
+
+    @Test
+    void holdingScreenDocumentation(@Autowired MockMvc mvc) throws Exception {
+        String path = "$.paths['/api/accounts/{accountId}/holdings/screen']";
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(path + ".post").doesNotExist())
+                .andExpect(jsonPath(path + ".get.parameters.length()").value(5))
+                .andExpect(jsonPath("$.components.schemas.HoldingScreenResponse.properties.nextAfterSymbol").exists())
+                .andExpect(jsonPath("$.components.schemas.ScreenedHolding.properties.quoteAsOf").exists())
+                .andExpect(jsonPath("$.components.schemas.ScreenedHolding.properties.quoteFetchedAt").exists())
+                .andExpect(jsonPath("$.components.schemas.UnavailableHolding.properties.missingFields").exists());
+        for (String name : new String[]{"accountId", "marketCapKrw", "dayChangePct", "tradingValueKrw", "afterSymbol"}) {
+            result.andExpect(jsonPath(path + ".get.parameters[?(@.name == '" + name + "')]").isNotEmpty());
+        }
+        for (int code : new int[]{200, 400, 401, 403, 404, 500, 502, 503, 504}) {
+            result.andExpect(jsonPath(path + ".get.responses['" + code + "']").exists());
+        }
+    }
+
+    @Test
+    void portfolioDocumentation(@Autowired MockMvc mvc) throws Exception {
+        String current = "$.paths['/api/accounts/{accountId}/portfolio'].get";
+        String simulation = "$.paths['/api/accounts/{accountId}/portfolio/simulations'].post";
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(simulation + ".parameters[?(@.name == 'X-CSRF-TOKEN' && @.required == true)]").isNotEmpty())
+                .andExpect(jsonPath(simulation + ".responses['415']").exists())
+                .andExpect(jsonPath("$.components.schemas.PortfolioRequest.properties.scenarios").exists())
+                .andExpect(jsonPath("$.components.schemas.PurchaseChange.properties.delta.type").value("integer"))
+                .andExpect(jsonPath("$.components.schemas.PortfolioWeights.properties.cashWeightPct").exists())
+                .andExpect(jsonPath("$.components.schemas.SectorWeight.properties.exceedsLimit").exists())
+                .andExpect(jsonPath("$.components.schemas.PurchaseResult.properties.after").exists());
+        for (String path : new String[]{current, simulation}) {
+            for (int code : new int[]{200, 400, 401, 403, 404, 500, 502, 503, 504})
+                result.andExpect(jsonPath(path + ".responses['" + code + "'].content").exists());
+        }
+    }
+
+    @Test
+    void targetAverageDocumentation(@Autowired MockMvc mvc) throws Exception {
+        String path = "$.paths['/api/accounts/{accountId}/target-average']";
+        String fields = "$.components.schemas.TargetAverageResponse.properties";
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(path + ".post").doesNotExist())
+                .andExpect(jsonPath(path + ".get.parameters[?(@.name == 'targetAveragePriceKrw' && @.required == true)]").isNotEmpty())
+                .andExpect(jsonPath(path + ".get.parameters[?(@.name == 'assumedPriceKrw' && @.required == false)]").isNotEmpty())
+                .andExpect(jsonPath(fields + ".costsIncluded.type").value("boolean"))
+                .andExpect(jsonPath(fields + ".requiredQuantity").exists())
+                .andExpect(jsonPath(fields + ".requiredAmountKrw").exists())
+                .andExpect(jsonPath(fields + ".projectedAveragePriceKrw").exists());
+        for (int code : new int[]{200, 400, 401, 403, 404, 500, 502, 503, 504}) {
+            result.andExpect(jsonPath(path + ".get.responses['" + code + "'].content").exists());
         }
     }
 

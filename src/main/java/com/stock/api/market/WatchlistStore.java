@@ -9,7 +9,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 @Profile("!demo & (google | (local & !prod))")
-class WatchlistStore {
+public class WatchlistStore {
     record WatchlistItem(long stockId, String symbol, String name, String market, String stockType,
                          String currency, boolean active, Instant addedAt) {}
 
@@ -33,6 +33,11 @@ class WatchlistStore {
                 rs.getString("name"), rs.getString("market"), rs.getString("stock_type"),
                 rs.getString("currency"), rs.getBoolean("is_active"), rs.getTimestamp("added_at").toInstant()),
                 userId, limit, offset);
+    }
+
+    /** 종목코드만 필요한 다른 모듈용. 상장폐지된 관심종목의 코드도 담는다. */
+    public List<String> symbols(long userId) {
+        return list(userId).stream().map(WatchlistItem::symbol).distinct().toList();
     }
 
     @Transactional

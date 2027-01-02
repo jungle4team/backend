@@ -1,10 +1,12 @@
 # 구글 로그인과 세션
 
+[선택 동의·계좌 삭제·탈퇴 안내](account-privacy.md)에서 삭제 전 확인과 재가입 흐름을 설명한다. 기존 `WITHDRAWN` 행은 로그인 거부를 유지한다. 새 탈퇴 API는 회원과 소셜 연결을 삭제하므로 이후 로그인은 새 가입으로 시작한다.
+
 [백엔드 #6](https://github.com/jungle4team/backend/issues/6) · [프론트 #10](https://github.com/jungle4team/frontend/pull/10)
 
 ## 로컬에서 시작하기
 
-1. 이 브랜치의 기준 develop은 #37의 V4~V8과 #38의 V9까지 포함한다. 공유 DB에는 #27의 V10~V12 다음에 로그인과 가입의 V13과 V14를 적용한다. 개발 중에는 **별도 PostgreSQL DB 또는 빈 전용 스키마**를 사용한다. 이전에 V13·V14를 먼저 적용한 로그인 테스트 DB는 보존하고 새 스키마에서 검증한다.
+1. [마이그레이션 순서](../README.md#flyway-마이그레이션-순서)를 확인한다. 회원가입에는 V13·V14가 필요하다. 선행 PR 병합 전에는 별도 PostgreSQL DB나 빈 전용 스키마에서 검증한다.
 2. Google Cloud에서 웹 애플리케이션용 OAuth 클라이언트를 만들고 승인된 리디렉션 URI에 `http://localhost:5173/login/oauth2/code/google`을 등록한다. [Google OIDC 설정](https://developers.google.com/identity/openid-connect/openid-connect)과 [Spring Security 로그인 설정](https://docs.spring.io/spring-security/reference/servlet/oauth2/login/core.html)을 참고한다.
 3. 백엔드 루트의 무시된 `.env`에 아래 항목을 설정한다. DB 이름은 미리 만든 로그인 개발용 DB에 맞춘다. 자격 증명은 프론트 환경변수, 저장소, 로그, 캡처에 넣지 않는다.
 
@@ -18,7 +20,12 @@ GOOGLE_REDIRECT_URI=http://localhost:5173/login/oauth2/code/google
 4. 백엔드에서 `./gradlew bootRun --args='--spring.profiles.active=local,google'`로 실행한다. Windows에서는 `.\gradlew.bat`을 사용한다. 한투 연결 검증에만 별도 [저장 키](accounts.md)가 필요하다.
 5. 실제 브라우저에서 확인하려면 프론트를 5173 포트에서 실행하고 `http://localhost:5173/#login`에 접속한다. Vite에서 `/oauth2`, `/login/oauth2`, `/api`를 같은 백엔드(기본 8080)로 전달해야 한다. 로그인 시작과 콜백 모두 같은 브라우저 호스트를 사용한다. `localhost`와 `127.0.0.1`을 섞으면 세션이 이어지지 않는다.
 
-`prod,google`은 HTTPS 콜백과 Secure 쿠키를 사용한다. 운영 환경에서는 DB 및 구글 환경변수를 서버에서 주입한다. `google`이 꺼져 있거나 `demo`가 켜져 있으면 로그인 경로가 활성화되지 않는다. 운영 계좌 API와 시세 연동에는 [운영 프로필 설정](production-runtime.md)이 추가로 필요하다. 신규 가입 API는 여전히 로컬 전용이다.
+## 운영 가입과 약관 버전
+
+- `prod,google`에서 DB와 구글 환경변수, HTTPS `GOOGLE_REDIRECT_URI`, 게시한 약관의 `TERMS_VERSION`을 서버에 설정한다. 세션 쿠키에는 Secure가 적용된다. `google`이 꺼져 있거나 `demo`가 켜져 있으면 가입할 수 없다. 계좌·주문에는 [운영 프로필 설정](production-runtime.md)이 필요하다. PrivacyController는 로컬 전용이다.
+- 버전은 영문자나 숫자로 시작하는 1~32자의 영문자·숫자·마침표·밑줄·하이픈 조합이다. `local,google`의 기본값은 `local-v1`이다. `prod,google`에서 버전을 생략하거나 로컬 기본값을 쓰면 서버 시작을 거부한다.
+- 프론트는 현재 버전에 해당하는 약관을 보여 주고 사용자가 확인한 버전을 전송한다. 가입 도중 버전이 바뀌면 서버는 400 `BAD_REQUEST`를 반환한다. `/api/auth/me`를 다시 읽고 새 약관에 대한 동의를 받은 후 재시도한다. 버전만 바꿔 자동 재전송하지 않는다.
+- 버전 변경 시 모든 서버 인스턴스와 프론트의 약관 문서를 함께 갱신한다. 기존 가입 상태와 과거 동의 기록은 유지한다. 새 버전으로 선택 동의를 자동 이전하지 않는다. 기존 회원의 필수 약관 재동의 절차는 이번 변경에 포함하지 않는다.
 
 ## 프론트 연동
 
@@ -28,14 +35,14 @@ GOOGLE_REDIRECT_URI=http://localhost:5173/login/oauth2/code/google
 | --- | --- |
 | `GET /oauth2/authorization/google` | 브라우저 전체 페이지를 이동한다. Spring Security가 state, nonce, PKCE를 포함한 인증 요청을 시작한다. |
 | `GET /login/oauth2/code/google` | 서버에서 코드를 교환하고 ID 토큰을 검증한다. 가입 대기는 `/#signup`, 가입 완료는 홈(`/#home`), 취소·실패·탈퇴 계정은 `/#login`으로 이동한다. |
-| `GET /api/auth/me` | 로그인 직후와 새로고침 시 쿠키로 현재 상태와 CSRF 토큰을 조회한다. 세션이 없으면 401이다. |
-| `POST /api/auth/signup` | `local,google` 전용이다. 세션 쿠키와 `X-CSRF-TOKEN`으로 필수 동의와 프로필을 저장한다. 성공 시 204와 새 세션 쿠키를 받고 `/api/auth/me`로 CSRF 토큰을 다시 읽는다. |
+| `GET /api/auth/me` | 로그인 직후와 새로고침 시 쿠키로 현재 상태, 가입 약관 버전(`data.termsVersion`)과 CSRF 토큰을 조회한다. 세션이 없으면 401이다. |
+| `POST /api/auth/signup` | `local,google`과 `prod,google`에서 제공한다. 세션 쿠키와 `X-CSRF-TOKEN`으로 필수 동의와 프로필을 저장한다. 성공 시 204와 새 세션 쿠키를 받고 `/api/auth/me`로 CSRF 토큰을 다시 읽는다. |
 | `POST /api/auth/logout` | 세션 쿠키와 `X-CSRF-TOKEN`을 보낸다. 성공하면 세션을 무효화하고 본문 없이 204를 반환한다. 토큰 누락·불일치는 403 `CSRF_INVALID`다. |
 
 가입 대기 상태의 응답 예시
 
 ```json
-{"data":{"userId":42,"registered":false,"nextStep":"AGREEMENTS","kisConnected":false,"orderLocked":true,"csrfToken":"<session-token>","profile":null}}
+{"data":{"userId":42,"registered":false,"nextStep":"AGREEMENTS","kisConnected":false,"orderLocked":true,"csrfToken":"<session-token>","termsVersion":"local-v1","profile":null}}
 ```
 
 가입 요청 예시
@@ -44,7 +51,7 @@ GOOGLE_REDIRECT_URI=http://localhost:5173/login/oauth2/code/google
 {"termsVersion":"local-v1","agreed":{"svc":true,"risk":true,"views":false,"acts":false,"asks":false},"nickname":"제이","style":"스윙","interests":["AI","금융"]}
 ```
 
-- 로컬 테스트용 요약 약관이다. `prod`와 `demo`에서는 이 가입 API를 제공하지 않는다. 서비스 이용약관(`svc`)과 투자 위험 안내(`risk`)는 모두 true여야 한다. 종목 열람(`views`), 주문 관련 행동(`acts`), AI 질문(`asks`)은 생략 시 false로 기록한다. 동의는 JSON boolean만 허용한다. 활동 수집은 시작하지 않는다.
+- 예시는 로컬 기본 버전이다. 서비스 이용약관(`svc`)과 투자 위험 안내(`risk`)는 모두 true여야 한다. 종목 열람(`views`), 주문 관련 행동(`acts`), AI 질문(`asks`)은 생략 시 false로 기록한다. 동의는 JSON boolean만 허용한다. 활동 수집은 시작하지 않는다.
 - 닉네임은 앞뒤 공백 제거 후 1~12자, 투자 스타일은 단타·스윙·장투 중 하나다. 관심 분야는 반도체·AI·바이오·이차전지·자동차·금융·소비재·콘텐츠 중 중복 없이 선택한다. 선택하지 않으면 빈 배열을 보낸다.
 - 신규 회원과 V1에서 옮긴 회원은 `PENDING`이다. 세션 회원의 가입 상태 변경과 프로필 1건, 항목별 결정 5건은 한 트랜잭션으로 저장한다. 잘못된 버전·동의·프로필은 400, 이미 완료한 회원의 중복 제출은 409다. CSRF 오류는 403이다. 응답이 불확실하면 상태부터 다시 조회한다.
 - 가입 후 `/api/auth/me`는 `registered=true`, `nextStep=STOCK`, `profile={"nickname":"제이","style":"스윙","interests":["AI","금융"]}`을 반환한다. `STOCK`은 기존 API의 가입 완료 단계 값이다. 가입 직후에는 이 값을 홈(`/#home`)으로 매핑한다. 단계 값을 소문자로 바꿔 URL을 만들면 종목 상세 창이 열린다.

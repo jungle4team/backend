@@ -8,6 +8,7 @@ import org.springframework.web.server.ResponseStatusException;
 public final class AccessDenied extends ResponseStatusException {
     public enum Reason {
         CONSENT_REQUIRED("필수 약관에 동의해 주세요."),
+        HISTORY_CONSENT_REQUIRED("계좌 연결 이전의 거래 내역 조회 범위를 확인해 주세요."),
         CSRF_INVALID("요청 확인 정보가 올바르지 않습니다."),
         KIS_AUTH_FAILED("한투 인증 정보를 확인해 주세요.");
 

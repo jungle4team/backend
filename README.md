@@ -128,8 +128,8 @@ docker run --rm --network infra_default -p 127.0.0.1:8080:8080 \
 - `GET /api/health`로 기동을 확인한다. 프론트에서는 Vite 프록시를 통해 상대 경로 `/api/...`를 호출한다.
 - `auth`에서 요청 DTO에 Jakarta Validation 제약을 지정하고 컨트롤러에 `@Valid @RequestBody`를 사용한다.
 - `auth`의 `SocialUserService.findOrCreateGoogleUserId`는 검증된 구글 ID 토큰의 `sub`로 회원을 찾는다. 처음이면 회원을 등록하고 이후에는 같은 내부 회원 ID를 반환한다. 클라이언트가 보낸 식별자를 직접 전달하지 않는다.
-- [구글 로그인 설정과 API](docs/google-login.md)를 참고해 `local,google`로 실행한다. 프론트의 Google 버튼은 `/oauth2/authorization/google`로 이동한다.
-- 이 브랜치에서는 V13과 V14를 적용하기 전에 [마이그레이션 순서](#flyway-마이그레이션-순서)를 확인하고 전용 DB나 스키마를 쓴다. `local,google`에서 `POST /api/auth/signup`으로 약관 동의와 프로필을 저장하면 가입이 완료된다.
+- [구글 로그인 설정과 API](docs/google-login.md)를 참고해 `local,google` 또는 `prod,google`로 실행한다. 프론트의 Google 버튼은 `/oauth2/authorization/google`로 이동한다.
+- [마이그레이션 순서](#flyway-마이그레이션-순서)에 따라 V13과 V14를 적용한다. 운영에는 HTTPS 콜백과 `TERMS_VERSION`을 설정한다. `GET /api/auth/me`의 `termsVersion`에 맞는 약관을 보여 주고 `POST /api/auth/signup`으로 동의와 프로필을 저장한다.
 
 ## 공용 시세와 개인 거래
 
@@ -159,9 +159,18 @@ java scripts/SetupKisKeys.java
 ```
 
 - [계좌 설정과 API](docs/accounts.md)에서 로컬 저장 키 설정과 로그인 연동 조건을 확인한다. 기존 모의계좌는 전환하지 않는다. 본인의 실전 인증 정보로 새로 연결한다.
+- [기간별 주문·매매 내역과 실현손익](docs/trading-history.md)은 한국 날짜 기준으로 조회한다. 주문별 누적 체결과 증권사의 매매일·종목별 실현손익을 구분한다. 기간·일별·종목별 합계에 매수 대금을 손실로 넣거나 비용을 중복 차감하지 않는다.
+- [계좌 연결과 기록 삭제](docs/account-privacy.md)는 `local,google`에서 제공한다. 삭제 범위를 안내하고 확인받은 뒤 요청한다.
+- [과거 매매 이력 자동 저장](docs/trading-history.md#과거-매매-이력-자동-저장)은 기본적으로 꺼져 있다. `local`에서 `TRADE_HISTORY_ENABLED=true`로 켜면 연결일 이후의 자료를 순차 수집하고 매일 한국 시각 20시 10분부터 최근 7일의 정정 여부를 확인한다. 연결일 전 자료는 과거 1년 선택 동의가 필요하다. 개인 계좌 인증으로 실제 한투 조회가 발생한다.
 - 잔고와 매매 가능량은 개인 인증을 사용하고, 현재가는 서버 시세 인증으로 조회한다. [공통 REST 인증 클라이언트](docs/accounts.md#공통-rest-인증-클라이언트)가 요청별 인증을 구분한다. 시세를 설정해도 실전 주문 전송은 기본 비활성 상태다.
 - `local`에서 본인 계좌의 잔고·총자산·종목별 비중, 당일 주문 내역과 종목별 매매 가능량을 조회한다. 구글 세션과 필수 동의가 연결되기 전에는 보호된 요청이 거부된다.
+- [매수 이유](docs/buy-reasons.md)는 체결을 확인한 매수 원주문마다 하나씩 작성할 수 있다. 최초 작성과 수정 이력을 횟수 제한 없이 보관하고 최신순으로 10개씩 조회한다. 개인 계좌와 녹화 시연은 별도 원장과 스키마를 쓴다.
+- [보유 종목 조건검색](docs/holding-screen.md)은 시가총액·전일 대비 등락률·누적 거래대금으로 보유 종목을 걸러낸다. 결과에서 원천 시세 시각과 서버 조회 시각을 구분한다.
+- [목표 평단](docs/accounts.md#목표-평단-계산)과 [포트폴리오 비중 비교](docs/portfolio.md)는 조회한 잔고를 기준으로 계산한다. 추가 매수를 가정해도 계좌 잔고와 주문 내역은 바뀌지 않는다.
 - [매매 가능량](docs/accounts.md#실전계좌-주문-가능량)의 매수 한도는 시장가 기준이며 지정가 참고값은 `limitReference`로 구분한다. 당일 주문의 `orderRole`로 원주문과 정정·취소 요청을 구분한다. 계좌 403 응답은 [오류 코드](docs/runtime.md#mvc-오류-응답)에 따라 처리한다.
+- [계좌 변동](docs/accounts.md#계좌-변동)은 전 거래일 대비 총자산과 평가손익의 차이, 매매와 입출금을 구분해 조회한다. 저장된 자료만 사용하고 입출금이 미확인이면 조정 금액을 비워 둔다.
+- [성과 리포트](docs/performance-reports.md)는 매도 원가·비용을 대조해 기간별 실현 수익률과 종목별 기여도를 계산한다. 계좌 전체 성과와 회원의 날짜별 매수 한도 기록을 구분하고, 근거가 부족한 지표에는 사유를 제공한다.
+- [계좌별 하루 손실 한도](docs/accounts.md#계좌별-하루-손실-한도)는 설정 변경 이력과 관측 당시 사용액을 보관한다. `LOSS_LIMIT_OBSERVATION_ENABLED=true`로 켜면 한도가 있는 계좌의 주문·매매손익을 개인 인증으로 조회한다. 기본값은 꺼짐이다. [성과 리포트](docs/performance-reports.md#손실-한도-근접일과-도달일)에 사용하며 실전 주문 권한을 변경하지 않는다.
 - 주문 테스트용 [가상 계좌 초기값](docs/accounts.md#주문-테스트용-가상-계좌)은 `local,order-mock`에서만 제공한다. 주문 테스트는 실전 조회와 별도 경로를 사용한다.
 - [장마감 자동 저장](docs/accounts.md#장마감-자동-저장)은 기본으로 꺼져 있다. 활성화하면 [공용 시세 공급자](docs/production-runtime.md)로 KRX 개장일을 확인하고, 정규장 마감 후 개인 계좌 인증으로 조회한 잔고와 보유 종목을 하루 한 번 저장한다.
 - [장마감 스냅샷 조회](docs/accounts.md#장마감-스냅샷-조회)는 저장된 기간별 계좌 요약과 날짜별 보유 종목을 제공한다. 자동 저장이 꺼져 있어도 기존 기록을 조회할 수 있다.
@@ -228,6 +237,12 @@ java scripts/SetupKisKeys.java
 | `V21` | 동연 · `account` | [실전계좌 일별 자산과 종목별 보유 이력](src/main/resources/db/migration/V21__create_asset_snapshots.sql) |
 | `V22` | 민희 · 실전 주문 | [원주문 접수 내역에 연결한 취소 요청](src/main/resources/db/migration/V22__receipt_cancellations.sql) |
 | `V23` | 민희 · 실전 주문 | [전량 매도 표시 및 중복 요청 방지](src/main/resources/db/migration/V23__sell_all_review.sql) |
+| `V24` | 동연 · `analysis` | [매수 원주문별 이유와 버전 이력](src/main/resources/db/migration/V24__create_trade_reasons.sql) |
+| `V25` | 동연 · `order` | [계좌별 매매 이력 수집일·주문 내역·실현손익](src/main/resources/db/migration/V25__create_trading_history.sql) |
+| `V26` | 동연 · `account` | [장마감 사이 입출금 확인 구간과 이체 내역](src/main/resources/db/migration/V26__account_cash_flows.sql) |
+| `V27` | 동연 · `analysis` | [계좌별 하루 손실 한도 버전과 사용액 관측 기록](src/main/resources/db/migration/V27__account_loss_limits.sql) |
+| `V28` | 동연 · `auth` | [계좌별 과거 거래 동의와 선택 활동 자료](src/main/resources/db/migration/V28__account_privacy.sql) |
+| `V29` | 동연 · `order` | [계좌 해제 후 당일 매수 한도 유지](src/main/resources/db/migration/V29__preserve_daily_buy_budget.sql) |
 | `V30` | 민희 · 운영 | [계좌·거래일별 주문 대조 실행권](src/main/resources/db/migration/V30__live_reconciliation_leases.sql) |
 | `V31` | 민희 · 운영 | [키움 수신 순번·압축 원본·분봉](src/main/resources/db/migration/V31__kiwoom_ingest.sql) |
 | `V32` | 민희 · 운영 | [키움 종목 초기 적재와 ISIN 검증](src/main/resources/db/migration/V32__kiwoom_stock_seed.sql) |
@@ -235,9 +250,15 @@ java scripts/SetupKisKeys.java
 | `V34` | 민희 · 운영 | [키움 종목별 과거 차트 조회 인덱스](src/main/resources/db/migration/V34__kiwoom_history_lookup.sql) |
 | `V35` | 운영 | [실전 주문 권한 변경 이력](src/main/resources/db/migration/V35__live_permission_audit.sql) · [운영 도구](docs/trading-operations.md) |
 
-이 브랜치는 격리된 DB에서만 검증한다. V24~V29를 포함하지 않는다. 공유 DB 반영 전 [배포 순서](docs/production-runtime.md#db-이력-확인)를 확인한다.
+V29까지 적용한 뒤 V30~V35를 순서대로 적용한다. 공유 DB 반영 전 [배포 순서](docs/production-runtime.md#db-이력-확인)를 확인한다.
 
 공유 DB에는 [주문·시세 통합 PR #45](https://github.com/jungle4team/backend/pull/45)의 V17~V20을 먼저 적용하고, [장마감 잔고 PR #48](https://github.com/jungle4team/backend/pull/48)의 V21을 거쳐 [주문 복구 PR #49](https://github.com/jungle4team/backend/pull/49)의 V22·V23을 순서대로 적용한다.
+
+V23 이후 V24, V25를 차례로 적용한다. 녹화 시연은 독립된 Flyway 이력에서 [V3](src/main/resources/db/replay/V3__create_trade_reasons.sql)를 적용한다.
+
+V26은 [#52](https://github.com/jungle4team/backend/pull/52)의 V25 적용 후 사용한다. 계좌 변동 조회에 필요한 실전계좌 확인 트리거와 매매 이력 테이블을 사용한다.
+V27은 [#55](https://github.com/jungle4team/backend/pull/55)의 V26까지 반영한 뒤 적용한다. 실전계좌 검증에 V25의 트리거 함수를 재사용한다.
+V28과 V29는 [#56](https://github.com/jungle4team/backend/pull/56)의 V27까지 반영한 뒤 순서대로 적용한다. 선행 버전이 없는 브랜치는 전용 DB에서 검증한다.
 
 1. **작업 시작** — 최신 `develop`과 열린 PR에서 사용 중인 번호를 확인한다. PR 설명에 버전, 파일명, 선행 PR을 적는다. 예를 들어 `V2__create_orders.sql`은 파일명 예시이며 주문 기능에 예약된 번호는 아니다.
 2. **병합 순서** — `V1`을 먼저 병합하고 이후에도 낮은 번호부터 적용한다. 회원 테이블을 참조하는 작업은 로그인 PR을 선행 PR로 표시한다. 높은 번호를 먼저 적용한 DB에서는 뒤늦게 추가한 낮은 버전이 자동 적용되지 않을 수 있다.

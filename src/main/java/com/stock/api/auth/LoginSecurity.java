@@ -58,7 +58,7 @@ class LoginSecurity {
     @Bean
     @Profile("google & !demo")
     SecurityFilterChain googleLogin(HttpSecurity http, ClientRegistrationRepository clients,
-            SocialUserService users) throws Exception {
+            SocialUserService users, MemberSessions sessions) throws Exception {
         var oidc = new OidcUserService();
         oidc.setRetrieveUserInfo(request -> false);
         return http.securityMatcher("/oauth2/authorization/google", "/login/oauth2/code/google")
@@ -67,13 +67,13 @@ class LoginSecurity {
                 .oauth2Login(login -> login.clientRegistrationRepository(clients)
                         .authorizedClientRepository(new HttpSessionOAuth2AuthorizedClientRepository())
                         .userInfoEndpoint(info -> info.oidcUserService(oidc))
-                        .successHandler((request, response, auth) -> complete(request, response, auth, users))
+                        .successHandler((request, response, auth) -> complete(request, response, auth, users, sessions))
                         .failureHandler((request, response, error) -> failed(request, response)))
                 .build();
     }
 
     private void complete(HttpServletRequest request, HttpServletResponse response, Authentication auth,
-            SocialUserService users) {
+            SocialUserService users, MemberSessions sessions) {
         // OAuth 상태와 토큰은 임시 세션에만 둔다. 서비스 세션에 복사하지 않는다.
         clear(request);
         try {
@@ -87,8 +87,7 @@ class LoginSecurity {
                 return;
             }
             boolean registered = user.status() == User.Status.ACTIVE;
-            request.getSession(true).setAttribute(AccountSession.ATTRIBUTE,
-                    new AccountSession(user.getId(), registered));
+            sessions.bind(request.getSession(true), user.getId(), registered);
             redirect(response, registered ? "/#home" : "/#signup");
         } catch (RuntimeException failure) {
             log.error("Google login could not establish a member session ({})", failure.getClass().getSimpleName());
