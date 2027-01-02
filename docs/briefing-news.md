@@ -48,7 +48,7 @@
 
 ### 조회 속도
 
-업종 조건은 `EXISTS (unnest(symbols) … = ANY)`, 보유·관심 조건은 `symbols && …`로 비교한다. 한 업종은 수백 종목이라 `&&`는 문서마다 모든 조합을 비교해 느리다. 반대로 `= ANY` 형태는 색인을 쓰지 못한다. `= ANY`는 PostgreSQL이 값을 보고 계획을 세워야 빠르므로, 업종 조건이 있는 조회 트랜잭션은 `SET LOCAL plan_cache_mode = force_custom_plan`을 먼저 실행한다. AI가 `symbols`를 저장한 컬럼에 GIN 색인을 두면 업종 조건도 `&&`로 바꾸는 편이 빠르므로 다시 잰다.
+업종만 고르면 `EXISTS (unnest(symbols) … = ANY)`, 그 밖에는 `symbols && …`로 비교한다. 한 업종은 수백 종목이라 `&&`는 문서마다 모든 조합을 비교해 느리다. 보유·관심을 함께 고르면 그 조건이 문서를 먼저 줄이므로 `&&`를 쓴다. 반대로 `= ANY` 형태는 색인을 쓰지 못한다. `= ANY`는 PostgreSQL이 값을 보고 계획을 세워야 빠르므로, 업종 조건이 있는 조회 트랜잭션은 `SET LOCAL plan_cache_mode = force_custom_plan`을 먼저 실행한다. AI가 `symbols`를 저장한 컬럼에 GIN 색인을 두면 업종 조건도 `&&`로 바꾸는 편이 빠르므로 다시 잰다.
 
 AI View를 요청마다 계산하는 형태(최신 버전 고르기, 종목 모으기)로 만들면 조건이 없어도 느려진다. 목록 한 번에 View를 세 번 읽는다(목록, 총 건수, `sectors`).
 

@@ -129,9 +129,12 @@ class BriefingDocuments {
             params.addValue("scopeSymbols", criteria.scopeSymbols().toArray(String[]::new));
         }
         if (criteria.sectorSymbols() != null) {
-            // 한 업종은 수백 종목이다. &&는 문서마다 모든 조합을 비교해 느려서, 해시로 찾는 = ANY를 쓴다. 색인은 쓰지 못한다.
-            where.append(" AND EXISTS (SELECT 1 FROM unnest(symbols) AS code"
-                    + " WHERE code = ANY(CAST(:sectorSymbols AS text[])))");
+            // 한 업종은 수백 종목이라 &&는 문서마다 모든 조합을 비교한다. 업종만 고르면 해시로 찾는 = ANY를 쓴다.
+            // 보유·관심이 함께 있으면 그 조건이 문서를 먼저 줄이고, &&를 써야 여러 프로세스가 나눠 훑는다.
+            where.append(criteria.scopeSymbols() == null
+                    ? " AND EXISTS (SELECT 1 FROM unnest(symbols) AS code"
+                            + " WHERE code = ANY(CAST(:sectorSymbols AS text[])))"
+                    : " AND symbols && CAST(:sectorSymbols AS text[])");
             params.addValue("sectorSymbols", criteria.sectorSymbols().toArray(String[]::new));
         }
         return where.toString();
