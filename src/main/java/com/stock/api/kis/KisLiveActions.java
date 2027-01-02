@@ -5,6 +5,8 @@ import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketPhase;
 import com.stock.api.order.guard.JdbcLiveActions;
 import com.stock.api.order.guard.LiveOrderPreview;
+import com.stock.api.order.guard.OrderBlock;
+import com.stock.api.order.guard.OrderBlock.Reason;
 import com.stock.api.order.guard.JdbcLiveActions.Entry;
 import com.stock.api.order.guard.LiveOrderGuard.Market;
 import com.stock.api.order.guard.LiveOrderGuard.Mode;
@@ -19,6 +21,7 @@ import java.util.function.LongConsumer;
 
 /** Server composition for KRX market and change orders. Policy and market data never come from the request. */
 public final class KisLiveActions {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(KisLiveActions.class);
     public record Review(UUID id, KisOrder command, String symbol, Side side, long riskPrice, Instant expiresAt) {}
     public record View(Review review, State state, LiveOrderPreview preview, String originalOrderNo) {}
 
@@ -75,9 +78,20 @@ public final class KisLiveActions {
     }
 
     private java.util.function.Supplier<Market> prepareForCommand(long user, BrokerAccount account, MarketKey key, KisOrder command) {
-        if (!(command instanceof Cancel) && limit(command) == 0)
+        if (limit(command) == 0)
             return policy.prepareMarketPrice(user, account, key);
         return policy.prepareMarket(user, account, key, limit(command));
+    }
+
+    private Runnable prepareCancellation(long user, BrokerAccount account, MarketKey key) {
+        var session = policy.prepareCancellation(user, account, key);
+        return () -> {
+            var window = session.get();
+            var now = clock.instant();
+            if (window == null || key.venue() != MarketKey.Venue.KRX || !key.equals(window.key())
+                    || !now.isBefore(window.sessionEnd()) || !fresh(window.sampledAt(), now))
+                throw new OrderBlock(Reason.CANCEL_SESSION_UNAVAILABLE);
+        };
     }
 
     public View draft(KisOrder command) {
@@ -106,13 +120,16 @@ public final class KisLiveActions {
             side = parent.side();
         }
         var key = new MarketKey(symbol, MarketKey.Venue.KRX, command.tradingDay());
+        if (command instanceof Cancel) {
+            prepareCancellation(user, account, key).run();
+            authorize(user, command);
+            return view(journal.draft(user, command, 0, clock.instant(), LiveOrderPreview.NONE));
+        }
         Market market = prepareForCommand(user, account, key, command).get();
-        // Cancels do not use symbol permissions, so recheck the account after the remote reads.
-        if (command instanceof Cancel) authorize(user, command);
-        long risk = command instanceof Cancel ? 0 : limit(command) > 0 ? limit(command) : market.maxPrice();
+        long risk = limit(command) > 0 ? limit(command) : market.maxPrice();
         checkMarket(market, key, command, risk, clock.instant());
         var preview = LiveOrderPreview.NONE;
-        if (includePreview && !(command instanceof Cancel)) {
+        if (includePreview) {
             var balance = reads.executeRead(user, account.id(), new KisReadRequest.Balance());
             authorize(user, command);
             checkMarket(market, key, command, risk, clock.instant());
@@ -131,25 +148,34 @@ public final class KisLiveActions {
             throw new IllegalStateException("Review the order");
         var account = authorize(user, command);
         var key = new MarketKey(draft.symbol(), MarketKey.Venue.KRX, command.tradingDay());
-        checkMarket(prepareForCommand(user, account, key, command).get(), key, command, draft.riskPrice(), clock.instant());
+        var cancelCheck = command instanceof Cancel ? prepareCancellation(user, account, key) : null;
+        if (cancelCheck != null) cancelCheck.run();
+        else checkMarket(prepareForCommand(user, account, key, command).get(), key, command, draft.riskPrice(), clock.instant());
         if (!journal.claim(draft, clock.instant())) throw new IllegalStateException("Order unavailable");
         class Dispatch {
             boolean started;
+            String stage = "PARENT";
             LongConsumer prepare(Entry parent) {
                 authorize(user, command);
                 journal.requireClaim(draft, clock.instant());
                 var sampledAt = requireCapacity(draft, parent, account, key);
-                var preparedMarket = prepareForCommand(user, account, key, command);
+                var preparedMarket = cancelCheck == null ? prepareForCommand(user, account, key, command) : null;
+                stage = "BROKER_CAPACITY_OR_PERMIT";
                 return possible -> {
-                    var market = preparedMarket.get();
+                    stage = "FINAL_AUTHORIZATION";
+                    var market = preparedMarket == null ? null : preparedMarket.get();
                     authorize(user, command);
+                    stage = "PARENT_RECHECK";
                     journal.requireDispatch(draft, clock.instant(), possible);
                     if (principal() != user) throw new SecurityException("Session changed");
                     var now = clock.instant();
                     if (now.isBefore(draft.createdAt()) || !now.isBefore(reviewed.expiresAt()))
                         throw new IllegalStateException("Draft expired");
-                    checkMarket(market, key, command, draft.riskPrice(), now);
+                    stage = "SESSION_RECHECK";
+                    if (cancelCheck != null) cancelCheck.run();
+                    else checkMarket(market, key, command, draft.riskPrice(), now);
                     if (!fresh(sampledAt, now)) throw new IllegalStateException("Stale order capacity");
+                    stage = "HANDOFF";
                     started = true;
                 };
             }
@@ -169,6 +195,8 @@ public final class KisLiveActions {
             journal.record(draft, result);
         } catch (RuntimeException failure) {
             if (!dispatch.started) {
+                if (command instanceof Cancel)
+                    log.warn("KIS cancel blocked stage={} type={}", dispatch.stage, failure.getClass().getSimpleName());
                 journal.blocked(draft);
                 throw failure;
             }
@@ -193,6 +221,8 @@ public final class KisLiveActions {
             if (command instanceof Revise) return started;
             var capacity = new KisOrderCapacity(reads, clock).requireOwnedCapacity(
                     draft.userId(), account.id(), key, draft.riskPrice(), Side.SELL);
+            if (policy.requireExactSell() && capacity.sellableQuantity() != command.quantity())
+                throw new OrderBlock(Reason.ORDER_STATE_CHANGED);
             if (capacity.sellableQuantity() < command.quantity())
                 throw new IllegalStateException("Insufficient sellable shares");
             return capacity.asOf();
@@ -228,8 +258,6 @@ public final class KisLiveActions {
                 || !now.isBefore(market.sessionEnd()) || !market.liveAndFresh() || !fresh(market.quotedAt(), now)
                 || market.lastPrice() <= 0)
             throw new IllegalStateException("Market unavailable");
-        // The original order's remaining quantity and broker's psbl_qty still cap cancellations.
-        if (command instanceof Cancel) return;
         if (!market.allowed() || command.quantity() > market.maxQuantity())
             throw new IllegalStateException("Market unavailable");
         if (market.minPrice() <= 0 || risk < market.minPrice() || risk > market.maxPrice()

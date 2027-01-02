@@ -1,5 +1,7 @@
 # 한투 실전계좌 연결과 읽기 전용 조회
 
+[최초 연결과 실패 복구·과거 거래 선택·삭제 확인](account-privacy.md)을 함께 적용한다. `local,google`에서 계좌 해제와 앱키 삭제는 같은 동작이다.
+
 [12월 26일 설계 변경](https://app.notion.com/p/441c061d385081d1a470f7933b9b00e1)에 따라 본인 실전계좌의 조회만 지원한다. 계좌 API, 인증 클라이언트와 갱신 작업은 `local`에서만 등록하며 `prod` 또는 `demo`가 함께 활성화되면 꺼진다.
 
 - 환경은 `REAL`로 고정한다. 기존 `MOCK` 요청은 400으로 거부한다. V2의 `is_mock` 컬럼은 유지하고 기존 모의 행과 암호문은 변환하거나 삭제하지 않는다. 목록·중복 확인·조회·갱신·해제에는 활성 실전계좌만 사용한다.
@@ -46,11 +48,20 @@ java scripts/SetupKisKeys.java
 | POST `/api/accounts` | 201 또는 200 | 토큰과 전체 잔고 조회를 검증한다. 같은 계좌를 다시 연결하면 ID를 유지하고 인증 정보를 갱신한다. |
 | GET `/api/accounts` | 200 | 본인 활성 실전계좌 목록을 반환한다. 없으면 `{"data":[]}`이다. |
 | GET `/api/accounts/{accountId}/balance` | 200 | 예수금, D+2 추정 예수금, 총자산과 종목별 평가금액·비중을 조회한다. |
+| GET `/api/accounts/{accountId}/asset-snapshots?from=2026-12-01&to=2026-12-28` | 200 | [장마감 계좌 요약](#장마감-스냅샷-조회)을 거래일 오름차순으로 조회한다. |
+| GET `/api/accounts/{accountId}/asset-snapshots/2026-12-28` | 200 | 해당 거래일의 계좌 요약과 보유 종목을 조회한다. |
 | GET `/api/accounts/{accountId}/holdings/screen` | 200 | [보유 종목 조건검색](holding-screen.md)으로 시가총액·등락률·거래대금 조건에 맞는 종목과 시세 시각을 조회한다. |
 | GET `/api/accounts/{accountId}/target-average` | 200 | [목표 평단](#목표-평단-계산)에 필요한 최소 추가 매수 수량과 금액을 계산한다. |
 | GET `/api/accounts/{accountId}/portfolio` | 200 | [포트폴리오](portfolio.md)의 총자산 대비 종목·업종·현금 비중을 조회한다. |
 | POST `/api/accounts/{accountId}/portfolio/simulations` | 200 | [추가 매수 가정](portfolio.md#추가-매수-가정)별로 한 번 읽은 잔고에서 출발해 비중 변화를 비교한다. 주문과 이력을 생성하지 않는다. |
 | GET `/api/accounts/{accountId}/orders/today` | 200 | 한국 시간으로 오늘의 국내주식 주문과 누적 체결 내역을 조회한다. |
+| GET `/api/accounts/{accountId}/orders?from=2026-12-01&to=2026-12-28` | 200 | [기간별 주문](trading-history.md)과 누적 체결. 종목·매매 방향·주문 상태 필터를 지원한다. |
+| GET `/api/accounts/{accountId}/trade-profits?from=2026-12-01&to=2026-12-28` | 200 | [매매 내역과 실현손익](trading-history.md). 매매일·종목별 내역과 일별·종목별·기간 합계를 반환한다. |
+| GET `/api/accounts/{accountId}/asset-changes?from=2026-12-01&to=2026-12-28` | 200 | [계좌 변동](#계좌-변동). 전 거래일 대비 총자산 차액, 평가손익 변화, 매매 및 입출금을 구분한다. |
+| GET `/api/accounts/{accountId}/performance-reports?from=2026-12-29&to=2026-12-30` | 200 | [성과 리포트](performance-reports.md). 실현 수익률, 종목별 손익 기여도, 매도 원가·비용 검증, 일별 잔고와 회원 한도 기록을 반환한다. |
+| GET `/api/accounts/{accountId}/loss-limit` | 200 | [계좌별 하루 손실 한도](#계좌별-하루-손실-한도)와 상향 예약, 오늘의 최종·최대 사용률을 조회한다. |
+| PUT `/api/accounts/{accountId}/loss-limit` | 200 | 하루 손실 한도를 최초 설정하거나 변경한다. 세션의 `X-CSRF-TOKEN`이 필요하다. |
+| GET `/api/accounts/{accountId}/loss-limit/history?beforeVersion=12` | 200 | 변경 이력을 최신 요청부터 10개씩 조회한다. 첫 페이지는 커서를 생략한다. |
 | GET `/api/accounts/{accountId}/order-capacity?symbol=005930` | 200 | 매수 가능 금액·수량과 매도 가능 수량을 조회한다. 추가 쿼리 `limitPriceKrw`는 선택이다. |
 
 가상 연결 요청과 성공 응답 예시다. 계좌번호와 상품코드는 문자열로 전달한다. HTS ID는 형식만 검사한다.
@@ -86,6 +97,43 @@ java scripts/SetupKisKeys.java
 
 ```json
 {"data":{"accountId":42,"environment":"REAL","fetchedAt":"2026-12-25T06:30:00Z","depositKrw":1250000,"d2EstimatedDepositKrw":1200000,"totalAssetsKrw":1935000,"netAssetsKrw":1935000,"totalPurchaseAmountKrw":700000,"holdingsValueKrw":735000,"evaluationPnlKrw":35000,"holdings":[{"symbol":"005930","name":"삼성전자","quantity":10,"averagePriceKrw":70000,"purchaseAmountKrw":700000,"currentPriceKrw":73500,"dayChangePct":-0.4,"evaluationPnlKrw":35000,"returnPct":5.0,"evaluationAmountKrw":735000,"weightPct":37.98}]}}
+```
+
+### 장마감 스냅샷 조회
+
+본인의 연결된 한투 실전계좌에서 [장마감 자동 저장](#장마감-자동-저장)으로 남긴 기록만 조회한다. 자동 저장 설정과 무관하게 조회할 수 있으며, 누락된 날짜에 한투를 호출하거나 현재 잔고로 값을 채우지 않는다.
+
+- 목록의 `from`과 `to`는 필수다. 한국 날짜(`YYYY-MM-DD`) 기준 오늘까지 양끝 포함 최대 366일이다. `data`에는 `accountId`, `environment`(`REAL`), `from`, `to`, `snapshots`가 있다. 저장된 날만 오름차순으로 반환하고, 기간 안에 기록이 없으면 `snapshots`는 빈 배열이다.
+- 상세의 `tradingDate`는 한국 거래일이다. `data.summary`는 목록의 한 항목과 같은 구조이며, `data.positions`는 종목코드 오름차순이다. 기록은 있지만 보유 종목이 없으면 200과 빈 배열을 반환한다. 해당 날짜의 계좌 기록 자체가 없으면 404다.
+- 누락된 날짜 파라미터, 잘못된 날짜 형식, 역순·미래·366일 초과 기간은 400이다. 타인·해제·모의계좌는 404다.
+- 금액은 원 단위다. `valuationAt`은 평가 기준 시각, `fetchedAt`은 잔고 조회 완료 시각이다. 시각은 UTC로 반환한다. 순자산·평가 기준 시각·종목 ID가 미확인인 경우 해당 값은 `null`이다. `valuationPriceKrw`는 당시 잔고의 평가단가다.
+- `status`는 계좌 요약과 종목 합계의 대조 결과다. 대조 전(`PENDING`), 일치(`CONFIRMED`), 불일치(`MISMATCH`) 모두 당시 값으로 반환한다.
+
+상세 응답 예시
+
+```json
+{
+  "data": {
+    "accountId": 42,
+    "environment": "REAL",
+    "summary": {
+      "tradingDate": "2026-12-28",
+      "totalAssetsKrw": 1935000, "netAssetsKrw": null,
+      "depositKrw": 1250000, "d2EstimatedDepositKrw": 1200000,
+      "holdingsValueKrw": 735000, "totalPurchaseAmountKrw": 700000,
+      "evaluationPnlKrw": 35000, "status": "CONFIRMED",
+      "valuationAt": null, "fetchedAt": "2026-12-28T06:35:00Z"
+    },
+    "positions": [
+      {
+        "stockId": 17, "symbol": "005930", "quantity": 10,
+        "averagePriceKrw": 70000, "purchaseAmountKrw": 700000,
+        "valuationPriceKrw": 73500, "evaluationAmountKrw": 735000,
+        "evaluationPnlKrw": 35000
+      }
+    ]
+  }
+}
 ```
 
 ### 목표 평단 계산
@@ -141,9 +189,10 @@ java scripts/SetupKisKeys.java
 {"data":{"accountId":42,"environment":"REAL","history":{"date":"2026-12-24","fetchedAt":"2026-12-24T06:30:00Z","orders":[{"orderNo":"00007","orderId":null,"clientOrderId":null,"cancelable":false,"originalOrderNo":null,"orderRole":"ORIGINAL","orderedAt":"2026-12-24T09:30:05+09:00","symbol":"005930","venue":"KRX","name":"삼성전자","side":"BUY","orderType":"지정가","status":"PARTIALLY_FILLED","orderPriceKrw":70000,"quantity":10,"filledQuantity":3,"remainingQuantity":7,"cancelledQuantity":0,"rejectedQuantity":0,"filledAmountKrw":210000,"unfilledAmountKrw":490000}]}}}
 ```
 
-- `data.history.orders[].venue`는 한투의 주문별 `excg_id_dvsn_cd`가 `KRX` 또는 `NXT`일 때 해당 값을 반환한다. 누락·공백·미지원 코드는 `null`로 표시한다. 이 경우 거래소를 추정하지 않는다.
+- `data.history.orders[].venue`는 한투의 주문별 `excg_id_dvsn_cd`가 `KRX`, `NXT` 또는 `SOR`일 때 해당 값을 반환한다. 누락·공백·미지원 코드는 `null`로 표시한다. 이 경우 거래소를 추정하지 않는다.
 - 같은 회원·계좌·거래일의 원장과 지점·주문번호 및 주문 조건을 대조한 행에만 서버 `orderId`와 요청 `clientOrderId`를 제공한다. 외부 주문 등 식별 불가 시 둘 다 `null`이다.
-- `cancelable`은 잔량을 대조할 수 있고 진행 중인 변경 요청이 없는 KRX 원주문에 대한 취소 후보 표시다. 실제 권한과 장 상태는 요청 시 재검증한다. [취소 초안](krx-live-frontend.md)에는 같은 행의 `clientOrderId`와 **`orderNo`**를 사용한다. 행의 `originalOrderNo`는 원주문 자체에서는 비어 있다.
+- `cancelable`은 잔량을 대조할 수 있고 진행 중인 변경 요청이 없는 KRX·NXT·SOR 원주문에 대한 취소 후보 표시다. 실제 권한과 장 상태는 요청 시 재검증한다. [취소 초안](krx-live-frontend.md)에는 같은 행의 `clientOrderId`와 **`orderNo`**를 사용한다. 외부 주문은 `clientOrderId`가 비어 있어도 취소 후보가 될 수 있다. 원주문 행의 `originalOrderNo`는 비어 있다.
+- 원장과 연결되지 않은 주문의 체결·잔량·취소·거절 수량이 모두 0이고 취소 여부도 비어 있으면 취소를 추정하지 않고 `UNKNOWN`으로 표시한다.
 - `orderRole`은 주문 상태와 별개다. 원주문번호가 비었거나 0으로만 이루어지면 `ORIGINAL`, 값이 있으면 `AMEND_OR_CANCEL`이다. 예를 들어 주문 `00008`의 `originalOrderNo`가 `00007`이면 `00007`의 정정·취소 요청으로 표시한다. 두 행의 상태가 모두 취소여도 원주문 수는 한 건이다. 두 행은 모두 보존하며 번호만으로 정정과 취소를 세분하지 않는다.
 - 종목명 `name`과 주문구분명 `orderType`은 없거나 공백이면 `null`이다. 종목 코드, 주문번호, 날짜, 수량 등 필수 값은 계속 검증한다.
 - `unfilledAmountKrw`는 주문단가 × 미체결 잔량이다. 잔량이 없으면 0원, 잔량이 있지만 시장가 등으로 주문단가가 0원이면 `null`이다. 실제 예약 금액과 다를 수 있다. 한투에서 조회한 주문 가능 금액에서 다시 빼지 않는다.
@@ -159,7 +208,7 @@ java scripts/SetupKisKeys.java
 {"data":{"accountId":42,"environment":"REAL","fetchedAt":"2026-12-24T06:30:00Z","symbol":"005930","limitPriceKrw":70000,"buyableAmountKrw":80000,"buyableQuantity":1,"sellableQuantity":3,"limitReference":{"limitPriceKrw":70000,"buyableAmountKrw":140000,"buyableQuantity":2}}}
 ```
 
-최상위 `buyableAmountKrw`와 `buyableQuantity`는 항상 시장가 기준이다. 이 예에서 전량 매수 가능 수량은 1주다. 지정가 기준 2주는 참고값으로만 표시한다. 지정가를 생략하면 `limitPriceKrw`와 `limitReference`는 모두 `null`이다.
+최상위 `buyableAmountKrw`와 `buyableQuantity`는 항상 시장가 기준이다. 이 예에서 시장가 기준은 1주이고, 지정가 기준 참고 수량은 2주다. 수동 지정가 매수 제출 시 두 응답의 현금과 미수 없는 금액, 지정가 기준 수량을 재검증한다. 지정가를 생략하면 `limitPriceKrw`와 `limitReference`는 모두 `null`이다.
 
 ### 오류 응답
 
@@ -167,7 +216,7 @@ java scripts/SetupKisKeys.java
 
 401이면 기존 CSRF 토큰을 버리고 다시 로그인한다. 다른 세션에서 가입을 완료한 뒤 가입 전 세션으로 계좌를 요청할 때도 401이다.
 
-403이면 `code`에 따라 처리한다. `CONSENT_REQUIRED`는 필수 약관 동의, `CSRF_INVALID`는 세션과 CSRF 토큰 확인, `KIS_AUTH_FAILED`는 한투 인증 정보와 접근 권한 확인이 필요하다.
+403이면 `code`에 따라 처리한다. `CONSENT_REQUIRED`는 필수 약관 동의, `CSRF_INVALID`는 세션과 CSRF 토큰 확인, `KIS_AUTH_FAILED`는 한투 인증 정보와 접근 권한 확인이 필요하다. `HISTORY_CONSENT_REQUIRED`는 거래 이력·실현손익·성과 리포트·계좌 변동의 요청 기간이 허용 범위를 벗어났다는 뜻이다. 연결일 이후로 기간을 좁히거나 [과거 거래 동의](account-privacy.md)를 확인한다.
 
 ```json
 {"status":404,"code":"NOT_FOUND","message":"요청한 대상을 찾을 수 없습니다."}
@@ -211,6 +260,8 @@ class QuoteService {
 |---|---|---|
 | `new KisReadRequest.Balance()` | `KisBalanceClient.Balance` | [주식잔고조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_balance/inquire_balance.py) · `TTTC8434R` |
 | `new KisReadRequest.TodayOrders()` | `KisOrderHistory` | [주식일별주문체결조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_daily_ccld/inquire_daily_ccld.py) · `TTTC0081R` |
+| `new KisReadRequest.PeriodOrders(period)` | `List<KisOrderHistory.Entry>` | 국내 주문과 누적 체결 · 최근 `TTTC0081R`, 이전 `CTSC9215R` |
+| `new KisReadRequest.PeriodProfits(period)` | `KisPeriodProfit` | [기간별 매매손익](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_period_trade_profit/inquire_period_trade_profit.py) · `TTTC8715R` |
 | `new KisReadRequest.CurrentPrice(market, "005930")` | `KisReadRequest.Price(market, symbol, currentPriceKrw)` | [주식현재가](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_price/inquire_price.py) · `FHKST01010100` |
 | `new KisReadRequest.DetailedQuote(market, "005930")` | `KisReadRequest.Quote` | [주식현재가 상세 필드](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_price/chk_inquire_price.py) · `FHKST01010100` |
 | `new KisReadRequest.BuyableAmount("005930")` | `BuyingPower(symbol, buyableAmountKrw, buyableQuantity, limitReference)` | [매수가능조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_psbl_order/inquire_psbl_order.py) · `TTTC8908R` |
@@ -322,6 +373,55 @@ sequenceDiagram
 - [KisGateway](../src/main/java/com/stock/api/kis/KisGateway.java)가 [실전 호스트](https://github.com/koreainvestment/open-trading-api/blob/main/kis_devlp.yaml) `https://openapi.koreainvestment.com:9443`와 인증 헤더를 관리한다. 호출자가 URL, 헤더, 거래 ID를 지정할 수 없다. REST 접근 토큰과 WebSocket 접속키는 별개다. 실시간 접속키와 호출량 제어는 민희 담당이다.
 - 조회를 추가할 때는 `KisReadRequest` 안에 결과 타입과 요청 레코드를 선언한다. `KisGateway`에 고정된 GET 경로·거래 ID를 추가하고 `KisReadSession`에서 도메인 값으로 변환한다. HTTP 대역으로 경로, 토큰 재사용, 권한 거부와 오류 처리를 확인한다. 주문 요청을 이 목록에 추가하지 않는다.
 
+## 계좌별 하루 손실 한도
+
+국내주식 실전계좌의 성과 분석에 사용한다. 회원 공통 매수 한도의 `loss_limit_reached`와 별도로 관리한다. 이 설정은 실전 주문의 허용·차단에 관여하지 않는다. 계좌 연결과 같은 세션·필수 동의·소유권 검사를 적용한다. 설정·이력·리포트 요청 자체로는 한투에 접속하지 않는다.
+
+1. GET에서 `data.latestVersion`과 현재 한도 `current`, 상향 예약 `scheduled`를 확인한다. 최초에는 버전 0이며 두 한도 모두 `null`이다.
+2. PUT 본문에 양의 정수 원화 금액과 조회한 최신 버전을 넣는다. 최초 설정의 예는 `{"limitKrw":100000,"expectedVersion":0}`이다. 응답은 GET과 같다. 409가 발생하면 다시 조회해 다른 화면에서 저장한 변경을 확인한다.
+3. `version`은 요청 순서, `changedAt`은 변경 시각, `effectiveAt`은 적용 시작 예정 시각이다. 최초 설정과 하향은 즉시, 현재 적용 금액보다 높은 요청은 한국 시간 다음 날 0시부터 적용한다. 적용 시각이 지난 버전 중 가장 큰 버전이 유효하다.
+4. 예를 들어 현재 10만 원이고 내일 20만 원 예약이 있으면 15만 원으로 바꿔도 내일 적용한다. 10만 원을 선택하면 예약을 취소하고 8만 원을 선택하면 즉시 낮춘다. 마지막 요청과 같은 금액은 버전을 추가하지 않는다.
+5. 이력의 `items`는 대체된 예약을 포함해 보관한다. `nextBeforeVersion`이 있으면 다음 요청의 `beforeVersion`에 넣는다. 해당 버전 미만의 기록만 반환한다.
+
+`today`는 한국 날짜 기준 오늘의 [손실 한도 관측값](performance-reports.md#손실-한도-근접일과-도달일)이다. 관측이 없으면 `null`이다. 한도 변경 뒤 첫 관측 전에는 `today.latest.policyVersion`이 `current.version`과 다를 수 있다. 이때 이전 관측의 잔여액을 새 한도의 잔여액으로 표시하지 않는다.
+
+### 장중 관측
+
+- [환경 변수](runtime.md) `LOSS_LIMIT_OBSERVATION_ENABLED`의 기본값은 `false`다. 과거 매매 이력 수집과 별개로 동작한다. `local`에서 명시적으로 켜고 `prod`, `demo`, `order-mock`, `mock-orders`가 모두 꺼져 있어야 한다.
+- [등록한 정규장 시간표](../src/main/resources/krx-regular-sessions.properties)에 있는 날만 개장부터 폐장 5분 뒤까지 5분 간격으로 확인한다. 시간표에 없는 날짜에는 동작하지 않는다. 유효한 한도가 있는 활성 실전계좌마다 개인 인증으로 당일 주문과 매매손익을 조회한다. 페이지가 여러 개면 추가 호출이 발생한다.
+- 조회 중 날짜 또는 적용 버전이 바뀌거나 계좌가 해제되면 해당 관측을 저장하지 않는다. 조회 실패나 자료 불일치는 다음 주기에 재시도한다. 한 계좌의 실패로 다른 계좌의 수집을 중단하지 않는다. 누락된 시각의 기록을 사후에 생성하지 않는다.
+
+## 계좌 변동
+
+`GET /api/accounts/{accountId}/asset-changes?from=2026-12-28&to=2026-12-30`
+
+한국 날짜 양끝 포함 최대 366일, 오늘까지 조회한다. 로그인과 필수 동의가 필요하며 본인의 연결된 한투 실전계좌만 조회할 수 있다. 잘못된 기간은 400, 타인·모의·해제 계좌는 404다. 한투 호출이나 저장 작업을 일으키지 않는다.
+
+`data`는 `accountId`, `environment`(`REAL`), `from`, `to`, `changes`를 담는다. 기록이 없는 기간은 빈 배열이다. `changes`에는 스냅샷이 있는 날만 오름차순으로 들어간다. 조회 시작일 직전 기록은 계산에만 사용한다.
+
+| 일별 필드 | 의미 |
+| --- | --- |
+| `tradingDate`, `fetchedAt`, `snapshotStatus`, `totalAssetsKrw` | 거래일, 잔고 조회 완료 시각, 종목 합계 대조 상태, 총자산 |
+| `comparisonStatus` | `AVAILABLE`은 직전 거래일 기록 있음, `NO_PREVIOUS_SNAPSHOT`은 과거 기록 없음, `SNAPSHOT_GAP`은 직전 거래일인지 확인 불가 |
+| `previousTradingDate`, `previousSnapshotStatus`, `previousTotalAssetsKrw` | 비교한 거래일과 대조 상태, 이전 총자산. 비교 불가 시 모두 null |
+| `totalAssetsChangeKrw`, `evaluationPnlChangeKrw` | 총자산과 평가손익 각각의 당일 값에서 직전 거래일 값을 뺀 금액. 비교 불가 시 null |
+| `orderFills` | 해당 날짜의 매수·매도 체결 수량과 대금. 잔량 취소 주문도 실제 체결분만 합산한다. 체결 행이 없으면 null |
+| `trades` | 같은 날짜의 [증권사 매매손익 합계](trading-history.md#실현손익과-거래-금액). 주문 체결 대금과 중복 합산하지 않는다. |
+| `tradeStatus` | `UNCOLLECTED`는 미수집, `NO_TRADES`는 수집 완료 후 거래 없음, `INCOMPLETE`는 매도 손익 누락 또는 주문 체결과 손익 자료 불일치, `REPORTED`는 증권사 매매손익 집계 |
+| `cashFlow` | 두 잔고 조회 완료 시각 사이의 외부 입금(`depositsKrw`), 출금(`withdrawalsKrw`), 순입금(`netFlowKrw`). 확인된 0건은 `VERIFIED`와 0원, 근거 부족은 `UNVERIFIED`와 금액 세 개 모두 null |
+| `changeExcludingCashFlowKrw` | 총자산 차액 − 순입금. 비교 불가 또는 입출금 미확인 시 null |
+| `unexplainedChangeKrw` | 입출금 제외 변동액 − 평가손익 변화 − 실현손익. 계산 자료가 부족하거나 매매 자료가 불일치하면 null |
+
+예를 들어 총자산이 82,000원 늘고 입금 100,000원, 출금 30,000원이 확인되면 순입금은 70,000원이고 입출금 제외 변동은 12,000원이다. 평가손익이 5,000원 늘고 실현손익이 7,000원이면 잔차는 0원이다. 입출금을 확인할 수 없다면 총자산 차액 82,000원은 그대로 제공하고 입출금 제외 변동과 잔차를 비워 둔다.
+
+- 직전 거래일은 등록된 KRX 시간표를 사용한다. 시간표 밖에서는 주말만 건너뛴 인접 평일을 비교하며 그 외 공백은 미확인으로 둔다. 누락일에 현재 잔고를 채우지 않는다.
+- 매매는 해당 거래일의 최신 수집 버전 기준이다. 장마감 이후 체결, 배당, 이자, 결제 시차 등으로 잔차가 생길 수 있다. 잔차를 입출금으로 추정하지 않는다. 평가손익 변화에는 매도로 사라진 미실현손익도 반영된다. 매매대금을 수익으로 더하거나 증권사 실현손익에서 비용을 다시 빼지 않는다.
+- [입출금 자료](database.md#계좌-입출금-명세)는 별도 수집기가 확인한 구간만 사용한다. 이 버전은 내부 저장 경로만 제공하며 실전 입출금 자동 수집은 연결되어 있지 않다. 따라서 기존 잔고와 매매 이력만 있는 계좌의 입출금은 미확인으로 표시된다.
+
+## 기간별 매매 내역 보관
+
+[매매 이력 수집](trading-history.md#과거-매매-이력-자동-저장)과 잔고 저장은 별도 설정이다. 기간별 주문과 매매손익의 `source`는 요청한 모든 날짜가 저장되어 있으면 `STORED`, 한투 직접 조회면 `BROKER`다. 두 경로 모두 연결된 본인 계좌에서만 사용할 수 있다.
+
 ## 장마감 자동 저장
 
 `local`에서 `ASSET_SNAPSHOT_ENABLED=true`로 실행할 때만 [예약 작업](../src/main/java/com/stock/api/account/AssetSnapshotJob.java)이 동작한다. 기본값은 `false`이고 `prod`, `demo`, `order-mock`, `mock-orders` 중 하나라도 활성화하면 실행하지 않는다. 켜면 로그인 세션 없이도 실제 한투 조회가 발생한다.
@@ -341,7 +441,7 @@ sequenceDiagram
 - 재연결하면 같은 회원·계좌번호·상품코드의 기존 `account_ref`로 새 인증 정보를 암호화한다. DB 커밋 후 이전 토큰을 캐시에서 지우고 검증에 쓴 토큰을 등록한다. 새 키 검증이나 저장이 실패하면 기존 인증 정보를 유지한다.
 
 - AES-256-GCM으로 앱키·시크릿·계좌번호·상품코드·HTS ID를 함께 암호화한다. 매번 12바이트 nonce를 생성하고 128비트 인증 태그를 암호문과 함께 저장한다. 회원 ID, 증권사, 환경, 계좌 UUID, 키 버전을 추가 인증 데이터로 사용한다. [Java Cipher 규격](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/javax/crypto/Cipher.html)과 [OWASP 키 관리 지침](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html)을 참고한다.
-- 중복 확인은 별도 키로 회원·증권사·환경·계좌번호·상품코드의 HMAC-SHA-256을 계산한다. 외부 검증 후 회원 행을 잠가 동시 등록을 직렬화한다. 연결 해제는 내부 서비스에서 인증 정보 삭제와 캐시 무효화까지 처리한다. 공개 해제 API와 예약·감시 중단은 후속 연동 대상이다.
+- 중복 확인은 별도 키로 회원·증권사·환경·계좌번호·상품코드의 HMAC-SHA-256을 계산한다. 외부 검증 후 회원 행을 잠가 동시 등록을 직렬화한다. 사용자 해제 요청은 해당 계좌의 서비스 기록까지 한 트랜잭션에서 삭제하고 커밋 후 토큰 캐시와 체결 구독을 정리한다.
 - 시세와 개장일 조회는 `KisServerQuotes`가 별도로 관리하는 서버 토큰을 사용한다.
 - 개인 계좌 접근 토큰은 단일 서버 메모리에만 둔다. 회원·환경·계좌번호·상품코드·앱키·시크릿으로 만든 HMAC 참조를 캐시 키로 사용한다. 같은 계좌의 잔고·매매 가능량 조회는 토큰과 갱신 잠금을 공유한다. [한투 인증 응답](https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/kis_auth.py)의 만료 시각을 한국 시간으로 읽는다. 재시작 후 첫 조회에서 다시 발급한다. 30초 간격으로 캐시를 검사해 만료 5분 전부터 갱신한다. 갱신 중 일시 장애가 발생하면 아직 유효한 토큰만 재사용한다.
 - 한투 조회가 무효 토큰(`EGW00121`) 또는 만료 토큰(`EGW00123`)을 반환하면 해당 토큰을 제거하고 한 번만 재시도한다. 공통 조회는 소유권 확인부터, 연속 조회는 첫 페이지부터 다시 시작한다. 두 코드가 번갈아 와도 총 재시도 횟수는 한 번이며 두 번째 거부는 502다. 발급 요청 자체의 거부, 시간 초과, 일반 인증 실패는 자동 재시도하지 않는다. 호출 제한은 503으로 전달한다.

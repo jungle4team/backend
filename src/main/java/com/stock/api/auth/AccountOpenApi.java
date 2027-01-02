@@ -4,6 +4,10 @@ import io.swagger.v3.oas.models.Operation;
 import io.swagger.v3.oas.models.media.Content;
 import io.swagger.v3.oas.models.media.MediaType;
 import io.swagger.v3.oas.models.media.Schema;
+import io.swagger.v3.oas.models.media.IntegerSchema;
+import io.swagger.v3.oas.models.media.StringSchema;
+import io.swagger.v3.oas.models.parameters.HeaderParameter;
+import io.swagger.v3.oas.models.parameters.PathParameter;
 import io.swagger.v3.oas.models.responses.ApiResponse;
 import org.springdoc.core.customizers.OpenApiCustomizer;
 import org.springframework.context.annotation.Bean;
@@ -16,6 +20,45 @@ class AccountOpenApi {
     @Bean
     OpenApiCustomizer accountResponses() {
         return api -> {
+            api.getPaths().forEach((name, path) -> {
+                if (!name.startsWith("/api/accounts/{accountId}/purchases")
+                        && !name.startsWith("/api/accounts/{accountId}/buy-reasons")) return;
+                for (var op : path.readOperations()) {
+                    protectedOperation(op);
+                    if (op.getParameters() == null || op.getParameters().stream()
+                            .noneMatch(p -> "accountId".equals(p.getName()))) {
+                        op.addParametersItem(new PathParameter().name("accountId").required(true)
+                                .schema(new IntegerSchema().format("int64")));
+                    }
+                    error(op, "400", "입력값, 조회 범위, 버전 또는 식별자 형식 오류");
+                    error(op, "404", "본인 활성 계좌, 대상 매수 또는 매수 이유를 찾을 수 없음");
+                    if (!name.endsWith("/purchases")) {
+                        error(op, "409", "체결 미확정, 중복 작성 또는 최신 버전과 불일치");
+                    }
+                    if (op != path.getGet()) {
+                        op.addParametersItem(new HeaderParameter().name("X-CSRF-TOKEN").required(true)
+                                .schema(new StringSchema()));
+                        error(op, "403", "CONSENT_REQUIRED 또는 CSRF_INVALID");
+                    }
+                }
+            });
+            for (String route : new String[]{"/api/auth/privacy", "/api/auth/consents/{kind}",
+                    "/api/accounts/{accountId}/history-consent", "/api/accounts/{accountId}",
+                    "/api/accounts/{accountId}/credentials", "/api/auth/me"}) {
+                var path = api.getPaths().get(route);
+                if (path == null) continue;
+                if (route.equals("/api/auth/privacy")) protectedOperation(path.getGet());
+                for (Operation operation : new Operation[]{path.getPut(), path.getDelete()}) {
+                    if (operation == null) continue;
+                    protectedOperation(operation);
+                    error(operation, "400", "항목·계좌 형식 오류 또는 삭제 확인 값 누락·불일치");
+                    error(operation, "403", "CONSENT_REQUIRED 또는 CSRF_INVALID");
+                    if (route.startsWith("/api/accounts/")) error(operation, "404", "본인의 활성 실전계좌를 찾을 수 없음");
+                    if (route.endsWith("me") || route.endsWith("{accountId}") || route.endsWith("credentials")) {
+                        error(operation, "409", "주문 전송 중입니다. 접수 상태를 확인한 뒤 다시 요청하세요.");
+                    }
+                }
+            }
             var watchlists = api.getPaths().get("/api/watchlists");
             if (watchlists != null && watchlists.getGet() != null) protectedOperation(watchlists.getGet());
             var item = api.getPaths().get("/api/watchlists/{stockId}");
@@ -26,6 +69,27 @@ class AccountOpenApi {
                     error(operation, "403", "CONSENT_REQUIRED 또는 CSRF_INVALID");
                 }
                 if (item.getPut() != null) error(item.getPut(), "404", "활성 종목을 찾을 수 없음");
+            }
+            for (String suffix : new String[]{"asset-changes", "performance-reports"}) {
+                var stored = api.getPaths().get("/api/accounts/{accountId}/" + suffix);
+                if (stored == null || stored.getGet() == null) continue;
+                protectedOperation(stored.getGet());
+                error(stored.getGet(), "403", "CONSENT_REQUIRED 또는 HISTORY_CONSENT_REQUIRED");
+                error(stored.getGet(), "400", "잘못된 계좌 ID 형식 또는 날짜 누락·형식 오류·미래·역순·366일 초과");
+                error(stored.getGet(), "404", "본인의 활성 실전계좌를 찾을 수 없음");
+            }
+            for (String suffix : new String[]{"loss-limit", "loss-limit/history"}) {
+                var limit = api.getPaths().get("/api/accounts/{accountId}/" + suffix);
+                if (limit == null) continue;
+                for (var op : limit.readOperations()) {
+                    protectedOperation(op);
+                    error(op, "400", "잘못된 계좌 ID, 한도 금액 또는 버전");
+                    error(op, "404", "본인의 활성 실전계좌를 찾을 수 없음");
+                }
+                if (limit.getPut() != null) {
+                    error(limit.getPut(), "403", "CONSENT_REQUIRED 또는 CSRF_INVALID");
+                    error(limit.getPut(), "409", "최종 요청 버전이 달라짐. 다시 조회한 후 변경");
+                }
             }
             var trading = api.getPaths().get("/api/trading/status");
             if (trading != null && trading.getGet() != null) {
@@ -79,14 +143,32 @@ class AccountOpenApi {
                 error(connect, "400", "입력 형식 또는 필수 값 오류 (environment는 REAL만 허용)");
                 error(connect, "403", "CONSENT_REQUIRED, CSRF_INVALID 또는 KIS_AUTH_FAILED");
             }
-            for (String suffix : new String[]{"balance", "orders/today", "order-capacity"}) {
+            for (String suffix : new String[]{"balance", "orders/today", "orders", "trade-profits", "order-capacity"}) {
                 var path = api.getPaths().get("/api/accounts/{accountId}/" + suffix);
                 if (path == null || path.getGet() == null) continue;
                 Operation get = path.getGet();
                 upstream(get);
-                error(get, "400", "order-capacity".equals(suffix)
-                        ? "잘못된 계좌 ID, 종목 코드 또는 지정가" : "잘못된 계좌 ID 형식");
+                if (suffix.equals("orders") || suffix.equals("trade-profits")) {
+                    error(get, "403", "CONSENT_REQUIRED, HISTORY_CONSENT_REQUIRED 또는 KIS_AUTH_FAILED");
+                }
+                error(get, "400", switch (suffix) {
+                    case "order-capacity" -> "잘못된 계좌 ID, 종목 코드 또는 지정가";
+                    case "orders" -> "잘못된 계좌 ID, 조회 기간, 종목 코드, 매매 방향 또는 주문 상태";
+                    case "trade-profits" -> "잘못된 계좌 ID, 조회 기간 또는 종목 코드";
+                    default -> "잘못된 계좌 ID 형식";
+                });
                 error(get, "404", "본인의 활성 실전계좌를 찾을 수 없음");
+            }
+            for (String suffix : new String[]{"asset-snapshots", "asset-snapshots/{tradingDate}"}) {
+                var path = api.getPaths().get("/api/accounts/{accountId}/" + suffix);
+                if (path == null || path.getGet() == null) continue;
+                Operation get = path.getGet();
+                protectedOperation(get);
+                boolean list = suffix.equals("asset-snapshots");
+                error(get, "400", list ? "잘못된 계좌 ID 형식, 날짜 누락·형식 오류, 미래·역순·366일 초과 기간"
+                        : "잘못된 계좌 ID·날짜 형식 또는 미래 거래일");
+                error(get, "404", list ? "본인의 활성 실전계좌를 찾을 수 없음"
+                        : "본인의 활성 실전계좌 또는 해당 거래일 기록을 찾을 수 없음");
             }
         };
     }

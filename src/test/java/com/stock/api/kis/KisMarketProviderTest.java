@@ -1396,6 +1396,34 @@ class KisMarketProviderTest {
         peers.getLast().onText(sockets.getLast(), frame, true);
     }
 
+    @Test void incompleteDailyDoesNotErasePrivateAckAndNoticeCanRestoreCoverage() throws Exception {
+        var session = session(42);
+        var missing = new com.stock.api.order.execution.KisExecutions.Id(session.scope(),"00012","0000000007");
+        when(session.refresh()).thenReturn(new com.stock.api.order.execution.ExecutionRecovery.Report(
+                java.util.Map.of(), java.util.Set.of(missing)));
+        when(session.onNotice(any())).thenReturn(new com.stock.api.order.execution.ExecutionRecovery.Report(
+                java.util.Map.of(), java.util.Set.of()));
+        feed.bindExecutions(CREDENTIALS, session, () -> true);
+        feed.tick();
+        feed.tick();
+        assertEquals(ExecutionFeedStatus.Phase.CONNECTING, feed.executionSnapshot().phase());
+        receive(noticeAck("testHts", KEY));
+        for (int i=0; i<100 && feed.executionSnapshot().reconciliation()==ExecutionFeedStatus.Rest.NOT_CHECKED; i++)
+            Thread.sleep(20);
+        assertTrue(feed.executionFeedConnected());
+        assertEquals(ExecutionFeedStatus.Rest.INCOMPLETE, feed.executionSnapshot().reconciliation());
+        assertNull(feed.executionSnapshot().lastNoticeAt());
+        receive(encrypted(KEY,"001","test" + "^0".repeat(25)));
+        for (int i=0; i<100 && feed.executionSnapshot().reconciliation()!=ExecutionFeedStatus.Rest.COMPLETE; i++)
+            Thread.sleep(20);
+        var snapshot = feed.executionSnapshot();
+        assertEquals(ExecutionFeedStatus.Rest.COMPLETE, snapshot.reconciliation());
+        assertEquals(clock.instant(), snapshot.lastNoticeAt());
+        assertTrue(snapshot.connected());
+        ms.addAndGet(100_000);
+        assertFalse(feed.executionSnapshot().connected());
+    }
+
     private String noticeAck(String hts, String key) {
         return """
                 {"header":{"tr_id":"H0STCNI0","tr_key":"%s","encrypt":"Y"},
@@ -1477,6 +1505,11 @@ class KisMarketProviderTest {
 
     @Test void rejectedPrivateAckDoesNotBlockQuotesOrRecoveryAndLateKeysCannotCrossConnections() throws Exception {
         var session = session(42);
+        var release = new CompletableFuture<Void>();
+        when(session.refresh()).thenAnswer(call -> {
+            release.get(5, TimeUnit.SECONDS);
+            return new com.stock.api.order.execution.ExecutionRecovery.Report(Map.of(), Set.of());
+        });
         var active = new AtomicBoolean(true);
         feed.bindExecutions(CREDENTIALS, session, active::get);
         feed.acquire(TRADES);
@@ -1491,9 +1524,20 @@ class KisMarketProviderTest {
         ack("005930", true);
         verify(session, timeout(2000)).refresh();
         ms.addAndGet(30_000);
-        feed.tick();
-        assertTrue(sent.remove().contains("H0STCNI0"));
-        verify(session, timeout(2000).atLeast(2)).refresh();
+        // A retry can fall between refresh() entry and the worker clearing its busy flag.
+        try {
+            feed.tick();
+            assertTrue(sent.remove().contains("H0STCNI0"));
+            verify(session, times(1)).refresh();
+        } finally {
+            release.complete(null);
+        }
+        // Continue scheduler ticks without advancing another recovery interval.
+        org.awaitility.Awaitility.await().pollInSameThread().pollInterval(Duration.ofMillis(10))
+                .atMost(Duration.ofSeconds(2)).untilAsserted(() -> {
+                    feed.tick();
+                    verify(session, times(2)).refresh();
+                });
         receive(noticeAck("testHts", KEY));
         var oldPeer = peers.getLast();
         var oldSocket = sockets.getLast();

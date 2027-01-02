@@ -8,12 +8,14 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
 @Profile("local & !prod & !demo")
 public class BrokerAccountService {
     public record ConnectionsChanged(long userId) {}
+    record AccountRemoved(long accountId) {}
     public record Summary(long accountId, String broker, String environment, String status) {
         static Summary connected(long id) { return new Summary(id, "KIS", KisCredentials.REAL, "CONNECTED"); }
     }
@@ -40,9 +42,19 @@ public class BrokerAccountService {
     }
 
     Connection connect(long userId, KisCredentials input) {
+        return connect(userId, input, false);
+    }
+
+    Connection connect(long userId, KisCredentials input, boolean importPastYear) {
         // 외부 호출 도중에는 DB 트랜잭션이나 회원 잠금을 잡지 않는다.
         return client.verifyAndConnect(userId, input, () -> tx.execute(status -> {
             var result = save(userId, input);
+            if (importPastYear) {
+                jdbc.update("""
+                        UPDATE broker_accounts SET history_consent_at = now()
+                        WHERE id = ? AND user_id = ? AND history_consent_at IS NULL
+                        """, result.accountId(), userId);
+            }
             events.publishEvent(new ConnectionsChanged(userId));
             return result;
         }));
@@ -86,7 +98,7 @@ public class BrokerAccountService {
         return new Connection(true, id);
     }
 
-    private void updateConnectionTime(long userId) {
+    void updateConnectionTime(long userId) {
         jdbc.update("""
                 UPDATE users SET kis_connected_at = (
                     SELECT min(created_at) FROM broker_accounts
@@ -115,6 +127,7 @@ public class BrokerAccountService {
         tokens.refresh(accountId, account.owner(), account.sealed());
     }
 
+    // Technical suspension for recovery. A user-requested deletion also erases the ledger in PrivacyService.
     void disconnect(long userId, long accountId) {
         tx.executeWithoutResult(status -> {
             jdbc.queryForList("SELECT id FROM users WHERE id = ? FOR UPDATE", Long.class, userId);
@@ -126,7 +139,12 @@ public class BrokerAccountService {
             jdbc.update("DELETE FROM broker_account_credentials WHERE broker_account_id = ?", accountId);
             updateConnectionTime(userId);
             events.publishEvent(new ConnectionsChanged(userId));
+            events.publishEvent(new AccountRemoved(accountId));
         });
-        tokens.evict(accountId);
+    }
+
+    @TransactionalEventListener
+    public void removed(AccountRemoved event) {
+        tokens.evict(event.accountId());
     }
 }

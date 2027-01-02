@@ -2,6 +2,8 @@ package com.stock.api.kis;
 
 import static com.stock.api.kis.KisGateway.*;
 
+import com.stock.api.order.execution.VerifiedCancellations;
+import org.springframework.jdbc.core.JdbcTemplate;
 import com.stock.api.kis.KisBalanceClient.Balance;
 import com.stock.api.kis.KisBalanceClient.Holding;
 import com.stock.api.kis.KisReadRequest.BuyingPower;
@@ -16,6 +18,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.*;
+import java.util.function.Consumer;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.JsonNode;
@@ -26,8 +29,16 @@ final class KisReadSession {
     private final KisGateway gateway;
     private final KisCredentials input;
     private final Token token;
+    private final JdbcTemplate db;
+    private final long accountId;
 
     KisReadSession(KisGateway gateway, KisCredentials input, Token token) {
+        this(gateway, input, token, null, 0);
+    }
+
+    KisReadSession(KisGateway gateway, KisCredentials input, Token token, JdbcTemplate db, long accountId) {
+        this.db = db;
+        this.accountId = accountId;
         this.gateway = gateway;
         this.input = input;
         this.token = token;
@@ -212,42 +223,111 @@ final class KisReadSession {
         return gateway.dailyOrders(input, token, day, fk, nk, next);
     }
 
-    KisTradeProfit tradeProfit(LocalDate date, String symbol) {
+    @FunctionalInterface
+    private interface PageReader {
+        Page read(String fk, String nk, boolean next);
+    }
+
+    // The two order TRs have independent cursors. Never return a partially read period.
+    private JsonNode readPeriod(PageReader reader, Consumer<JsonNode> accept) {
         var cursors = new HashSet<Cursor>();
-        var trades = new ArrayList<KisTradeProfit.Row>();
         Cursor cursor = new Cursor("", "");
         for (int page = 0; page < 100; page++) {
-            var result = gateway.tradeProfit(input, token, date, symbol, cursor.fk(), cursor.nk(), page > 0);
+            Page result = reader.read(cursor.fk(), cursor.nk(), page > 0);
             var rows = result.body().path("output1");
             if (!rows.isArray() || (page > 0 && rows.isEmpty())) throw invalid();
-            for (var row : rows) trades.add(KisTradeProfit.parse(row, date, symbol));
+            rows.forEach(accept);
             cursor = nextCursor(result, cursors);
-            if (cursor == null) {
-                var totals = page == 0 && trades.size() == 1
-                        ? KisTradeProfit.totals(result.body().path("output2"), trades.getFirst()) : null;
-                return new KisTradeProfit(date, symbol, trades, totals);
-            }
+            // A page total has no guaranteed scope across multiple pages.
+            if (cursor == null) return page == 0 ? result.body().path("output2") : null;
             if (rows.isEmpty() || cursor.fk().length() > 100 || cursor.nk().length() > 100) throw invalid();
         }
         throw invalid();
     }
 
+    List<KisOrderHistory.Entry> periodOrders(KisReadRequest.TradingPeriod period) {
+        var orders = new ArrayList<KisOrderHistory.Entry>();
+        if (!period.to.isBefore(period.recentFrom)) {
+            LocalDate start = period.from.isBefore(period.recentFrom) ? period.recentFrom : period.from;
+            orderRange(period, start, period.to, false, orders);
+        }
+        if (period.from.isBefore(period.recentFrom)) {
+            LocalDate end = period.to.isBefore(period.recentFrom) ? period.to : period.recentFrom.minusDays(1);
+            orderRange(period, period.from, end, true, orders);
+        }
+        orders.sort(Comparator.comparing(KisOrderHistory.Entry::orderedAt).reversed()
+                .thenComparing(KisOrderHistory.Entry::orderNo));
+        return List.copyOf(orders);
+    }
+
+    private void orderRange(KisReadRequest.TradingPeriod period, LocalDate from, LocalDate to,
+                            boolean archived, List<KisOrderHistory.Entry> orders) {
+        var daily = new LinkedHashMap<LocalDate, List<JsonNode>>();
+        readPeriod((fk, nk, next) -> gateway.periodOrders(input, token, from, to, period.symbol,
+                archived, fk, nk, next), row -> {
+            var day = periodDay(row, "ord_dt", from, to, period.symbol);
+            daily.computeIfAbsent(day, ignored -> new ArrayList<>()).add(row);
+        });
+        // 원주문과 취소가 다른 페이지에 올 수 있다. 주문번호는 날짜와 지점별로 구분한다.
+        record Receipt(String branch, String number) {}
+        daily.forEach((day, rows) -> {
+            var cancellations = VerifiedCancellations.resolve(db, accountId, day, rows);
+            var seen = new HashSet<Receipt>();
+            for (var row : rows) {
+                var order = KisOrderHistory.parse(row, day, cancellations);
+                if (!seen.add(new Receipt(order.branch(), order.orderNo()))) throw invalid();
+                orders.add(order);
+            }
+        });
+    }
+
+    KisPeriodProfit periodProfits(KisReadRequest.TradingPeriod period) {
+        var trades = new ArrayList<KisPeriodProfit.Trade>();
+        var summary = readPeriod((fk, nk, next) -> gateway.tradeProfit(input, token, period.from, period.to,
+                period.symbol, fk, nk, next), row -> {
+            var day = periodDay(row, "trad_dt", period.from, period.to, period.symbol);
+            trades.add(KisPeriodProfit.parse(row, day));
+        });
+        return KisPeriodProfit.summarize(trades, summary);
+    }
+
+    private static LocalDate periodDay(JsonNode row, String field, LocalDate from, LocalDate to, String symbol) {
+        var day = quoteDate(row, field);
+        var code = required(row, "pdno");
+        if (day == null || day.isBefore(from) || day.isAfter(to) || !code.matches("[0-9A-Z]{6}")
+                || (!symbol.isEmpty() && !symbol.equals(code))) throw invalid();
+        return day;
+    }
+
+    KisTradeProfit tradeProfit(LocalDate date, String symbol) {
+        var trades = new ArrayList<KisTradeProfit.Row>();
+        var summary = readPeriod((fk, nk, next) -> gateway.tradeProfit(input, token, date, symbol, fk, nk, next),
+                row -> trades.add(KisTradeProfit.parse(row, date, symbol)));
+        var totals = summary != null && trades.size() == 1
+                ? KisTradeProfit.totals(summary, trades.getFirst()) : null;
+        return new KisTradeProfit(date, symbol, trades, totals);
+    }
+
     KisOrderHistory dailyOrders(LocalDate date) {
         var cursors = new HashSet<Cursor>();
-        var orders = new ArrayList<KisOrderHistory.Entry>();
-        var seen = new HashSet<String>();
+        var daily = new ArrayList<JsonNode>();
         Cursor cursor = new Cursor("", "");
         for (int page = 0; page < 100; page++) {
             var result = gateway.dailyOrders(input, token, date, cursor.fk(), cursor.nk(), page > 0);
             var rows = result.body().path("output1");
             if (!rows.isArray()) throw invalid();
-            for (var row : rows) {
-                var order = KisOrderHistory.parse(row, date);
+            rows.forEach(daily::add);
+            cursor = nextCursor(result, cursors);
+            if (cursor != null) continue;
+            var cancellations = VerifiedCancellations.resolve(db, accountId, date, daily);
+            var orders = new ArrayList<KisOrderHistory.Entry>();
+            var seen = new HashSet<String>();
+            for (var row : daily) {
+                var order = KisOrderHistory.parse(row, date, cancellations);
                 if (!seen.add(order.orderNo())) throw invalid();
                 orders.add(order);
             }
-            cursor = nextCursor(result, cursors);
-            if (cursor == null) return new KisOrderHistory(date, Instant.now(), List.copyOf(orders));
+            return new KisOrderHistory(date, Instant.now(), List.copyOf(orders));
         }
         throw invalid();
     }

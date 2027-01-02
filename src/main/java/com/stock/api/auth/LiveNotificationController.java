@@ -2,6 +2,7 @@ package com.stock.api.auth;
 
 import com.stock.api.common.response.ApiResponse;
 import com.stock.api.kis.ExecutionSubscriptions;
+import com.stock.api.kis.ExecutionFeedStatus;
 import java.util.Optional;
 import com.stock.api.order.persistence.JdbcLiveInbox;
 import com.stock.api.order.persistence.JdbcLiveInbox.Notice;
@@ -30,11 +31,13 @@ final class LiveNotificationController implements AutoCloseable {
     private final JdbcLiveInbox inbox;
     private final KisAccountResolver accounts;
     private final Optional<ExecutionSubscriptions> subscriptions;
+    private final Optional<ExecutionFeedStatus> feed;
     private static final Logger log = LoggerFactory.getLogger(LiveNotificationController.class);
     private final SimpleAsyncTaskExecutor workers = new SimpleAsyncTaskExecutor("live-notifications-");
 
     LiveNotificationController(JdbcLiveInbox inbox, KisAccountResolver accounts,
-                               Optional<ExecutionSubscriptions> subscriptions) {
+                               Optional<ExecutionSubscriptions> subscriptions, Optional<ExecutionFeedStatus> feed) {
+        this.feed = feed;
         this.subscriptions = subscriptions;
         this.inbox = inbox;
         this.accounts = accounts;
@@ -104,8 +107,17 @@ final class LiveNotificationController implements AutoCloseable {
                 var member = new AccountMarketHandshake.Member(session, login, account.id());
                 release = subscriptions.get().subscribe(member);
             }
+            ExecutionFeedStatus.Snapshot previous = null;
             int idle = 0;
             polling: while (!Thread.currentThread().isInterrupted() && valid(session, login, account)) {
+                // Ephemeral, no event ID: never advance the durable notification cursor.
+                if (feed.isPresent()) {
+                    var current = feed.get().snapshot(login.userId(), account.id());
+                    if (current != null && !current.equals(previous)) {
+                        emitter.send(SseEmitter.event().name("execution-feed").data(current, MediaType.APPLICATION_JSON));
+                        previous = current;
+                    }
+                }
                 var page = inbox.after(login.userId(), account, cursor);
                 for (var notice : page) {
                     if (Thread.currentThread().isInterrupted() || !valid(session, login, account)) break polling;

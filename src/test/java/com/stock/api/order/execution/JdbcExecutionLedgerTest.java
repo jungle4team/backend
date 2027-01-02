@@ -80,7 +80,8 @@ class JdbcExecutionLedgerTest {
                 new ClassPathResource("db/migration/V15__live_change_baseline.sql"),
                 new ClassPathResource("db/migration/V16__pending_execution_notices.sql"),
                 new ClassPathResource("db/migration/V17__live_order_venue.sql"),
-                new ClassPathResource("db/migration/V20__execution_fill_amount.sql")).execute(isolated);
+                new ClassPathResource("db/migration/V20__execution_fill_amount.sql"),
+                new ClassPathResource("db/migration/V29__preserve_daily_buy_budget.sql")).execute(isolated);
         seed(DAY, FIRST);
     }
 
@@ -133,6 +134,24 @@ class JdbcExecutionLedgerTest {
         assertThrows(IllegalStateException.class, () -> open(collect, first, second).refresh());
         open(collect, first, second.replace("0000000000", FIRST.id().number())).refresh();
         assertEquals(List.of(3L, 2L), alerts.stream().map(a -> a.key().cumulative()).toList());
+    }
+
+    @Test void changeConfirmationAloneCannotProveAParentReduction() {
+        seed(DAY, SECOND);
+        db.update("""
+                UPDATE live_orders SET action_kind='CANCEL', limit_price=NULL, parent_canceled_before=0,
+                    original_id=(SELECT id FROM live_orders WHERE broker_order_no=?) WHERE broker_order_no=?
+                """, FIRST.id().number(), SECOND.id().number());
+        var child = new Order(SECOND.id(), Optional.of(FIRST.id().number()), FIRST.symbol(), Side.BUY, 10);
+        var notice = new Notice(child, "2", Event.CONFIRMED, LocalTime.NOON, 0, 0);
+        var cancel = row(SECOND, 0, 10, 0).replace("0000000000", FIRST.id().number());
+        var notYet = open(collect, cancel, row(FIRST, 0, 0, 0)).onNotice(notice);
+        assertFalse(notYet.complete());
+        assertTrue(notYet.diagnostic().contains("UNRESOLVED"));
+        assertFalse(open(collect, cancel).refresh().complete());
+        db.update("UPDATE live_orders SET parent_canceled_before=NULL WHERE action_kind='CANCEL'");
+        assertFalse(open(collect, cancel, row(FIRST, 0, 10, 0)).refresh().complete());
+        assertTrue(alerts.isEmpty());
     }
 
     @Test void partialFillThenCancelIsCumulativeAndNeverInventsPrices() {

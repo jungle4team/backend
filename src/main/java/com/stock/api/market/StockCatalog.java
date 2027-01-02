@@ -46,6 +46,37 @@ public class StockCatalog {
         return ids;
     }
 
+    public record Listing(String name, String sectorName) {}
+
+    /** 표시용 종목명과 업종. 시장 구분 없이 받은 코드는 활성 종목 하나를 가리킬 때만 반환한다. */
+    public Map<String, Listing> findUnambiguousActiveListings(Collection<String> symbols) {
+        if (symbols.isEmpty()) return Map.of();
+        var listings = new HashMap<String, Listing>();
+        jdbc.query("""
+                SELECT s.symbol, min(s.name), min(c.name) FROM stocks s
+                LEFT JOIN etf_profiles e ON s.stock_type = 'ETF' AND e.stock_id = s.id
+                    AND e.isin = s.isin AND e.listing_name = s.name
+                LEFT JOIN sectors c ON c.id = coalesce(s.sector_id, e.sector_id)
+                WHERE s.is_active AND s.symbol IN (:symbols)
+                GROUP BY s.symbol HAVING count(*) = 1
+                """, Map.of("symbols", symbols), rs -> {
+            listings.put(rs.getString(1), new Listing(rs.getString(2), rs.getString(3)));
+        });
+        return listings;
+    }
+
+    /** 업종 이름에 속한 종목코드. findUnambiguousActiveListings가 그 업종으로 표시하는 코드와 같다. */
+    public List<String> findUnambiguousActiveSymbolsBySector(String sectorName) {
+        return jdbc.queryForList("""
+                SELECT s.symbol FROM stocks s
+                LEFT JOIN etf_profiles e ON s.stock_type = 'ETF' AND e.stock_id = s.id
+                    AND e.isin = s.isin AND e.listing_name = s.name
+                LEFT JOIN sectors c ON c.id = coalesce(s.sector_id, e.sector_id)
+                WHERE s.is_active
+                GROUP BY s.symbol HAVING count(*) = 1 AND min(c.name) = :sector
+                """, Map.of("sector", sectorName), String.class);
+    }
+
     /** 시장을 모르는 잔고 종목은 활성 후보가 하나일 때만 분류한다. ETF는 현재 상장 정보까지 일치해야 한다. */
     public Map<String, Sector> findHoldingSectors(Collection<String> symbols) {
         if (symbols.isEmpty()) return Map.of();

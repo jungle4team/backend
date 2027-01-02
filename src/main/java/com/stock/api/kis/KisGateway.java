@@ -40,7 +40,7 @@ class KisGateway {
     private static final DateTimeFormatter EXPIRY = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss")
             .withResolverStyle(java.time.format.ResolverStyle.STRICT);
     private final HttpClient client = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NEVER).build();
+            .connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build();
     private final ObjectMapper json;
     private final URI origin;
     private final KisRestTransport rest;
@@ -74,7 +74,7 @@ class KisGateway {
                 "appkey", input.appKey(), "appsecret", input.appSecret()));
         var request = request(origin.resolve("/oauth2/tokenP"))
                 .POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build();
-        JsonNode body = send(request, true).body();
+        JsonNode body = send(request, true, KisRestExecutor.Priority.QUERY).body();
         try {
             String token = required(body, "access_token");
             Instant expiry = LocalDateTime.parse(required(body, "access_token_token_expired"), EXPIRY)
@@ -99,28 +99,43 @@ class KisGateway {
     }
 
     Page dailyOrders(KisCredentials input, Token token, LocalDate date, String fk, String nk, boolean next) {
-        String day = date.format(DateTimeFormatter.BASIC_ISO_DATE);
+        return orders(input, token, date, date, "", false, fk, nk, next, KisRestExecutor.Priority.ORDER);
+    }
+
+    Page periodOrders(KisCredentials input, Token token, LocalDate from, LocalDate to, String symbol,
+                      boolean archived, String fk, String nk, boolean next) {
+        return orders(input, token, from, to, symbol, archived, fk, nk, next, KisRestExecutor.Priority.QUERY);
+    }
+
+    private Page orders(KisCredentials input, Token token, LocalDate from, LocalDate to, String symbol,
+                        boolean archived, String fk, String nk, boolean next, KisRestExecutor.Priority priority) {
         URI uri = UriComponentsBuilder.fromUri(origin)
                 .path("/uapi/domestic-stock/v1/trading/inquire-daily-ccld")
                 .queryParam("CANO", input.accountNumber()).queryParam("ACNT_PRDT_CD", input.productCode())
-                .queryParam("INQR_STRT_DT", day).queryParam("INQR_END_DT", day)
+                .queryParam("INQR_STRT_DT", from.format(DateTimeFormatter.BASIC_ISO_DATE))
+                .queryParam("INQR_END_DT", to.format(DateTimeFormatter.BASIC_ISO_DATE))
                 .queryParam("SLL_BUY_DVSN_CD", "00").queryParam("CCLD_DVSN", "00")
                 .queryParam("INQR_DVSN", "00").queryParam("INQR_DVSN_3", "00")
-                .queryParam("INQR_DVSN_1", "").queryParam("PDNO", "")
+                .queryParam("INQR_DVSN_1", "").queryParam("PDNO", symbol)
                 .queryParam("ORD_GNO_BRNO", "").queryParam("ODNO", "").queryParam("EXCG_ID_DVSN_CD", "ALL")
                 .queryParam("CTX_AREA_FK100", "{fk}").queryParam("CTX_AREA_NK100", "{nk}")
                 .encode().buildAndExpand(fk, nk).toUri();
-        return read(uri, "TTTC0081R", input, token, next);
+        return read(uri, archived ? "CTSC9215R" : "TTTC0081R", input, token, next, priority);
     }
 
     Page tradeProfit(KisCredentials input, Token token, LocalDate date, String symbol,
                      String fk, String nk, boolean next) {
-        String day = date.format(DateTimeFormatter.BASIC_ISO_DATE);
+        return tradeProfit(input, token, date, date, symbol, fk, nk, next);
+    }
+
+    Page tradeProfit(KisCredentials input, Token token, LocalDate from, LocalDate to, String symbol,
+                     String fk, String nk, boolean next) {
         URI uri = UriComponentsBuilder.fromUri(origin)
                 .path("/uapi/domestic-stock/v1/trading/inquire-period-trade-profit")
                 .queryParam("CANO", input.accountNumber()).queryParam("ACNT_PRDT_CD", input.productCode())
                 .queryParam("SORT_DVSN", "02").queryParam("CBLC_DVSN", "00")
-                .queryParam("INQR_STRT_DT", day).queryParam("INQR_END_DT", day)
+                .queryParam("INQR_STRT_DT", from.format(DateTimeFormatter.BASIC_ISO_DATE))
+                .queryParam("INQR_END_DT", to.format(DateTimeFormatter.BASIC_ISO_DATE))
                 .queryParam("PDNO", symbol).queryParam("CTX_AREA_FK100", "{fk}")
                 .queryParam("CTX_AREA_NK100", "{nk}").encode().buildAndExpand(fk, nk).toUri();
         return read(uri, "TTTC8715R", input, token, next);
@@ -166,30 +181,40 @@ class KisGateway {
     }
 
     private Page read(URI uri, String transaction, KisCredentials input, Token token, boolean next) {
+        var priority = switch (transaction) {
+            case "TTTC8908R", "TTTC8408R" -> KisRestExecutor.Priority.ORDER;
+            default -> KisRestExecutor.Priority.QUERY;
+        };
+        return read(uri, transaction, input, token, next, priority);
+    }
+
+    private Page read(URI uri, String transaction, KisCredentials input, Token token, boolean next,
+                      KisRestExecutor.Priority priority) {
         if (!KisCredentials.REAL.equals(input.environment())) throw new IllegalArgumentException();
-        return read(uri, transaction, new KisServerQuotes.Keys(input.appKey(), input.appSecret()), token, next);
+        return read(uri, transaction, new KisServerQuotes.Keys(input.appKey(), input.appSecret()), token, next, priority);
     }
 
     private Page read(URI uri, String transaction, KisServerQuotes.Keys input, Token token, boolean next) {
+        return read(uri, transaction, input, token, next, KisRestExecutor.Priority.QUERY);
+    }
+
+    private Page read(URI uri, String transaction, KisServerQuotes.Keys input, Token token, boolean next,
+                      KisRestExecutor.Priority priority) {
         var request = request(uri).header("authorization", "Bearer " + token.value())
                 .header("appkey", input.appKey()).header("appsecret", input.appSecret())
                 .header("tr_id", transaction).header("custtype", "P")
                 .header("tr_cont", next ? "N" : "").GET().build();
-        return send(request, false);
+        return send(request, false, priority);
     }
 
     private HttpRequest.Builder request(URI uri) {
-        return HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(6))
+        return HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(9))
                 .header("Content-Type", "application/json; charset=utf-8");
     }
 
-    private Page send(HttpRequest request, boolean issuance) {
+    private Page send(HttpRequest request, boolean issuance, KisRestExecutor.Priority priority) {
         try {
             if (issuance) return decode(client.send(request, HttpResponse.BodyHandlers.ofByteArray()), true);
-            var priority = switch (request.headers().firstValue("tr_id").orElse("")) {
-                case "TTTC8908R", "TTTC8408R", "TTTC0081R" -> KisRestExecutor.Priority.ORDER;
-                default -> KisRestExecutor.Priority.QUERY;
-            };
             return rest.read(client, request, priority, response -> decode(response, false))
                     .result().toCompletableFuture().get();
         } catch (ExecutionException e) {
