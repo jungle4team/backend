@@ -24,6 +24,12 @@ cp -n .env.example .env
 
 [구글 로그인](google-login.md)은 `local,google` 또는 `prod,google`에서 사용한다. `demo`와 함께 켜면 비활성화된다. 백엔드에만 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`을 주입한다. `GOOGLE_REDIRECT_URI` 기본값은 `http://localhost:5173/login/oauth2/code/google`이며 prod에서는 HTTPS 주소를 명시한다.
 
+## 헬스 체크
+
+- `GET /api/health/live`와 기존 `GET /api/health`는 DB나 증권사 호출 없이 200과 `data.status=ok`를 반환한다.
+- `GET /api/health/ready`는 Spring이 요청을 받을 수 있고 DB 연결이 유효하면 200과 `data.status=READY`를 반환한다. 기동·종료 중이거나 DB 확인이 실패하면 503과 `data.status=NOT_READY`를 반환한다. DB 확인은 연결 풀 대기를 포함해 최대 3초 기다린다.
+- DB 없이 시세만 재생하는 `demo`는 DB 검사를 생략한다. `demo,mock-orders`는 DB 연결이 필요하다. 거래 가능 여부와 외부 시세 연결 상태는 헬스 체크 대상에서 제외한다.
+
 ## REST 응답
 
 브라우저가 Spring `/api/**`에서 받는 JSON에 적용한다. HTTP 상태 코드로 성공과 실패를 구분한다. WebSocket 프레임, FastAPI 내부 응답, OAuth 리디렉션, 파일 다운로드에는 이 형식을 적용하지 않는다.
