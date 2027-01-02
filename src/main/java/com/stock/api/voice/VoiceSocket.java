@@ -182,6 +182,9 @@ final class VoiceSocket extends TextWebSocketHandler implements HandshakeInterce
                     upstream.sendClose(WebSocket.NORMAL_CLOSURE,"").orTimeout(2,TimeUnit.SECONDS)
                             .exceptionally(e -> { upstream.abort(); return null; });
                 } catch (RuntimeException closed) { upstream.abort(); }
+                // A link stopped inside onText has no outstanding request, so the JDK never reads the
+                // peer's close frame and would keep the socket. Abort is harmless after a clean close.
+                CompletableFuture.delayedExecutor(2,TimeUnit.SECONDS).execute(upstream::abort);
             }
             try {
                 if (browser.isOpen()) browser.close(status);
