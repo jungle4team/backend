@@ -3,6 +3,7 @@ package com.stock.api.auth;
 import com.stock.api.common.exception.AccessDenied;
 import com.stock.api.kis.KisProfiles;
 import org.springframework.context.annotation.Bean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.servlet.handler.MappedInterceptor;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -35,6 +36,13 @@ class AccountAccessConfig implements WebMvcConfigurer {
     @Profile(KisProfiles.PRODUCTION)
     MappedInterceptor productionMarketSession() {
         return new MappedInterceptor(new String[]{"/api/stocks/*/**", "/ws/market"}, new SessionGuard(true));
+    }
+
+    @Bean
+    @Profile(KisProfiles.ACCOUNT)
+    @ConditionalOnProperty(name = "voice.relay.enabled", havingValue = "true")
+    MappedInterceptor voiceSessionGuard() {
+        return new MappedInterceptor(new String[]{"/__jay/voice", "/__jay/voice/events"}, new SessionGuard(true));
     }
 
     @Override
