@@ -50,6 +50,10 @@ java scripts/SetupKisKeys.java
 | GET `/api/accounts/{accountId}/balance` | 200 | 예수금, D+2 추정 예수금, 총자산과 종목별 평가금액·비중을 조회한다. |
 | GET `/api/accounts/{accountId}/asset-snapshots?from=2026-12-01&to=2026-12-28` | 200 | [장마감 계좌 요약](#장마감-스냅샷-조회)을 거래일 오름차순으로 조회한다. |
 | GET `/api/accounts/{accountId}/asset-snapshots/2026-12-28` | 200 | 해당 거래일의 계좌 요약과 보유 종목을 조회한다. |
+| GET `/api/accounts/{accountId}/holdings/screen` | 200 | [보유 종목 조건검색](holding-screen.md)으로 시가총액·등락률·거래대금 조건에 맞는 종목과 시세 시각을 조회한다. |
+| GET `/api/accounts/{accountId}/target-average` | 200 | [목표 평단](#목표-평단-계산)에 필요한 최소 추가 매수 수량과 금액을 계산한다. |
+| GET `/api/accounts/{accountId}/portfolio` | 200 | [포트폴리오](portfolio.md)의 총자산 대비 종목·업종·현금 비중을 조회한다. |
+| POST `/api/accounts/{accountId}/portfolio/simulations` | 200 | [추가 매수 가정](portfolio.md#추가-매수-가정)별로 한 번 읽은 잔고에서 출발해 비중 변화를 비교한다. 주문과 이력을 생성하지 않는다. |
 | GET `/api/accounts/{accountId}/orders/today` | 200 | 한국 시간으로 오늘의 국내주식 주문과 누적 체결 내역을 조회한다. |
 | GET `/api/accounts/{accountId}/orders?from=2026-12-01&to=2026-12-28` | 200 | [기간별 주문](trading-history.md)과 누적 체결. 종목·매매 방향·주문 상태 필터를 지원한다. |
 | GET `/api/accounts/{accountId}/trade-profits?from=2026-12-01&to=2026-12-28` | 200 | [매매 내역과 실현손익](trading-history.md). 매매일·종목별 내역과 일별·종목별·기간 합계를 반환한다. |
@@ -131,6 +135,51 @@ java scripts/SetupKisKeys.java
   }
 }
 ```
+
+### 목표 평단 계산
+
+`GET /api/accounts/42/target-average?symbol=005930&targetAveragePriceKrw=90000&assumedPriceKrw=80000`
+
+로그인한 회원의 활성 실전계좌에서 잔고를 한 번 조회한다. 보유 수량·평단·현재가는 서버에서 확인한다. 수수료와 세금은 제외하고 전량을 같은 가격에 산다고 가정한다. 주문 가능액을 확인하지 않으며 주문 초안·체결·분석 이력을 만들지 않는다.
+
+| 쿼리 | 필수 | 입력 |
+| --- | --- | --- |
+| `symbol` | 예 | 보유 중인 국내 종목 코드, 영문 대문자·숫자 6자리 |
+| `targetAveragePriceKrw` | 예 | 양수, 정수부 최대 16자리, 소수부 최대 8자리 |
+| `assumedPriceKrw` | 아니요 | 양의 정수 원, 최대 16자리. 직접 지정하면 `USER_INPUT`, 생략하면 잔고 현재가 `BALANCE`를 쓴다. |
+
+평단 10만 원에 10주를 보유할 때 8만 원에 9주를 더 사면 평단은 약 90,526.32원이다. 10주를 더 사면 9만 원에 도달한다.
+
+```json
+{
+  "data": {
+    "accountId": 42, "environment": "REAL", "fetchedAt": "2026-12-30T01:00:00Z",
+    "symbol": "005930", "currentQuantity": 10, "currentAveragePriceKrw": 100000,
+    "targetAveragePriceKrw": 90000, "assumedPriceKrw": 80000, "priceSource": "USER_INPUT",
+    "costsIncluded": false, "status": "POSSIBLE",
+    "requiredQuantity": 10, "requiredAmountKrw": 800000, "projectedAveragePriceKrw": 90000
+  }
+}
+```
+
+| HTTP 200의 `status` | 의미 | 추가 수량·대금·예상 평단 |
+| --- | --- | --- |
+| `ALREADY_MET` | 현재 평단이 목표 이하다. 매수가를 확인할 수 없어도 먼저 판정한다. | 0주, 0원, 현재 평단 |
+| `PRICE_UNAVAILABLE` | 평단을 더 내려야 하지만 가정 매수가를 생략했고 잔고 현재가가 0 이하다. | 모두 null, `assumedPriceKrw`도 null |
+| `UNREACHABLE` | 현재 평단이 목표보다 높고 매수가가 목표 이상이다. 같은 가격에 아무리 많이 사도 목표에 도달할 수 없다. | 모두 null |
+| `POSSIBLE` | 매수가가 목표보다 낮아 목표 이하로 내려갈 수 있다. | 최소 정수 주수, 매수가 × 주수, 변경 후 평단 |
+
+최소 수량은 `기존 수량 × (현재 평단 − 목표 평단) ÷ (목표 평단 − 매수가)`를 정수로 올린다. 예상 평단만 표시할 때 소수 8자리까지 반올림한다. 수량과 금액은 큰 수가 될 수 있어 클라이언트에서 정밀도를 확인한다. 실제 매수 가능 여부는 별도 [주문 가능량](#실전계좌-주문-가능량) 조회로 확인한다.
+
+잘못된 입력은 400, 타인·미연결·해제 계좌와 미보유 종목은 404다. 필수 잔고 필드 누락이나 현재 평단이 0 이하이면 502다. [공통 오류 규격](runtime.md#mvc-오류-응답)을 따른다.
+
+#### 공통 입력과 검산용 계좌
+
+[AccountSnapshot](../src/main/java/com/stock/api/analysis/AccountSnapshot.java)은 한 번의 조회 결과를 종목코드별로 고정한다. `fetchedAt`은 조회 완료 시각이다. 잔고만으로 모르는 시장 기준 시각(`asOf`), 시가총액, 거래대금, 업종은 null로 둔다. 예수금과 D+2 추정 예수금도 따로 유지한다.
+
+`fromVirtual`은 가상 잔고와 같은 시각의 시세를 받아 예약분을 포함한 현금과 보유 수량을 유지한다. 한 종목이라도 해당 시점 가격이 없으면 주식 평가액 합계와 총자산을 미확인으로 둔다. 이 변환은 실전 API와 분리해 사용한다.
+
+[고정 샘플](../src/test/resources/analysis/sample-account.json)은 테스트 전용 가상 수치다. 실전 조회나 녹화 시연에 자동으로 주입되지 않는다. 총자산 2,000만 원, 예수금 300만 원, 반도체 800만 원(삼성전자 50주 × 78,000원과 SK하이닉스 410만 원)이다. 샘플의 현대차(`005380`)로 위 10주 검산을 재현할 수 있다.
 
 ### 당일 주문 내역
 
