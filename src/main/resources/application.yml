@@ -23,3 +23,14 @@ stock:
   master:
     enabled: ${STOCK_MASTER_ENABLED:true}
     cron: "${STOCK_MASTER_CRON:0 0,30 7,8 * * *}"
+
+# Voice signalling only. Neither a broker account nor an OpenAI key belongs here.
+voice:
+  relay:
+    enabled: ${VOICE_RELAY_ENABLED:false}
+  ai:
+    url: ${VOICE_AI_URL:}
+  allowed:
+    origin: ${VOICE_ALLOWED_ORIGIN:}
+  backend:
+    token: ${VOICE_BACKEND_TOKEN:}
