@@ -4,14 +4,14 @@
 
 | 구분 | SQL에 정의된 범위 | 확인 기준 |
 | --- | --- | --- |
-| [Flyway V1~V23](../src/main/resources/db/migration) | 기본 스키마에 테이블 27개, 외래키 30개 | 애플리케이션 테이블만 집계한다. V19에서 회원별 관심종목을, V21에서 일별 자산과 보유 종목을, V22에서 주문 취소 요청을 추가한다. |
-| [가상 주문 SQL](../src/main/resources/db/order/virtual_orders.sql) | 가상 주문·체결·이벤트 테이블 3개, 외래키 2개 | 녹화용 스키마에 별도로 적용하며 기본 스키마 집계에서 제외한다. |
+| [Flyway V1~V24](../src/main/resources/db/migration) | 기본 스키마에 테이블 29개, 외래키 32개 | 애플리케이션 테이블만 집계한다. V24에서 매수 이유와 버전 이력을 추가한다. |
+| 녹화용 V1~V3 | 테이블 7개, 외래키 5개 | [가상 주문](../src/main/resources/db/order/virtual_orders.sql) 3개, [알림](../src/main/resources/db/migration/V7__alerts.sql) 2개, [매수 이유](../src/main/resources/db/replay/V3__create_trade_reasons.sql) 2개. 기본 스키마와 분리한다. |
 
 특정 DB에 적용된 버전은 해당 DB의 `flyway_schema_history`에서 확인한다. 앞의 두 물리 ERD에서 연결선은 SQL 외래키를 나타낸다. [팀 논리 설계](#팀-논리-설계와-구현-후보)에는 구현 후보와 업무상 연결도 포함된다.
 
 ## 회원·계좌·분봉과 가상 주문의 물리 ERD
 
-아래 그림은 기본 스키마에서 회원·소셜 로그인·가입 정보·계좌(V1~V2, V13~V14), 분봉(V4), 일별 잔고(V21)의 주요 열을 발췌하고, 녹화용 스키마의 가상 주문 테이블 3개를 함께 표시한다.
+아래 그림은 기본 스키마에서 회원·소셜 로그인·가입 정보·계좌(V1~V2, V13~V14), 분봉(V4), 일별 잔고(V21)의 주요 열을 발췌하고, 녹화용 스키마의 가상 주문과 매수 이유를 함께 표시한다.
 
 ```mermaid
 erDiagram
@@ -97,6 +97,8 @@ erDiagram
     }
     virtual_orders ||--o{ virtual_executions : fills
     virtual_orders ||--o{ virtual_order_events : records
+    virtual_orders ||--o| trade_reasons : explains
+    trade_reasons ||--|{ trade_reason_versions : records
     virtual_orders {
         uuid id PK
         bigint user_id
@@ -130,9 +132,9 @@ erDiagram
 - 보유 내역은 스냅샷별로 한투 종목코드(`symbol`)가 고유하다. 활성 종목이 정확히 하나면 `stock_id`를 연결하고 트리거로 코드 일치를 검증한다. 미등록·비활성·중복으로 확정할 수 없으면 `stock_id`만 NULL로 두고 수량과 금액을 모두 저장한다. 마스터가 바뀌어도 당시 종목코드는 유지한다.
 - 기본 상태는 `PENDING`이다. 모든 보유 내역의 합계를 대조해 일치하면 `CONFIRMED`, 불일치하면 `MISMATCH`로 구분한다. 종목 ID 연결 여부는 판정에 영향을 주지 않는다. 평가단가를 공식 종가로 간주하지 않는다.
 
-## V1~V23 기본 스키마의 물리 ERD
+## 기본 스키마의 물리 ERD
 
-V20까지 적용된 DB에서는 V21 자산 스냅샷, V22 주문 취소 요청, V23 전량 매도 표시 순으로 적용한다. V21이 이미 적용된 경우에도 배포 파일에 V21을 포함해야 Flyway가 기존 이력을 검증할 수 있다. 이전 시연 전용 V21·V22를 적용한 임시 DB는 재사용하지 않는다.
+V20까지 적용된 DB에서는 V21 자산 스냅샷, V22 주문 취소 요청, V23 전량 매도 표시, V24 매수 이유 순으로 적용한다. V21이 이미 적용된 경우에도 배포 파일에 V21을 포함해야 Flyway가 기존 이력을 검증할 수 있다. 이전 시연 전용 V21·V22를 적용한 임시 DB는 재사용하지 않는다.
 
 아래 그림은 기본 스키마의 전체 테이블과 외래키를 표시한다. 열은 일부만 표시하며 복합 외래키는 연결선 하나로 그린다.
 
@@ -153,6 +155,7 @@ V20까지 적용된 DB에서는 V21 자산 스냅샷, V22 주문 취소 요청, 
 | [V21](../src/main/resources/db/migration/V21__create_asset_snapshots.sql) | 일별 실전계좌 자산과 보유 종목. 공유 DB는 [마이그레이션 적용 순서](../README.md#flyway-마이그레이션-순서)를 확인한다. |
 | [V22](../src/main/resources/db/migration/V22__receipt_cancellations.sql) | 외부 주문과 NXT 취소 요청을 원주문 경로별로 기록하고 미확정 요청의 중복 전송을 방지한다. |
 | [V23](../src/main/resources/db/migration/V23__sell_all_review.sql) | 전량 매도 초안을 표시한다. 계좌·거래일·종목별 전량 매도 진행 건을 한 건으로 제한한다. |
+| [V24](../src/main/resources/db/migration/V24__create_trade_reasons.sql) | 매수 원주문별 이유와 전체 버전. 공유 DB는 [V22·V23 적용 순서](../README.md#flyway-마이그레이션-순서)를 확인한다. |
 
 ```mermaid
 erDiagram
@@ -208,6 +211,20 @@ erDiagram
     live_orders ||--o{ live_execution_notices : observes
     live_orders ||--o{ live_pending_notices : stages
     live_orders ||--o{ live_executions : reconciles
+    live_orders ||--o| trade_reasons : explains
+    trade_reasons ||--|{ trade_reason_versions : records
+    trade_reasons {
+        uuid id PK
+        uuid order_id FK,UK
+    }
+    trade_reason_versions {
+        uuid reason_id PK,FK
+        bigint version PK
+        text goal
+        text_array tags
+        varchar memo
+        timestamptz saved_at
+    }
     users ||--o{ live_buy_limits : sets
     live_buy_limits ||--o{ live_buy_blocks : blocks
     live_buy_limits ||--o{ live_trading_permissions : scopes
@@ -225,6 +242,13 @@ erDiagram
 - **거래 권한** · 회원·거래일별 매수 한도 아래 계좌별 권한과 종목별 수량 상한을 둔다. 기존 주문으로 권한을 자동 생성하지 않는다. 권한 행의 기본값은 잠금이다.
 
 > 이전 개발 DB에 실전 주문 변경이 V9로 적용됐다면 위 ETF V9와 이력이 겹친다. 기존 DB를 보존하고 새 DB 또는 빈 스키마에서 검증한다.
+
+### 매수 이유와 버전
+
+- [매수 이유 API](buy-reasons.md)는 매수 원주문의 소유자와 체결 여부를 원장에서 확인한다. 기본 스키마의 `order_id`는 `live_orders.id`, 녹화 스키마의 `order_id`는 `virtual_orders.id`만 참조한다. 두 환경 모두 주문당 기록은 최대 한 건이다.
+- 최초 작성은 버전 1이다. 같은 트랜잭션에서 연결과 첫 버전을 저장한다. 수정·삭제는 연결 행을 잠근 뒤 최신 버전을 다시 읽는다. 다른 탭이 먼저 저장했으면 409로 거부한다. 같은 내용은 버전을 추가하지 않는다.
+- 각 버전에 목적, 태그 배열, 본문과 서버 저장 시각을 남긴다. 목적은 생략할 수 있으며 태그 한 개 이상 또는 공백이 아닌 본문이 필요하다. 복합 기본 키 `(reason_id, version)`로 최신 버전과 다음 10개를 역순 조회한다. 저장 횟수 제한과 자동 정리 작업은 없다.
+- 사용자가 명시적으로 삭제하면 해당 매수 이유의 버전만 외래키 `ON DELETE CASCADE`로 함께 지운다. 주문과 체결은 유지하며, 다시 작성하면 새 UUID를 발급한다. 계좌 연결 해제 시 기록은 남고 API 접근은 차단된다.
 
 ## 팀 논리 설계와 구현 후보
 
@@ -290,6 +314,7 @@ erDiagram
     users ||--o{ notification_channels : connects
     users ||--o{ ai_usage_logs : consumes
     orders ||--o| trade_reasons : explains
+    trade_reasons ||--|{ trade_reason_versions : records
 ```
 
 ## 논리 모델의 테이블과 제약 조건
@@ -330,7 +355,7 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 
 마스터 갱신 시 활성 ETF의 프로필을 같은 트랜잭션에서 갱신한다. 분류표와 불일치하면 `UNMAPPED`로 덮어써서 이전 매핑을 제거한다. 같은 시장·코드가 다른 유형의 활성 종목에 재사용되면 마스터 갱신과 ETF 단독 동기화 모두 기존 프로필을 삭제한다. 비활성 ETF의 프로필은 유지하고 검색에서 제외한다.
 
-배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 V1~V23을 순서대로 적용한다.
+배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 현재 브랜치의 SQL을 버전 순서대로 적용한다.
 
 ## 추가 설계 대상
 
@@ -346,7 +371,8 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 | holding_snapshots | 동연 | broker_account_id, stock_id, quantity, average_price, as_of | UNIQUE(broker_account_id, stock_id). 최신 감시용 잔고이며 주문 직전에는 다시 조회 |
 | notification_channels | 동연 | user_id, channel_type, destination_ref, verified_at?, revoked_at? | 발송 대상은 보호된 저장소의 참조값으로 관리. 해제된 대상은 전송 제외 |
 | ai_usage_logs | 공통 | user_id, request_id, model, cost, currency, latency_ms, outcome | UNIQUE(user_id, request_id). 사용량만 기록하고 질문·도구 결과 원문은 제외 |
-| trade_reasons | 동연 | order_id, reason, updated_at | UNIQUE(order_id). 선택 입력 |
+| trade_reasons | 동연 | id, order_id | UUID PK, UNIQUE(order_id). 매수 원주문당 선택 입력 |
+| trade_reason_versions | 동연 | reason_id, version, goal?, tags, memo?, saved_at | 기록·버전 복합 PK. 본문은 최대 300자이며 변경한 내용 전체를 저장 |
 
 - 앱 주문에는 draft_id, 조건 주문에는 conditional_order_id를 각각 UNIQUE로 두고 외부 주문은 두 값 모두 비운다. 주문 출처를 APP, CONDITIONAL, EXTERNAL로 구분한다. 주문의 최종 수수료·세금은 체결 합계와 중복 집계하지 않는다.
 - 예약은 한 트랜잭션에서 상태를 조건부로 바꾸고 주문을 생성한다. 한도, 계좌 활성 상태, 시세 신선도, 자동 실행 중지를 전송 전에 재검사한다. 접수 불명 주문은 자동 재전송하지 않는다.
