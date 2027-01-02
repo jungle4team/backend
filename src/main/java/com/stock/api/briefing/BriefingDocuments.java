@@ -5,7 +5,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
@@ -16,6 +18,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
@@ -47,30 +53,35 @@ class BriefingDocuments {
         }
     }
 
+    /** 한 페이지의 행과 조건에 맞는 전체 건수. */
+    record Page(List<Row> rows, long total) {}
+
     private final NamedParameterJdbcTemplate jdbc;
+    private final TransactionTemplate snapshot;
 
-    BriefingDocuments(NamedParameterJdbcTemplate jdbc) {
+    BriefingDocuments(NamedParameterJdbcTemplate jdbc, PlatformTransactionManager transactions) {
         this.jdbc = jdbc;
-    }
-
-    long count(Criteria criteria) {
-        var params = new MapSqlParameterSource();
-        String sql = "SELECT count(*) FROM ai.briefing_documents_v1 WHERE " + where(criteria, params);
-        return read(() -> jdbc.queryForObject(sql, params, Long.class));
+        // 목록과 건수를 읽는 사이에 AI가 문서를 바꿔도 두 값이 같은 시점의 자료를 보게 한다.
+        snapshot = new TransactionTemplate(transactions);
+        snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        snapshot.setReadOnly(true);
     }
 
     /** 날짜, 시각, id 순서다. 시각이 없는 행은 두 정렬 방향 모두 같은 날짜의 끝에 둔다. */
-    List<Row> page(Criteria criteria, boolean ascending, Position after, int limit) {
+    Page page(Criteria criteria, boolean ascending, Position after, int limit) {
         var params = new MapSqlParameterSource("limit", limit);
-        String where = where(criteria, params);
-        if (after != null) where += " AND " + after(after, ascending, params);
+        String matched = where(criteria, params);
+        String count = "SELECT count(*) FROM ai.briefing_documents_v1 WHERE " + matched;
+        String where = after == null ? matched : matched + " AND " + after(after, ascending, params);
         String direction = ascending ? "ASC" : "DESC";
         String sql = SELECT + " WHERE " + where
                 + " ORDER BY published_date " + direction
                 + ", published_at " + direction + " NULLS LAST"
                 + ", " + ID + " " + direction
                 + " LIMIT :limit";
-        return read(() -> jdbc.query(sql, params, BriefingDocuments::row));
+        return read(() -> snapshot.execute(status -> new Page(
+                jdbc.query(sql, params, BriefingDocuments::row),
+                jdbc.queryForObject(count, params, Long.class))));
     }
 
     Optional<Row> find(String source, String documentId, int version) {
@@ -116,18 +127,21 @@ class BriefingDocuments {
 
     private static Row row(ResultSet rs, int index) throws SQLException {
         Array symbols = rs.getArray("symbols");
+        // text[] NOT NULL은 배열 안의 NULL까지 막지 않는다.
+        List<String> codes = symbols == null ? List.of()
+                : Arrays.stream((String[]) symbols.getArray()).filter(Objects::nonNull).toList();
         return new Row(rs.getString("source"), rs.getString("document_id"), rs.getInt("document_version"),
                 rs.getString("document_type"), rs.getString("publisher"), rs.getString("title"),
                 rs.getString("original_url"), rs.getObject("published_date", LocalDate.class),
                 rs.getObject("published_at", OffsetDateTime.class), rs.getString("original_filing_id"),
-                symbols == null ? List.of() : List.of((String[]) symbols.getArray()));
+                codes);
     }
 
     // View가 아직 없거나 권한이 없는 상태를 빈 목록이나 내부 오류로 보이지 않게 한다.
     private static <T> T read(Supplier<T> query) {
         try {
             return query.get();
-        } catch (DataAccessException failure) {
+        } catch (DataAccessException | TransactionException failure) {
             var cause = failure.getMostSpecificCause();
             log.warn("ai.briefing_documents_v1 read failed ({}, SQLSTATE {})", cause.getClass().getSimpleName(),
                     cause instanceof SQLException sql ? sql.getSQLState() : "none");

@@ -35,29 +35,30 @@ class BriefingNewsService {
             int version,
             @Schema(allowableValues = {"기사", "공시"}) String kind,
             LocalDate date,
-            @Schema(description = "한국 시간 HH:mm. 발표 시각을 모르면 null", example = "14:20") String time,
+            @Schema(description = "한국 시간 HH:mm. 발표 시각을 모르면 null", example = "14:20", nullable = true) String time,
             @Schema(description = "매체명") String source,
             String title,
             List<String> symbols,
-            @Schema(description = "http·https 원문 주소. 없으면 null") String url,
-            @Schema(description = "지금은 항상 null") OffsetDateTime updatedAt,
-            @Schema(description = "정정 대상 공시의 id. 없으면 null", example = "DART:20261228000001") String originalId) {}
+            @Schema(description = "http·https 원문 주소. 없으면 null", nullable = true) String url,
+            @Schema(description = "지금은 항상 null", nullable = true) OffsetDateTime updatedAt,
+            @Schema(description = "정정 대상 공시의 id. 없으면 null", example = "DART:20261228000001", nullable = true)
+            String originalId) {}
 
     record BriefingNewsDetail(
             @JsonUnwrapped BriefingNews news,
-            @Schema(description = "access가 LINK_ONLY이면 null") String text,
+            @Schema(description = "access가 LINK_ONLY이면 null", nullable = true) String text,
             Access access) {}
 
     record BriefingStock(String symbol, String name,
-            @Schema(description = "업종이 없으면 null") String sector,
-            @Schema(description = "시세를 아직 연결하지 않아 null") BigDecimal changePct,
-            @Schema(description = "시세를 아직 연결하지 않아 null") OffsetDateTime quoteAt) {}
+            @Schema(description = "업종이 없으면 null", nullable = true) String sector,
+            @Schema(description = "시세를 아직 연결하지 않아 null", nullable = true) BigDecimal changePct,
+            @Schema(description = "시세를 아직 연결하지 않아 null", nullable = true) OffsetDateTime quoteAt) {}
 
     record BriefingFeed(OffsetDateTime asOf, List<String> warnings, List<BriefingNews> items,
             @Schema(description = "items의 종목 중 종목 목록에 있는 것") List<BriefingStock> stocks,
             @Schema(description = "backend#61 전까지 빈 배열") List<String> sectors,
             @Schema(description = "조건에 맞는 현재 전체 건수") long total,
-            String nextCursor) {}
+            @Schema(description = "다음 페이지가 없으면 null", nullable = true) String nextCursor) {}
 
     record BriefingDocument(OffsetDateTime asOf, List<String> warnings, BriefingNewsDetail item) {}
 
@@ -90,12 +91,13 @@ class BriefingNewsService {
         var after = cursor == null ? null : position(cursor, filter);
 
         // 한 건을 더 읽어 다음 페이지가 있는지 확인한다.
-        var rows = documents.page(criteria, ascending, after, limit + 1);
+        var found = documents.page(criteria, ascending, after, limit + 1);
+        var rows = found.rows();
         boolean more = rows.size() > limit;
         if (more) rows = rows.subList(0, limit);
         var items = rows.stream().map(BriefingNewsService::news).toList();
         String nextCursor = more ? cursor(filter, rows.getLast()) : null;
-        return new BriefingFeed(now(), List.of(), items, stocks(items), List.of(), documents.count(criteria), nextCursor);
+        return new BriefingFeed(now(), List.of(), items, stocks(items), List.of(), found.total(), nextCursor);
     }
 
     BriefingDocument document(String id, int version) {

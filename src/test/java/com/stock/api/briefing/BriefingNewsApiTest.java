@@ -2,6 +2,11 @@ package com.stock.api.briefing;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -17,6 +22,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.util.TestPropertyValues;
@@ -24,19 +30,25 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.ApplicationContextInitializer;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.core.namedparam.SqlParameterSource;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.ContextConfiguration;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
  * ai.briefing_documents_v1은 AI 서버 소유라 Flyway에 없다. 같은 stock DB에 실제 View가 생겨도 건드리지 않도록
  * 이 테스트만 쓰는 데이터베이스를 만들고, 그 안에 같은 모양의 표를 둔다.
  */
-@SpringBootTest(properties = {"GOOGLE_CLIENT_ID=test-client", "GOOGLE_CLIENT_SECRET=test-secret"})
+@SpringBootTest(properties = {"GOOGLE_CLIENT_ID=test-client", "GOOGLE_CLIENT_SECRET=test-secret",
+        "springdoc.api-docs.enabled=true"})
 @ActiveProfiles("google")
 @ContextConfiguration(initializers = BriefingNewsApiTest.OwnDatabase.class)
 @AutoConfigureMockMvc
@@ -47,6 +59,7 @@ class BriefingNewsApiTest {
     private static final String ITEM = LIST + "/{id}";
     private static final String DATABASE = "briefing_test_" + UUID.randomUUID().toString().replace("-", "");
     private static String adminUrl;
+    private static String testUrl;
     private static String user;
     private static String password;
 
@@ -56,18 +69,27 @@ class BriefingNewsApiTest {
             adminUrl = environment.getRequiredProperty("spring.datasource.url");
             user = environment.getRequiredProperty("spring.datasource.username");
             password = environment.getRequiredProperty("spring.datasource.password");
-            admin("CREATE DATABASE " + DATABASE);
-            String url = adminUrl.replaceFirst("(//[^/]+/)[^?]+", "$1" + DATABASE);
-            TestPropertyValues.of("spring.datasource.url=" + url).applyTo(context);
+            testUrl = redirect(adminUrl, DATABASE);
+            execute(adminUrl, "CREATE DATABASE " + DATABASE);
+            TestPropertyValues.of("spring.datasource.url=" + testUrl).applyTo(context);
         }
     }
 
     @AfterAll static void dropDatabase() {
-        if (adminUrl != null) admin("DROP DATABASE IF EXISTS " + DATABASE + " WITH (FORCE)");
+        if (adminUrl != null) execute(adminUrl, "DROP DATABASE IF EXISTS " + DATABASE + " WITH (FORCE)");
     }
 
-    private static void admin(String sql) {
-        try (var connection = DriverManager.getConnection(adminUrl, user, password);
+    /** DB 이름만 바꾼다. 바꿀 자리가 없는 주소면 기존 DB에서 테스트가 돌게 되므로 멈춘다. */
+    private static String redirect(String url, String database) {
+        String redirected = url.replaceFirst("(//[^/]+/)[^?]+", "$1" + database);
+        if (redirected.equals(url)) {
+            throw new IllegalStateException("테스트의 DB_URL은 jdbc:postgresql://호스트/DB이름 형식이어야 합니다");
+        }
+        return redirected;
+    }
+
+    private static void execute(String url, String sql) {
+        try (var connection = DriverManager.getConnection(url, user, password);
                 var statement = connection.createStatement()) {
             statement.execute(sql);
         } catch (SQLException failure) {
@@ -77,9 +99,12 @@ class BriefingNewsApiTest {
 
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate db;
+    @MockitoSpyBean NamedParameterJdbcTemplate jdbc;
     private MockHttpSession session;
 
     @BeforeEach void setup() {
+        // 트랜잭션을 쓰지 않는 테스트가 남긴 표를 지운다.
+        db.execute("DROP SCHEMA IF EXISTS ai CASCADE");
         db.execute("CREATE SCHEMA ai");
         db.execute("""
                 CREATE TABLE ai.briefing_documents_v1 (
@@ -253,6 +278,54 @@ class BriefingNewsApiTest {
         }
         ok(get(ITEM, "PUBLISHER:102").param("version", "2")).andExpect(jsonPath("$.data.item.title").value("수정본"));
         ok(get(LIST).param("limit", "50")).andExpect(jsonPath("$.data.total").value(1));
+    }
+
+    @Test @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void listAndTotalAreReadFromTheSameSnapshot() throws Exception {
+        news("101", "2026-12-24", "2026-12-24T01:00:00Z");
+        news("102", "2026-12-24", "2026-12-24T02:00:00Z");
+        doAnswer(invocation -> {
+            Object rows = invocation.callRealMethod();
+            // 목록을 읽은 직후 다른 연결에서 문서를 고쳐 커밋한다.
+            execute(testUrl, "UPDATE ai.briefing_documents_v1 SET published_date = '2026-12-23' WHERE document_id = '102'");
+            return rows;
+        }).when(jdbc).query(anyString(), any(SqlParameterSource.class), ArgumentMatchers.<RowMapper<Object>>any());
+
+        String body = body(get(LIST).param("from", "2026-12-24"));
+        assertEquals(List.of("PUBLISHER:102", "PUBLISHER:101"), JsonPath.<List<String>>read(body, "$.data.items[*].id"));
+        assertEquals(2, (int) JsonPath.read(body, "$.data.total"));
+    }
+
+    @Test void dropsNullEntriesInsideTheSymbolArray() throws Exception {
+        insert("PUBLISHER", "102", 1, "NEWS", "예시신문", "일부 NULL", null, "2026-12-24", null, "본문", null,
+                "005930", null);
+        insert("PUBLISHER", "103", 1, "NEWS", "예시신문", "NULL만", null, "2026-12-23", null, "본문", null,
+                new String[] {null});
+
+        String body = body(get(LIST));
+        assertEquals(List.of("005930"), JsonPath.<List<String>>read(body, "$.data.items[0].symbols"));
+        assertEquals(List.of(), JsonPath.<List<String>>read(body, "$.data.items[1].symbols"));
+        String detail = body(get(ITEM, "PUBLISHER:102").param("version", "1"));
+        assertEquals(List.of("005930"), JsonPath.<List<String>>read(detail, "$.data.item.symbols"));
+    }
+
+    @Test void refusesDatabaseUrlsItCannotRedirect() {
+        assertEquals("jdbc:postgresql://localhost:5432/t?ssl=false",
+                redirect("jdbc:postgresql://localhost:5432/stock?ssl=false", "t"));
+        for (String url : List.of("jdbc:postgresql:stock", "jdbc:postgresql:///stock", "jdbc:postgresql://localhost/")) {
+            assertThrows(IllegalStateException.class, () -> redirect(url, "t"), url);
+        }
+    }
+
+    @Test void openApiMarksTheFieldsThatCanBeNull() throws Exception {
+        String docs = body(get("/v3/api-docs"));
+        for (String field : List.of("BriefingNews.time", "BriefingNews.url", "BriefingNews.updatedAt",
+                "BriefingNews.originalId", "BriefingNewsDetail.time", "BriefingNewsDetail.text",
+                "BriefingStock.sector", "BriefingStock.changePct", "BriefingStock.quoteAt", "BriefingFeed.nextCursor")) {
+            String[] name = field.split("\\.");
+            Object type = JsonPath.read(docs, "$.components.schemas.%s.properties.%s.type".formatted(name[0], name[1]));
+            assertTrue(type instanceof List<?> types && types.contains("null"), field + " " + type);
+        }
     }
 
     @Test void requiresTheExistingLoginAndConsent() throws Exception {
