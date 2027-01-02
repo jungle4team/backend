@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @Import(MockKisConfig.class)
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties={
         "server.address=127.0.0.1", "server.ssl.enabled=true", "server.ssl.key-store-type=PKCS12",
-        "GOOGLE_CLIENT_ID=fixture", "GOOGLE_CLIENT_SECRET=fixture",
+        "TERMS_VERSION=market-test-v1", "GOOGLE_CLIENT_ID=fixture", "GOOGLE_CLIENT_SECRET=fixture",
         "GOOGLE_REDIRECT_URI=https://example.test/login/oauth2/code/google",
         "MARKET_PROVIDER=kiwoom","MARKET_SERVER_SHARING_ENABLED=true","MARKET_COLLECTOR_ENABLED=true",
         "market.collector.id=fixture", "MARKET_EXECUTIONS_ENABLED=false"})

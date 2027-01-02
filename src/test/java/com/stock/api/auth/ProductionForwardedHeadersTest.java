@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @ActiveProfiles({"prod", "google"})
 @Import({MockKisConfig.class, ProductionForwardedHeadersTest.Probe.class})
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "server.address=127.0.0.1", "GOOGLE_CLIENT_ID=fixture", "GOOGLE_CLIENT_SECRET=fixture",
+        "server.address=127.0.0.1", "TERMS_VERSION=market-test-v1", "GOOGLE_CLIENT_ID=fixture", "GOOGLE_CLIENT_SECRET=fixture",
         "GOOGLE_REDIRECT_URI=https://example.test/login/oauth2/code/google",
         "MARKET_EXECUTIONS_ENABLED=false", "orders.live.recovery-initial-delay=3600000"})
 class ProductionForwardedHeadersTest {

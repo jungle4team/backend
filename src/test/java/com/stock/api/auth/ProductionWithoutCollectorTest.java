@@ -24,7 +24,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import(MockKisConfig.class)
 @AutoConfigureMockMvc
 @SpringBootTest(properties = {
-        "GOOGLE_CLIENT_ID=fixture", "GOOGLE_CLIENT_SECRET=fixture",
+        "TERMS_VERSION=market-test-v1", "GOOGLE_CLIENT_ID=fixture", "GOOGLE_CLIENT_SECRET=fixture",
         "GOOGLE_REDIRECT_URI=https://example.test/login/oauth2/code/google",
         "MARKET_EXECUTIONS_ENABLED=false", "KIS_TOKEN_REFRESH_ENABLED=false", "ASSET_SNAPSHOT_ENABLED=true",
         "orders.live.recovery-initial-delay=3600000"

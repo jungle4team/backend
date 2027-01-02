@@ -33,7 +33,7 @@ import static org.mockito.Mockito.when;
 @ActiveProfiles({"prod", "google"})
 @Import({MockKisConfig.class, MarketSessionTest.LoginFixture.class})
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "server.address=127.0.0.1", "GOOGLE_CLIENT_ID=fixture", "GOOGLE_CLIENT_SECRET=fixture",
+        "server.address=127.0.0.1", "TERMS_VERSION=market-test-v1", "GOOGLE_CLIENT_ID=fixture", "GOOGLE_CLIENT_SECRET=fixture",
         "GOOGLE_REDIRECT_URI=https://example.test/login/oauth2/code/google",
         "MARKET_EXECUTIONS_ENABLED=false", "KIS_TOKEN_REFRESH_ENABLED=false", "MARKET_COLLECTOR_ENABLED=true",
         "MARKET_SERVER_SHARING_ENABLED=true", "ORDERS_LIVE_ENABLED=false", "orders.live.recovery-initial-delay=3600000",

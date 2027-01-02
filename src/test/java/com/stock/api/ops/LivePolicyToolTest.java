@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @DirtiesContext
 @ActiveProfiles({"prod","google"})
 @Import(MockKisConfig.class)
-@SpringBootTest(properties={"GOOGLE_CLIENT_ID=fixture","GOOGLE_CLIENT_SECRET=fixture",
+@SpringBootTest(properties={"TERMS_VERSION=market-test-v1", "GOOGLE_CLIENT_ID=fixture","GOOGLE_CLIENT_SECRET=fixture",
         "GOOGLE_REDIRECT_URI=https://example.test/login/oauth2/code/google",
         "MARKET_EXECUTIONS_ENABLED=false","orders.live.recovery-initial-delay=3600000"})
 class LivePolicyToolTest {

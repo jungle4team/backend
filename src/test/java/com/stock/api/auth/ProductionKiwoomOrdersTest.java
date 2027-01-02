@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @ActiveProfiles({"prod","google"})
 @Import({MockKisConfig.class,LiveTradingRulesTest.LocalChannels.class})
 @SpringBootTest(properties={
-        "GOOGLE_CLIENT_ID=fixture","GOOGLE_CLIENT_SECRET=fixture",
+        "TERMS_VERSION=market-test-v1", "GOOGLE_CLIENT_ID=fixture","GOOGLE_CLIENT_SECRET=fixture",
         "GOOGLE_REDIRECT_URI=https://example.test/login/oauth2/code/google",
         "KIS_WEBSOCKET_URI=wss://private.example.test/kis","MARKET_PROVIDER=kiwoom",
         "MARKET_COLLECTOR_ENABLED=true","MARKET_SERVER_SHARING_ENABLED=true",
