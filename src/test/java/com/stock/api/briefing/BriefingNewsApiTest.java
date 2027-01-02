@@ -18,6 +18,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Properties;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -79,13 +80,25 @@ class BriefingNewsApiTest {
         if (adminUrl != null) execute(adminUrl, "DROP DATABASE IF EXISTS " + DATABASE + " WITH (FORCE)");
     }
 
-    /** DB 이름만 바꾼다. 바꿀 자리가 없는 주소면 기존 DB에서 테스트가 돌게 되므로 멈춘다. */
+    /** DB 이름을 바꾼 주소를 드라이버가 임시 DB로 읽지 않으면, 테스트가 기존 DB를 지우게 되므로 멈춘다. */
     private static String redirect(String url, String database) {
         String redirected = url.replaceFirst("(//[^/]+/)[^?]+", "$1" + database);
-        if (redirected.equals(url)) {
+        if (!database.equals(selectedDatabase(redirected))) {
             throw new IllegalStateException("테스트의 DB_URL은 jdbc:postgresql://호스트/DB이름 형식이어야 합니다");
         }
         return redirected;
+    }
+
+    /** 드라이버가 이 주소에서 고르는 DB 이름. 연결하지는 않는다. */
+    private static String selectedDatabase(String url) {
+        try {
+            for (var property : DriverManager.getDriver(url).getPropertyInfo(url, new Properties())) {
+                if (property.name.equals("PGDBNAME")) return property.value;
+            }
+            return null;
+        } catch (SQLException failure) {
+            throw new IllegalStateException(failure);
+        }
     }
 
     private static void execute(String url, String sql) {
@@ -103,6 +116,8 @@ class BriefingNewsApiTest {
     private MockHttpSession session;
 
     @BeforeEach void setup() {
+        // 지우기 전에, 지금 붙은 곳이 이 테스트가 만든 DB인지 확인한다.
+        assertEquals(DATABASE, db.queryForObject("SELECT current_database()", String.class));
         // 트랜잭션을 쓰지 않는 테스트가 남긴 표를 지운다.
         db.execute("DROP SCHEMA IF EXISTS ai CASCADE");
         db.execute("CREATE SCHEMA ai");
@@ -312,7 +327,10 @@ class BriefingNewsApiTest {
     @Test void refusesDatabaseUrlsItCannotRedirect() {
         assertEquals("jdbc:postgresql://localhost:5432/t?ssl=false",
                 redirect("jdbc:postgresql://localhost:5432/stock?ssl=false", "t"));
-        for (String url : List.of("jdbc:postgresql:stock", "jdbc:postgresql:///stock", "jdbc:postgresql://localhost/")) {
+        // 마지막 두 주소는 글자는 바뀌지만 드라이버는 기존 stock을 고른다.
+        for (String url : List.of("jdbc:postgresql:stock", "jdbc:postgresql:///stock", "jdbc:postgresql://localhost/",
+                "jdbc:postgresql://localhost:5432/stock?PGDBNAME=stock",
+                "jdbc:postgresql:stock?ApplicationName=http://localhost/backend")) {
             assertThrows(IllegalStateException.class, () -> redirect(url, "t"), url);
         }
     }
