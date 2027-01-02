@@ -370,7 +370,7 @@ class KiwoomIngressTest {
                 var gap=json.readTree(messages.poll(5,TimeUnit.SECONDS));
                 assertEquals("GAP",gap.path("type").asString());
                 assertEquals(2,gap.path("ack").asLong());
-                assertEquals(1,db.queryForObject("SELECT count(*) FROM kiwoom_batches WHERE collector='fixture'",Integer.class));
+                assertEquals(0,db.queryForObject("SELECT count(*) FROM kiwoom_batches WHERE collector='fixture'",Integer.class));
             } finally { socket.abort(); }
         }
     }

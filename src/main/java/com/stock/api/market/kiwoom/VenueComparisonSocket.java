@@ -106,7 +106,6 @@ final class VenueComparisonSocket extends TextWebSocketHandler {
     private long append(Run run, Venue venue, JsonNode rows) {
         if (!rows.isArray() || rows.isEmpty() || rows.size() > 256) throw new IllegalArgumentException();
         var ch = run.channels.get(venue);
-        var values = new ArrayList<List<String>>();
         var parsed = new ArrayList<KiwoomRow>();
         String suffix = switch (venue) {
             case KRX -> "";
@@ -139,9 +138,8 @@ final class VenueComparisonSocket extends TextWebSocketHandler {
                     || (!parsed.isEmpty() && result.seq() != parsed.getLast().seq() + 1))
                 throw new IllegalArgumentException();
             parsed.add(result);
-            values.add(raw);
         }
-        return ch.store.append(ch.cursor, values, parsed, ignored -> {}).ack();
+        return ch.store.append(ch.cursor, parsed, ignored -> {}).ack();
     }
 
     private Map<String, Object> summary(Run run) {

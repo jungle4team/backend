@@ -3,10 +3,8 @@ package com.stock.api.market.kiwoom;
 import com.stock.api.market.candle.MinuteCandle;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketKey.Venue;
-import java.io.*;
 import java.time.*;
 import java.util.*;
-import java.util.zip.GZIPOutputStream;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
@@ -73,7 +71,7 @@ final class KiwoomStore {
                 .stream().findFirst().orElse(null);
     }
 
-    Commit append(Cursor cursor, List<List<String>> raw, List<KiwoomRow> rows,
+    Commit append(Cursor cursor, List<KiwoomRow> rows,
                   java.util.function.Consumer<List<KiwoomRow>> observe) {
         return tx.execute(status -> {
             long ack = db.queryForObject("""
@@ -85,23 +83,12 @@ final class KiwoomStore {
             var added = rows.subList(start,rows.size());
             long previous = ack;
             for (var row : added) if (row.seq()!=++ack) throw new Gap(previous);
-            db.update("""
-                    INSERT INTO kiwoom_batches(collector,session_us,first_seq,last_seq,payload_gzip)
-                    VALUES (?,?,?,?,?)
-                    """,collector,cursor.session(),added.getFirst().seq(),ack,compress(raw.subList(start,raw.size())));
+            // Originals stay on disk. Only the aggregate and its durable ACK commit together.
             var bars = merge(cursor,added);
             observe.accept(added);
             db.update("UPDATE kiwoom_cursor SET ack=? WHERE collector=? AND feed_id=?",ack,collector,cursor.feed());
             return new Commit(ack,added,bars);
         });
-    }
-
-    private byte[] compress(List<List<String>> rows) {
-        var bytes = new ByteArrayOutputStream();
-        try (var out = new GZIPOutputStream(bytes)) {
-            out.write(json.writeValueAsBytes(rows));
-        } catch (IOException error) { throw new UncheckedIOException(error); }
-        return bytes.toByteArray();
     }
 
     private static final String COLUMNS = "symbol,minute,open,high,low,close,volume";

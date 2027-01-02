@@ -41,16 +41,16 @@ py -3 scripts\kiwoom\relay.py C:\kiwoom-bridge\data\<YYYYMMDD>\mock_<16자리세
 {"v":1,"type":"TAIL","rows":[],"operation":{"receivedUs":1798592400000000,"code":"3"}}
 ```
 
-- [원본 열 순서](../scripts/kiwoom/rows.py)를 검사한다. 각 행은 문자열 배열이며 첫 값은 T(체결), B(10단계 호가), I(지수)다. 이후 공통 5개 열은 seq, recv_us_utc, date_kst, symbol, exchange_hhmmss다. T는 11개, B는 64개 열을 추가한다. 지수는 순번 보존용으로 공통 열만 전송한다. 체결가·체결량·호가 가격의 부호는 압축 기록에 보존하고 차트에는 절댓값을 쓴다.
+- [원본 열 순서](../scripts/kiwoom/rows.py)를 검사한다. 각 행은 문자열 배열이며 첫 값은 T(체결), B(10단계 호가), I(지수)다. 이후 공통 5개 열은 seq, recv_us_utc, date_kst, symbol, exchange_hhmmss다. T는 11개, B는 64개 열을 추가한다. 지수는 순번 보존용으로 공통 열만 전송한다. 체결가·체결량·호가 가격의 부호는 Windows 원본과 S3 보관 파일에 보존하고 차트에는 절댓값을 쓴다.
 - 장 상태는 복사본에서 9201 화면에 [키움 장 운영 구분 FID 215](https://download.kiwoom.com/web/openapi/kiwoom_openapi_plus_devguide_ver_1.5.pdf?dummyVal=0#page=42)를 등록해 관측한다. 수집기 타이머가 매초 operation.csv에 생존 시각과 최근 관측을 기록한다. 이 상태는 이벤트 순번과 독립적이다. 수신 전에는 장 상태를 추정하지 않는다. 원본의 세 CSV만으로 장 전환 이력은 복구할 수 없다.
 - `BACKFILL`은 연결 시작 시 이미 있던 행을 저장하고 분봉만 보완한다. `--follow`에서 시작 당시 세 파일 끝까지 읽은 뒤 `TAIL`로 바뀐다. 거래일과 수신 시각, 거래소 시각, 역순 여부를 검사한다. 오래된 틱은 실시간 최신가를 덮어쓰지 않는다. 유휴 시 약 2초마다 상태를 보낸다. `/api/health/market`에서 복구와 최신 체결·호가 수신을 구분한다. 실시간 표시는 모의 서버 수신을 뜻하며 매매 허가를 의미하지 않는다.
 
 ## 복구 및 운영 한계
 
 - 같은 ID에 송신기 한 개와 활성 백엔드 한 개를 둔다. DB가 재연결마다 새 연결 번호를 발급한다. 이전 연결의 쓰기와 이전 세션 진입을 막는다. 새 세션을 열기 전에 기존 세션의 마지막 순번을 확인한다. 파일을 교체하거나 세션 폴더를 재사용하지 않는다.
-- PostgreSQL 한 트랜잭션에서 커서를 잠그고 중복된 앞부분을 제외한 행만 압축 저장한다. 종목·거래일·분 단위 OHLCV와 순번이 함께 커밋된 뒤 ACK가 나간다. 전송기는 재접속 시 DB 순번이 로컬 체크포인트보다 앞서면 그만큼 건너뛰고, 뒤처지면 원본 처음부터 다시 읽는다. 시세 소켓을 다시 구독해야 새 연결의 데이터가 표시된다.
+- PostgreSQL 한 트랜잭션에서 커서를 잠그고 이미 처리한 순번을 제외한다. 틱·호가 원본은 Windows에서 보관하고 장 마감 후 S3에 올린다. V31의 kiwoom_batches 테이블에는 새 원본을 쓰지 않으며 기존 데이터나 마이그레이션을 삭제하지 않는다. 종목·거래일·분 단위 OHLCV와 순번이 함께 커밋된 뒤 ACK가 나간다. 전송기는 재접속 시 DB 순번이 로컬 체크포인트보다 앞서면 그만큼 건너뛰고, 뒤처지면 원본 처음부터 다시 읽는다. 시세 소켓을 다시 구독해야 새 연결의 데이터가 표시된다.
 - 순번이 빠지면 마지막 연속 번호와 `GAP`을 반환하고 중단한다. 파일 쓰기 중 불완전한 행은 기다린다. 종료 후 session.txt의 last_seq, queue_drops, write_error를 검사한다. OCX 미수신, 원본 유실, 큐 드롭은 재전송으로 복구할 수 없다. 임의로 순번을 당기지 않는다.
-- 자동 삭제는 없다. Windows 세션 파일은 대조가 끝날 때까지 보존한다. 운영 전 PostgreSQL의 kiwoom_batches, kiwoom_minutes 및 WAL 증가량, 피크 전송 지연, 보존 기간과 삭제 절차를 점검한다. 실제 Windows OCX의 장 상태 등록과 체결·호가 동시 수신, 장중 서버 재시작은 모의 서버에서 별도 확인한다.
+- 자동 삭제는 없다. Windows 세션 파일은 대조가 끝날 때까지 보존한다. 운영 전 PostgreSQL의 kiwoom_cursor, kiwoom_minutes 및 WAL 증가량, 피크 전송 지연, 보존 기간과 삭제 절차를 점검한다. 실제 Windows OCX의 장 상태 등록과 체결·호가 동시 수신, 장중 서버 재시작은 모의 서버에서 별도 확인한다.
 
 ## 실전 수신 계약
 
@@ -105,7 +105,7 @@ py -3 scripts\kiwoom\relay.py C:\kiwoom-bridge\data\<YYYYMMDD>\mock_<16자리세
 
 ## 재생 검증
 
-`build/kiwoom-replay.zip`으로 2026년 12월 30일 팀 KRX 모의 녹화 ZIP을 연결하고 격리 DB에서 `KiwoomIngressTest.backfillKeepsExchangeOrderAndReplaysOptionalArchive`를 실행한다. ZIP이 없으면 소형 역순 사례만 실행한다. 대규모 검증은 ZIP에서 순번으로 병합한 512건 이하 배치를 Spring 수신기에 직접 전달한다. 중간 재연결과 재전송을 포함해 최종 ACK, 압축 배치의 저장 건수, 원본 분봉별 OHLCV와 체결 수를 확인한다. 결과는 `build/kiwoom-replay-result.txt`에 남는다. 전체 ZIP을 매번 재생하지 않도록 검증 후 링크를 분리한다.
+`build/kiwoom-replay.zip`으로 2026년 12월 30일 팀 KRX 모의 녹화 ZIP을 연결하고 격리 DB에서 `KiwoomIngressTest.backfillKeepsExchangeOrderAndReplaysOptionalArchive`를 실행한다. ZIP이 없으면 소형 역순 사례만 실행한다. 대규모 검증은 ZIP에서 순번으로 병합한 512건 이하 배치를 Spring 수신기에 직접 전달한다. 중간 재연결과 재전송을 포함해 최종 ACK, 원본 배치 저장 0건, 원본 분봉별 OHLCV와 체결 수를 확인한다. 결과는 `build/kiwoom-replay-result.txt`에 남는다. 전체 ZIP을 매번 재생하지 않도록 검증 후 링크를 분리한다.
 
 속도 측정에는 CSV 판독과 DB 커밋이 들어간다. OCX 이전의 누락이나 TLS 네트워크, 브라우저까지의 전달 성능은 별도로 확인한다. 원본을 실시간 TAIL로 전환하지 않는다. `build/reference`에 팀 `symbols.txt`와 공개 마스터 ZIP 두 개가 있으면 별도 종목 대조 테스트도 실행된다.
 

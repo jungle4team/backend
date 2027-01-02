@@ -206,7 +206,7 @@ V20까지 적용된 DB에서는 V21 자산 스냅샷, V22 주문 취소 요청, 
 | [V28](../src/main/resources/db/migration/V28__account_privacy.sql) | 과거 거래 동의, 계좌 소유권 복합키, 선택 활동 원본과 파생 결과. 공유 DB에는 V26·V27 선적용 필요 |
 | [V29](../src/main/resources/db/migration/V29__preserve_daily_buy_budget.sql) | 해제 계좌의 당일 사용분을 회원의 일일 한도에 합산한다. 계좌 ID와 주문 원본은 남기지 않는다 |
 | [V30](../src/main/resources/db/migration/V30__live_reconciliation_leases.sql) | 계좌·거래일별 주문 대조 실행권 |
-| [V31](../src/main/resources/db/migration/V31__kiwoom_ingest.sql) | 키움 수신 순번·압축 원본·분봉 |
+| [V31](../src/main/resources/db/migration/V31__kiwoom_ingest.sql) | 키움 수신 순번·분봉 및 기존 배치 테이블 |
 | [V32](../src/main/resources/db/migration/V32__kiwoom_stock_seed.sql) | 키움 종목 초기 적재와 ISIN 검증 |
 | [V33](../src/main/resources/db/migration/V33__kiwoom_trading_days.sql) | 키움 실전 개장 근거 |
 | [V34](../src/main/resources/db/migration/V34__kiwoom_history_lookup.sql) | 키움 분봉의 수집기·종목·날짜·분 조회 인덱스 |

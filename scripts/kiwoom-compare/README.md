@@ -72,4 +72,4 @@ py -3 -B relay.py captures\compare_시작시각 --send --follow --output reports
 ```
 
 - HELLO는 세션과 10종목 목록을 전송한다. 서버는 거래소별 마지막 커밋 순번을 반환한다. BATCH는 경로별 최대 256행이다. 연결 장애 후에는 CSV 처음부터 순번을 검사하고 DB ACK 이후만 재전송한다. 완료 후 SUMMARY 응답으로 원본 집계와 대조한다. 송신기가 비정상 종료되면 같은 원본과 새 출력 폴더로 재실행한다. 원본을 수정하거나 과거 세션 ID를 재사용하지 않는다.
-- V31에서 생성한 kiwoom_cursor, kiwoom_batches, kiwoom_minutes를 사용한다. collector 값은 compare: 로 시작하며 세션·목록·경로별로 분리된다. 정규 실시간 피드와 기존 주문 경로에 발행하지 않는다. 장시간 녹화 시 DB와 로컬 디스크 여유를 먼저 확인한다. 비교는 S3 적재나 전 종목 서비스 배포와 별개다.
+- V31에서 생성한 kiwoom_cursor와 kiwoom_minutes를 사용한다. kiwoom_batches에 원본을 저장하지 않는다. collector 값은 compare: 로 시작하며 세션·목록·경로별로 분리된다. 정규 실시간 피드와 기존 주문 경로에 발행하지 않는다. 장시간 녹화 시 DB와 로컬 디스크 여유를 먼저 확인한다. 비교는 S3 적재나 전 종목 서비스 배포와 별개다.

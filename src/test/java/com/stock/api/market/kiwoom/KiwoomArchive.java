@@ -83,7 +83,8 @@ final class KiwoomArchive {
             assertEquals(7_714_997,book.count);
             assertEquals(28_084,index.count);
             assertEquals(12_211_790,seq);
-            assertEquals(seq,db.queryForObject("SELECT sum(last_seq-first_seq+1) FROM kiwoom_batches WHERE collector=?",Long.class,id));
+            assertEquals(seq,db.queryForObject("SELECT ack FROM kiwoom_cursor WHERE collector=?",Long.class,id));
+            assertEquals(0,db.queryForObject("SELECT count(*) FROM kiwoom_batches WHERE collector=?",Integer.class,id));
             // Compare by key, not by the recorder's output order.
             var expected = new HashMap<String,String>();
             for (String s; (s = minutes.readLine()) != null;) {

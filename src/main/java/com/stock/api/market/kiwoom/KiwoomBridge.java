@@ -141,7 +141,7 @@ final class KiwoomBridge implements KiwoomCollector {
         // Never let a submit see a partially applied frame or wait for JDBC under its send permit.
         revision++;
         try {
-            long ack = apply(feed,live,data,rows,current,phase,now,day,controls);
+            long ack = apply(feed,live,rows,current,phase,now,day,controls);
             checks = controls == null ? null : controls.monotonic(riskWatermark);
             return ack;
         } catch (RuntimeException failure) {
@@ -152,12 +152,12 @@ final class KiwoomBridge implements KiwoomCollector {
         }
     }
 
-    private long apply(long feed, boolean live, List<List<String>> data, List<KiwoomRow> rows, Operation current,
+    private long apply(long feed, boolean live, List<KiwoomRow> rows, Operation current,
                        MarketPhase phase, Instant now, LocalDate day, KiwoomLiveChecks controls) {
         var age = Duration.ofMillis(Math.min(3000,ttl));
         boolean observe = !witnessed && controls != null && controls.pulse().isAfter(now.minus(age))
                 && phase == MarketPhase.REGULAR;
-        var commit = store.append(cursor,data,rows,added -> {
+        var commit = store.append(cursor,rows,added -> {
             if (observe) days.observe(cursor,added,now,age,current);
         });
         if (observe && commit.added().stream().anyMatch(row -> row.trade()!=null))
