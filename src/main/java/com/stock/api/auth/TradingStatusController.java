@@ -49,6 +49,13 @@ record TradingStatusController(Optional<Live> live) {
             long user = member.userId();
             var ids = accounts.activeCandidates(user);
             boolean idle = member.ordersLocked();
+            if (!server.dispatchEnabled()) {
+                Long account = ids.size() == 1 && accounts.active(user, ids.getFirst()) ? ids.getFirst() : null;
+                var snapshot = account == null ? ExecutionFeedStatus.Snapshot.IDLE
+                        : feed.map(f -> f.snapshot(user, account)).orElse(ExecutionFeedStatus.Snapshot.IDLE);
+                return new TradingStatus(Mode.DISABLED, account, account != null, false, idle,
+                        snapshot.connected(), snapshot, Reason.LIVE_DISABLED, instrument);
+            }
             if (ids.size() > 1)
                 return new TradingStatus(Mode.LIVE, null, true, false, idle, false, ExecutionFeedStatus.Snapshot.IDLE, Reason.MULTIPLE_ACCOUNTS, instrument);
             if (ids.isEmpty() || !accounts.active(user, ids.getFirst()))

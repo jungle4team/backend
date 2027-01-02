@@ -18,11 +18,11 @@
 
 | 경로 | 활성화 조건 | 연결 수명과 제한 |
 | --- | --- | --- |
-| [차트](market-websocket.md) | local에서 시세 전용 키와 공유 설정, `market.websocket.enabled=true`, prod·demo 제외 | /ws/market은 기존 로그인 세션과 필수 동의를 요구한다. 회원들이 서버 공통 시세 공급자를 공유한다. 개인 계좌 연결은 필요하지 않다. |
-| [개인 통보](kis-executions.md) | 위 조건에 `market.executions.enabled=true` 추가 | 활성 실계좌가 하나인 회원의 개인 소켓에 H0STCNI0을 등록한다. 서버에 저장된 HTS ID로만 요청한다. 해당 회원의 마지막 인증 시세 세션이 종료되면 수신도 끝난다. |
-| [실전 주문](live-order-guard.md) | local에서 `orders.live.enabled=true`, prod·demo·mock-orders 제외 | 서버가 LiveOrderController.Server 빈을 제공하고 Rules.mode()가 LIVE여야 한다. LiveTradingConfiguration이 서버 설정과 주문 채널을 제공한다. |
+| [차트](market-websocket.md) | 로컬 또는 [운영](production-runtime.md) 시세 전용 키와 공유 설정, `market.websocket.enabled=true` | /ws/market은 기존 로그인 세션과 필수 동의를 요구한다. 회원들이 서버 공통 시세 공급자를 공유한다. 개인 계좌 연결은 필요하지 않다. |
+| [개인 통보](kis-executions.md) | 위 조건에 `market.executions.enabled=true` 추가 | 활성 실계좌가 하나인 회원의 개인 소켓에 H0STCNI0을 등록한다. 서버에 저장된 HTS ID로만 요청한다. 해당 회원의 인증 시세 세션과 개인 SSE가 모두 닫히면 수신이 끝난다. |
+| [실전 주문](live-order-guard.md) | 로컬 또는 운영에서 `orders.live.enabled=true` | 서버가 LiveOrderController.Server 빈을 제공하고 Rules.mode()가 LIVE여야 한다. LiveTradingConfiguration이 서버 설정과 주문 채널을 제공한다. |
 
-기본 설정은 모두 꺼져 있다. 실전 주문에는 실제 로그인으로 발급한 AccountSession, 주문 거래소의 유효한 시세, 거래일별 시간표와 [서버 정책](live-order-guard.md)이 필요하다. V12 적용만으로 주문 권한을 얻을 수 없다. 거래 버튼 활성화나 운영 전환의 근거로 모의 시험 결과를 사용하지 않는다.
+실전 주문 전송은 기본적으로 꺼져 있다. 실전 주문에는 실제 로그인으로 발급한 AccountSession, 주문 거래소의 유효한 시세, 거래일별 시간표와 [서버 정책](live-order-guard.md)이 필요하다. V12 적용만으로 주문 권한을 얻을 수 없다. 거래 버튼 활성화나 운영 전환의 근거로 모의 시험 결과를 사용하지 않는다.
 
 - [로그인 상태](google-login.md)의 `GET /api/auth/me`는 `orderLocked`를 항상 `true`로 반환한다. 주문 화면은 [GET /api/trading/status](trading-status.md)로 현재 세션의 잠금과 계좌별 주문 권한을 확인한다.
 - [주문 초안](live-order-preview.md)은 예상 금액과 체결 후 비중을 저장한다. 취소 또는 잔고 정보 부족으로 값이 null이면 화면에서도 미확인으로 구분한다.
@@ -84,7 +84,7 @@
 
 ## 장중 확인 전 주의점
 
-기존 한투 소켓은 ws:// 연결이다. 개인 통보 구독 응답의 키와 IV가 전송 중 노출될 수 있어 운영 사용 전 전송 구간 보호를 확인해야 한다. 실제 HTS ID와 암호화 응답 형식, 정정·취소별 일별 조회 행, 재접속 전후 누계 일치는 검증하지 않았다. 인증 정보·복호화 키·통보 원문은 검증 기록에 포함하지 않는다.
+로컬 한투 소켓은 ws:// 연결이다. 운영에서는 신뢰할 수 있는 wss:// 주소를 명시한다. 개인 통보 구독 응답의 키와 IV가 전송 중 노출될 수 있어 운영 사용 전 전송 구간 보호를 확인해야 한다. 실제 HTS ID와 암호화 응답 형식, 정정·취소별 일별 조회 행, 재접속 전후 누계 일치는 검증하지 않았다. 인증 정보·복호화 키·통보 원문은 검증 기록에 포함하지 않는다.
 
 ## 6개 후속 기능 통합 검증
 

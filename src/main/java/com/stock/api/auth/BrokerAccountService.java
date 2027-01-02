@@ -1,5 +1,6 @@
 package com.stock.api.auth;
 
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.kis.*;
 import java.util.*;
 import org.springframework.context.ApplicationEventPublisher;
@@ -11,7 +12,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 public class BrokerAccountService {
     public record ConnectionsChanged(long userId) {}
     public record Summary(long accountId, String broker, String environment, String status) {

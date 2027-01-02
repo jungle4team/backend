@@ -18,7 +18,7 @@ GOOGLE_REDIRECT_URI=http://localhost:5173/login/oauth2/code/google
 4. 백엔드에서 `./gradlew bootRun --args='--spring.profiles.active=local,google'`로 실행한다. Windows에서는 `.\gradlew.bat`을 사용한다. 한투 연결 검증에만 별도 [저장 키](accounts.md)가 필요하다.
 5. 실제 브라우저에서 확인하려면 프론트를 5173 포트에서 실행하고 `http://localhost:5173/#login`에 접속한다. Vite에서 `/oauth2`, `/login/oauth2`, `/api`를 같은 백엔드(기본 8080)로 전달해야 한다. 로그인 시작과 콜백 모두 같은 브라우저 호스트를 사용한다. `localhost`와 `127.0.0.1`을 섞으면 세션이 이어지지 않는다.
 
-`prod,google`은 HTTPS 콜백과 Secure 쿠키를 사용한다. 운영 환경에서는 DB 및 구글 환경변수를 서버에서 주입한다. `google`이 꺼져 있거나 `demo`가 켜져 있으면 로그인 경로가 활성화되지 않는다. 계좌 API는 현재 `local` 전용이다.
+`prod,google`은 HTTPS 콜백과 Secure 쿠키를 사용한다. 운영 환경에서는 DB 및 구글 환경변수를 서버에서 주입한다. `google`이 꺼져 있거나 `demo`가 켜져 있으면 로그인 경로가 활성화되지 않는다. 운영 계좌 API와 시세 연동에는 [운영 프로필 설정](production-runtime.md)이 추가로 필요하다. 신규 가입 API는 여전히 로컬 전용이다.
 
 ## 프론트 연동
 

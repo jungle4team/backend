@@ -1,6 +1,6 @@
 package com.stock.api.auth;
 
-import com.stock.api.kis.LiveMarketHealth;
+import com.stock.api.market.stream.LiveMarketHealth;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketPhase;
 import com.stock.api.market.quote.KisQuoteSource;

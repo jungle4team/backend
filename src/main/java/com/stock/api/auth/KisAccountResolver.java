@@ -1,5 +1,6 @@
 package com.stock.api.auth;
 
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.kis.KisVault;
 import java.util.List;
 import java.util.UUID;
@@ -11,7 +12,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 /** 계좌 연결 서비스에 의존하지 않고 소유권과 저장된 인증 정보를 한 번에 확인한다. */
 @Service
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 public class KisAccountResolver {
     public record Binding(long userId, long accountId) {}
     public record Authorized(KisVault.Owner owner, KisVault.Sealed sealed) {}

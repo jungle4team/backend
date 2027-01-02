@@ -24,6 +24,7 @@ import java.math.BigDecimal;
 import java.time.*;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.function.BooleanSupplier;
 import javax.sql.DataSource;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
@@ -32,7 +33,7 @@ import org.springframework.web.bind.annotation.*;
 
 /** An explicit server binding is required even when the feature flag is on. */
 @RestController
-@Profile("local & !prod & !demo & !mock-orders")
+@Profile(KisProfiles.TRADING)
 @ConditionalOnProperty(name = "orders.live.enabled", havingValue = "true")
 @RequestMapping("/api/accounts/{accountId}/live-orders")
 public final class LiveOrderController {
@@ -44,7 +45,14 @@ public final class LiveOrderController {
     }
 
     public record Limits(boolean allowed, long tickSize, long maxQuantity) implements InstrumentLimits {}
-    public record Server(Rules rules, Clock clock, Duration maxAge, KisOrderChannels channels) {}
+    public record Server(Rules rules, Clock clock, Duration maxAge, KisOrderChannels channels,
+                         BooleanSupplier accepting) {
+        public Server(Rules rules, Clock clock, Duration maxAge, KisOrderChannels channels) {
+            this(rules, clock, maxAge, channels, () -> true);
+        }
+
+        boolean dispatchEnabled() { return channels != null && rules.mode() == Mode.LIVE && accepting.getAsBoolean(); }
+    }
     public enum Kind { LIMIT, MARKET, REVISE_LIMIT, REVISE_MARKET, CANCEL }
     // SOR identifies an existing broker order. It must never become a market-data subscription.
     public enum Route { KRX, NXT, SOR, INTEGRATED }
@@ -123,6 +131,8 @@ public final class LiveOrderController {
             login = (AccountSession) http.getAttribute(AccountSession.ATTRIBUTE);
             account = new BrokerAccount(accountId);
             if (mode() != Mode.LIVE) throw new SecurityException();
+            // Admit once. A drain must not interrupt a broker handoff or its durable receipt commit.
+            if ("POST".equals(http.getMethod()) && !server.dispatchEnabled()) throw new Draining();
             accounts.requireOwnedAccount(currentUserId(), accountId);
             if ("POST".equals(http.getMethod()) && !login.beginOrderInteraction()) throw new OrderIdle();
             changes = new KisLiveActions(this, accounts, actions, server.clock(), server.maxAge(), reads, server.channels());
@@ -149,21 +159,21 @@ public final class LiveOrderController {
         }
         public Supplier<Market> prepareMarket(long userId, BrokerAccount target, MarketKey key, long price) {
             if (!account.equals(target) || userId != currentUserId()) throw new SecurityException();
-            return marketData.prepareChange(userId, target, key, price, server);
+            return marketData.forSession(login).prepareChange(userId, target, key, price, server);
         }
         public Supplier<KisLiveOrders.CancelWindow> prepareCancellation(long user, BrokerAccount target, MarketKey key) {
             if (!account.equals(target) || user != currentUserId()) throw new SecurityException();
-            return marketData.prepareCancellation(key, server.clock());
+            return marketData.forSession(login).prepareCancellation(key, server.clock());
         }
 
         public Supplier<Market> prepareNewLimit(long userId, BrokerAccount target, MarketKey key, long price) {
             if (!account.equals(target) || userId != currentUserId()) throw new SecurityException();
-            return marketData.prepare(userId, target, key, price, server);
+            return marketData.forSession(login).prepare(userId, target, key, price, server);
         }
 
         public Supplier<Market> prepareMarketPrice(long user, BrokerAccount target, MarketKey key) {
             if (!account.equals(target) || user != currentUserId()) throw new SecurityException();
-            return marketData.prepareMarketPrice(user, target, key, server);
+            return marketData.forSession(login).prepareMarketPrice(user, target, key, server);
         }
 
         KisLiveActions.View load(UUID id) {
@@ -177,7 +187,9 @@ public final class LiveOrderController {
             + "주문 권한이 없으면 FORBIDDEN, CSRF 검증에 실패하면 CSRF_INVALID입니다.";
     private static final String LIMIT_CONFLICT = "venue 생략 시 KRX. NXT는 애프터마켓 신규 수동 지정가만 지원하며 동일한 사유에 NXT_ 접두어를 사용합니다. 지정가 전송 전 차단 사유는 KRX_LIMIT, KRX_CALENDAR, KRX_TIME, "
             + "KRX_PRICE, KRX_SESSION, KRX_STALE, KRX_DISCONNECTED, KRX_WRONG_VIEW, "
-            + "KRX_TRADE_UNSAFE입니다. 수동 지정가의 호가 지연·한쪽 잔량 부재는 경고만 표시합니다. ORDER_UNAVAILABLE의 선택 필드 reason은 조건별 사유입니다. 재전송 허가는 아닙니다. ";
+            + "KRX_TRADE_UNSAFE입니다. 한투 시세의 수동 지정가에는 호가 지연·한쪽 잔량 부재를 경고만 표시합니다. "
+            + "키움 시세는 양방향 호가가 필요합니다. 위험 정보 미확인 RISK_UNCONFIRMED, 만료 RISK_STALE, "
+            + "정지 TRADING_HALTED, VI 발동 VI_ACTIVE를 ORDER_UNAVAILABLE의 reason으로 구분합니다. 재전송 허가는 아닙니다. ";
     private static final String VI_CONFLICT = "시장가 신규·정정 시 VI 발동 중이면 VI_ACTIVE, "
             + "당일 이력이 없는 빈 배열(output=[])이거나 조회 실패 등으로 해제를 확인할 수 없으면 VI_UNCONFIRMED. "
             + "두 경우 모두 주문을 전송하지 않습니다.";
@@ -261,7 +273,7 @@ public final class LiveOrderController {
             if (request.manualLimits()) {
                 var market = new MarketKey(terms.symbol(), venue, day);
                 request.draftLimits(user, request.account, market, order.limitPrice()).requireLimit(order);
-                marketData.validateManualDraft(market, order.limitPrice(), server.clock());
+                marketData.forSession(request.login).validateManualDraft(market, order.limitPrice(), server.clock(), server.maxAge());
             }
             return response(request.load(request.orders.draftForReview(order).id()));
         }
@@ -279,13 +291,6 @@ public final class LiveOrderController {
                 ? new KisOrder.Cancel(key, day, original, qty)
                 : new KisOrder.Revise(key, day, original,
                     limit ? new KisOrder.Limit(terms.limitPrice()) : KisOrder.Market.INSTANCE, qty)));
-    }
-
-    @GetMapping("/{id}")
-    ApiResponse<Status> get(HttpServletRequest http, @PathVariable long accountId, @PathVariable UUID id) {
-        var request = new Request(http, accountId);
-        var receipt = receipts.find(request.currentUserId(), accountId, id, true);
-        return receipt.isPresent() ? new ApiResponse<>(receipt.get()) : response(request.load(id));
     }
 
     @PostMapping("/{id}/submit")
@@ -318,7 +323,7 @@ public final class LiveOrderController {
         return response(request.changes.submit(saved.review(), true));
     }
 
-    private static ApiResponse<Status> response(KisLiveActions.View view) {
+    static ApiResponse<Status> response(KisLiveActions.View view) {
         var review = view.review();
         var command = review.command();
         var price = command instanceof KisOrder.Cash cash ? cash.price() :
@@ -341,6 +346,14 @@ public final class LiveOrderController {
     @ExceptionHandler(OutcomeUnknown.class)
     @ResponseStatus(HttpStatus.CONFLICT)
     ApiError unknown() { return new ApiError(409, "OUTCOME_UNKNOWN", "접수 여부를 확인 중입니다. 다시 전송하지 마세요."); }
+
+    private static final class Draining extends RuntimeException {}
+
+    @ExceptionHandler(Draining.class)
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    ApiError draining() {
+        return new ApiError(503, "ORDER_DRAINING", "서버 준비 또는 종료 중이라 새 주문을 받지 않습니다.");
+    }
 
     private static final class OrderIdle extends SecurityException {}
 

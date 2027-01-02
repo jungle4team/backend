@@ -5,6 +5,7 @@
 | 구분 | SQL에 정의된 범위 | 확인 기준 |
 | --- | --- | --- |
 | [Flyway V1~V23](../src/main/resources/db/migration) | 기본 스키마에 테이블 27개, 외래키 30개 | 애플리케이션 테이블만 집계한다. V19에서 회원별 관심종목을, V21에서 일별 자산과 보유 종목을, V22에서 주문 취소 요청을 추가한다. |
+| [시세·거래 V30~V35](production-runtime.md#db-이력-확인) | 주문 대조 실행권, 키움 수신, 종목 초기 적재, 거래일, 분봉 조회 인덱스, 거래 권한 이력 | 단독 검증본은 빈 전용 DB를 사용한다. |
 | [가상 주문 SQL](../src/main/resources/db/order/virtual_orders.sql) | 가상 주문·체결·이벤트 테이블 3개, 외래키 2개 | 녹화용 스키마에 별도로 적용하며 기본 스키마 집계에서 제외한다. |
 
 특정 DB에 적용된 버전은 해당 DB의 `flyway_schema_history`에서 확인한다. 앞의 두 물리 ERD에서 연결선은 SQL 외래키를 나타낸다. [팀 논리 설계](#팀-논리-설계와-구현-후보)에는 구현 후보와 업무상 연결도 포함된다.
@@ -153,6 +154,12 @@ V20까지 적용된 DB에서는 V21 자산 스냅샷, V22 주문 취소 요청, 
 | [V21](../src/main/resources/db/migration/V21__create_asset_snapshots.sql) | 일별 실전계좌 자산과 보유 종목. 공유 DB는 [마이그레이션 적용 순서](../README.md#flyway-마이그레이션-순서)를 확인한다. |
 | [V22](../src/main/resources/db/migration/V22__receipt_cancellations.sql) | 외부 주문과 NXT 취소 요청을 원주문 경로별로 기록하고 미확정 요청의 중복 전송을 방지한다. |
 | [V23](../src/main/resources/db/migration/V23__sell_all_review.sql) | 전량 매도 초안을 표시한다. 계좌·거래일·종목별 전량 매도 진행 건을 한 건으로 제한한다. |
+| [V30](../src/main/resources/db/migration/V30__live_reconciliation_leases.sql) | 계좌·거래일별 주문 대조 실행권 |
+| [V31](../src/main/resources/db/migration/V31__kiwoom_ingest.sql) | 키움 수신 순번·압축 원본·분봉 |
+| [V32](../src/main/resources/db/migration/V32__kiwoom_stock_seed.sql) | 키움 종목 초기 적재와 ISIN 검증 |
+| [V33](../src/main/resources/db/migration/V33__kiwoom_trading_days.sql) | 키움 실전 개장 근거 |
+| [V34](../src/main/resources/db/migration/V34__kiwoom_history_lookup.sql) | 키움 분봉의 수집기·종목·날짜·분 조회 인덱스 |
+| [V35](../src/main/resources/db/migration/V35__live_permission_audit.sql) | 운영 주문 권한 변경 이력 |
 
 ```mermaid
 erDiagram
@@ -330,7 +337,7 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 
 마스터 갱신 시 활성 ETF의 프로필을 같은 트랜잭션에서 갱신한다. 분류표와 불일치하면 `UNMAPPED`로 덮어써서 이전 매핑을 제거한다. 같은 시장·코드가 다른 유형의 활성 종목에 재사용되면 마스터 갱신과 ETF 단독 동기화 모두 기존 프로필을 삭제한다. 비활성 ETF의 프로필은 유지하고 검색에서 제외한다.
 
-배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 V1~V23을 순서대로 적용한다.
+배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 이 브랜치의 마이그레이션을 순서대로 적용한다.
 
 ## 추가 설계 대상
 

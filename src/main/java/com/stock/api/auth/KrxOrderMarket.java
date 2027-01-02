@@ -1,13 +1,16 @@
 package com.stock.api.auth;
 
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.market.model.NxtAfterMarket;
-import com.stock.api.kis.LiveMarketHealth;
+import com.stock.api.market.stream.LiveMarketHealth;
+import com.stock.api.market.stream.StreamingOrderSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import static com.stock.api.order.guard.OrderBlock.Reason.*;
 import com.stock.api.kis.KisLiveOrders.CancelWindow;
 import com.stock.api.order.guard.OrderBlock;
-import static com.stock.api.order.guard.OrderBlock.Reason.CANCEL_SESSION_UNAVAILABLE;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketPhase;
-import com.stock.api.market.quote.KisQuoteSource;
+import com.stock.api.market.quote.MarketQuoteSource;
 import com.stock.api.market.quote.QuoteClientProvider;
 import com.stock.api.market.quote.KrxSessions;
 import com.stock.api.order.guard.LiveOrderGuard.Market;
@@ -20,8 +23,18 @@ import org.springframework.stereotype.Component;
 
 /** Remote observations precede the order reservation. The returned supplier performs local checks only. */
 @Component
-@Profile("local & !prod & !demo & !mock-orders")
-record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<LiveMarketHealth> health) {
+@Profile(KisProfiles.TRADING)
+record KrxOrderMarket(MarketQuoteSource source, KrxSessions sessions, Optional<LiveMarketHealth> health,
+                      AccountSession login) {
+    @Autowired
+    KrxOrderMarket(MarketQuoteSource source, KrxSessions sessions, Optional<LiveMarketHealth> health) {
+        this(source,sessions,health,null);
+    }
+
+    KrxOrderMarket forSession(AccountSession login) {
+        return new KrxOrderMarket(source,sessions,health,login);
+    }
+
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
 
     Supplier<Market> prepare(long user, BrokerAccount account, MarketKey key, long limit,
@@ -40,6 +53,21 @@ record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<Live
         var day = key.tradingDay();
         if (key.venue() == MarketKey.Venue.INTEGRATED || !day.equals(LocalDate.now(clock.withZone(SEOUL))))
             throw new OrderBlock(CANCEL_SESSION_UNAVAILABLE);
+        if (source instanceof StreamingOrderSource stream) {
+            try {
+                var end = verifiedEnd(key,clock);
+                var sample = stream.prepareCancellation(key);
+                return () -> {
+                    try {
+                        return new CancelWindow(key,sample.get(),end);
+                    } catch (OrderBlock blocked) {
+                        throw new OrderBlock(CANCEL_SESSION_UNAVAILABLE);
+                    }
+                };
+            } catch (OrderBlock failure) {
+                throw new OrderBlock(CANCEL_SESSION_UNAVAILABLE);
+            }
+        }
         try {
             var client = source.bind(key.symbol(), key.venue(), clock);
             calendar(key, calendarClient(key, clock, client), false);
@@ -99,9 +127,36 @@ record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<Live
         }
     }
 
+    private Instant verifiedEnd(MarketKey key, Clock clock) {
+        if (key.venue()!=MarketKey.Venue.KRX) throw new OrderBlock(ROUTE_UNAVAILABLE);
+        var now = clock.instant().atZone(SEOUL);
+        var day = key.tradingDay();
+        var hours = sessions.sessions().get(day);
+        if (!day.equals(now.toLocalDate()) || hours==null || now.toLocalTime().isBefore(hours.open())
+                || !now.toLocalTime().isBefore(hours.close())) throw new OrderBlock(MARKET_UNAVAILABLE);
+        var proof = source.krxCalendar(clock);
+        if (proof==null || proof.venue()!=key.venue() || !day.equals(proof.date())
+                || !Boolean.TRUE.equals(proof.openDay())) throw new OrderBlock(MARKET_UNAVAILABLE);
+        return day.atTime(hours.close()).atZone(SEOUL).toInstant();
+    }
+
+    private static void checkLimit(long limit, StreamingOrderSource.Quote quote) {
+        if (limit<=1 || limit<quote.lower() || limit>quote.upper()) throw new OrderBlock(PRICE_RANGE);
+        if (limit % LiveTradingRules.tick(limit)!=0) throw new OrderBlock(INVALID_TICK);
+    }
+
     // Validate the requested price against today's exchange bounds before showing a review.
     // The calendar caches the day only. No price or order approval survives the request.
     void validateManualDraft(MarketKey key, long limit, Clock clock) {
+        validateManualDraft(key,limit,clock,Duration.ofSeconds(3));
+    }
+
+    void validateManualDraft(MarketKey key, long limit, Clock clock, Duration age) {
+        if (source instanceof StreamingOrderSource stream) {
+            verifiedEnd(key,clock);
+            checkLimit(limit,stream.prepareQuote(login,key,age).get());
+            return;
+        }
         if (key.venue() == MarketKey.Venue.INTEGRATED || !key.tradingDay().equals(LocalDate.now(clock.withZone(SEOUL))))
             throw new IllegalArgumentException();
         var client = source.bind(key.symbol(), key.venue(), clock);
@@ -132,6 +187,21 @@ record KrxOrderMarket(KisQuoteSource source, KrxSessions sessions, Optional<Live
     private Supplier<Market> prepare(long user, BrokerAccount account, MarketKey key, long limit,
                                      LiveOrderController.Server server, boolean marketPrice, boolean manual) {
         var clock = server.clock();
+        if (source instanceof StreamingOrderSource stream) {
+            if (login==null || login.userId()!=user) throw new SecurityException();
+            var end = verifiedEnd(key,clock);
+            var prepared = stream.prepareQuote(login,key,server.maxAge());
+            return () -> {
+                var limits = server.rules().limits(user,account,key,limit);
+                var quote = prepared.get();
+                var now = clock.instant();
+                if (!now.isBefore(end) || quote.oldest().isAfter(now)
+                        || !now.isBefore(quote.oldest().plus(server.maxAge()))) throw new OrderBlock(MARKET_UNAVAILABLE);
+                if (!marketPrice) checkLimit(limit,quote);
+                return new Market(key,true,MarketPhase.REGULAR,end,true,quote.oldest(),quote.price(),
+                        limits.allowed(),quote.lower(),quote.upper(),limits.tickSize(),limits.maxQuantity());
+            };
+        }
         var day = key.tradingDay();
         boolean nxt = key.venue() == MarketKey.Venue.NXT;
         boolean supported = key.venue() == MarketKey.Venue.KRX || (nxt && manual && !marketPrice);

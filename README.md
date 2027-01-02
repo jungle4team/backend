@@ -2,6 +2,8 @@
 
 [DB 설계와 ERD](docs/database.md) · [환경변수와 오류 응답](docs/runtime.md) · [다중 종목·시장 구독](docs/market-subscriptions.md) · [실시간 시세 복구](docs/market-recovery.md) · [가상 주문과 잔고 계약](docs/virtual-order-contract.md) · [브리핑 뉴스·공시 조회](docs/briefing-news.md)
 
+[운영 프로필·배포 및 주문 복구](docs/production-runtime.md) · [로컬 시연](docs/local-web.md)
+
 ## 협업 기준
 
 - [팀 기능명세서](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b)에서 사용자 흐름과 기능 범위를 관리한다. 로그인 방식이나 온보딩 순서가 바뀌면 이 페이지를 갱신한다.
@@ -129,6 +131,10 @@ docker run --rm --network infra_default -p 127.0.0.1:8080:8080 \
 - [구글 로그인 설정과 API](docs/google-login.md)를 참고해 `local,google`로 실행한다. 프론트의 Google 버튼은 `/oauth2/authorization/google`로 이동한다.
 - 이 브랜치에서는 V13과 V14를 적용하기 전에 [마이그레이션 순서](#flyway-마이그레이션-순서)를 확인하고 전용 DB나 스키마를 쓴다. `local,google`에서 `POST /api/auth/signup`으로 약관 동의와 프로필을 저장하면 가입이 완료된다.
 
+## 공용 시세와 개인 거래
+
+[운영 프로필](docs/production-runtime.md)은 키움 KRX 시세와 한투 개인 계좌를 분리한다. Windows 수집기 전송 어댑터는 아직 제공하지 않는다. 기본 설정에서는 시세 수신과 실전 주문 전송이 꺼져 있다. 로컬 한투 시세 설정은 아래와 같다.
+
 ## 한투 서버 시세
 
 `local` 프로필에서 [환경설정 예시](.env.example)의 다음 항목을 로컬 `.env`에 설정한다. 시세 공유 권한이 있는 서버 전용 키를 사용하고 실제 키는 커밋하지 않는다.
@@ -157,7 +163,7 @@ java scripts/SetupKisKeys.java
 - `local`에서 본인 계좌의 잔고·총자산·종목별 비중, 당일 주문 내역과 종목별 매매 가능량을 조회한다. 구글 세션과 필수 동의가 연결되기 전에는 보호된 요청이 거부된다.
 - [매매 가능량](docs/accounts.md#실전계좌-주문-가능량)의 매수 한도는 시장가 기준이며 지정가 참고값은 `limitReference`로 구분한다. 당일 주문의 `orderRole`로 원주문과 정정·취소 요청을 구분한다. 계좌 403 응답은 [오류 코드](docs/runtime.md#mvc-오류-응답)에 따라 처리한다.
 - 주문 테스트용 [가상 계좌 초기값](docs/accounts.md#주문-테스트용-가상-계좌)은 `local,order-mock`에서만 제공한다. 주문 테스트는 실전 조회와 별도 경로를 사용한다.
-- [장마감 자동 저장](docs/accounts.md#장마감-자동-저장)은 기본으로 꺼져 있다. 활성화하면 [서버 시세 인증](#한투-서버-시세)으로 KRX 개장일을 확인하고, 정규장 마감 후 개인 계좌 인증으로 조회한 잔고와 보유 종목을 하루 한 번 저장한다.
+- [장마감 자동 저장](docs/accounts.md#장마감-자동-저장)은 기본으로 꺼져 있다. 활성화하면 [공용 시세 공급자](docs/production-runtime.md)로 KRX 개장일을 확인하고, 정규장 마감 후 개인 계좌 인증으로 조회한 잔고와 보유 종목을 하루 한 번 저장한다.
 - [장마감 스냅샷 조회](docs/accounts.md#장마감-스냅샷-조회)는 저장된 기간별 계좌 요약과 날짜별 보유 종목을 제공한다. 자동 저장이 꺼져 있어도 기존 기록을 조회할 수 있다.
 
 ## 담당 범위
@@ -222,6 +228,14 @@ java scripts/SetupKisKeys.java
 | `V21` | 동연 · `account` | [실전계좌 일별 자산과 종목별 보유 이력](src/main/resources/db/migration/V21__create_asset_snapshots.sql) |
 | `V22` | 민희 · 실전 주문 | [원주문 접수 내역에 연결한 취소 요청](src/main/resources/db/migration/V22__receipt_cancellations.sql) |
 | `V23` | 민희 · 실전 주문 | [전량 매도 표시 및 중복 요청 방지](src/main/resources/db/migration/V23__sell_all_review.sql) |
+| `V30` | 민희 · 운영 | [계좌·거래일별 주문 대조 실행권](src/main/resources/db/migration/V30__live_reconciliation_leases.sql) |
+| `V31` | 민희 · 운영 | [키움 수신 순번·압축 원본·분봉](src/main/resources/db/migration/V31__kiwoom_ingest.sql) |
+| `V32` | 민희 · 운영 | [키움 종목 초기 적재와 ISIN 검증](src/main/resources/db/migration/V32__kiwoom_stock_seed.sql) |
+| `V33` | 민희 · 운영 | [키움 실전 개장 근거](src/main/resources/db/migration/V33__kiwoom_trading_days.sql) |
+| `V34` | 민희 · 운영 | [키움 종목별 과거 차트 조회 인덱스](src/main/resources/db/migration/V34__kiwoom_history_lookup.sql) |
+| `V35` | 운영 | [실전 주문 권한 변경 이력](src/main/resources/db/migration/V35__live_permission_audit.sql) · [운영 도구](docs/trading-operations.md) |
+
+이 브랜치는 격리된 DB에서만 검증한다. V24~V29를 포함하지 않는다. 공유 DB 반영 전 [배포 순서](docs/production-runtime.md#db-이력-확인)를 확인한다.
 
 공유 DB에는 [주문·시세 통합 PR #45](https://github.com/jungle4team/backend/pull/45)의 V17~V20을 먼저 적용하고, [장마감 잔고 PR #48](https://github.com/jungle4team/backend/pull/48)의 V21을 거쳐 [주문 복구 PR #49](https://github.com/jungle4team/backend/pull/49)의 V22·V23을 순서대로 적용한다.
 

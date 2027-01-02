@@ -1,5 +1,6 @@
 package com.stock.api.order;
 
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.kis.KisOrderHistory;
 import com.stock.api.kis.KisReceiptCancels;
 import com.stock.api.kis.KisOrderHistory.Entry;
@@ -14,7 +15,7 @@ import org.springframework.stereotype.Repository;
 
 /** Resolve only receipts already bound by the live journal. A history read never binds an order. */
 @Repository
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 public class OrderHistoryLinks {
     private record Receipt(String branch, String number) {}
     private record Local(UUID id, UUID clientId, String symbol, String side, String venue, long quantity,

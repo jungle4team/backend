@@ -9,7 +9,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 @Service
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 public class KisBalanceClient {
     public record Holding(String symbol, String name, long quantity, BigDecimal averagePriceKrw,
                           @Schema(description = "개별 종목 매입금액(원)") BigDecimal purchaseAmountKrw,

@@ -43,6 +43,10 @@ final class KisReadSession {
         this.token = token;
     }
 
+    LocalDate settlementDay(LocalDate day) {
+        return gateway.settlementDay(input, token, day);
+    }
+
     static Price currentPrice(Page page, Market market, String symbol) {
         var output = page.body().path("output");
         if (!symbol.equals(required(output, "stck_shrn_iscd"))) throw invalid();

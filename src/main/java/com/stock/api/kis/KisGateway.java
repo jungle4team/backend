@@ -25,7 +25,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** 외부 응답 원문과 요청 URL이 예외 메시지에 남지 않게 전송 경계에서 변환한다. */
 @Component
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 class KisGateway {
     record Token(String value, Instant expiresAt) {
         @Override public String toString() { return "Token[redacted]"; }
@@ -66,10 +66,14 @@ class KisGateway {
 
     Token issue(KisCredentials input) {
         if (!KisCredentials.REAL.equals(input.environment())) throw new IllegalArgumentException();
-        return issueKey(new KisServerQuotes.Keys(input.appKey(), input.appSecret()));
+        return issueKey(new Keys(input.appKey(), input.appSecret()));
     }
 
-    Token issueKey(KisServerQuotes.Keys input) {
+    record Keys(String appKey, String appSecret) {
+        @Override public String toString() { return "Keys[redacted]"; }
+    }
+
+    Token issueKey(Keys input) {
         byte[] payload = json.writeValueAsBytes(Map.of("grant_type", "client_credentials",
                 "appkey", input.appKey(), "appsecret", input.appSecret()));
         var request = request(origin.resolve("/oauth2/tokenP"))
@@ -146,7 +150,7 @@ class KisGateway {
         return read(uri, "TTTC8408R", input, token, false);
     }
 
-    Page currentPrice(KisServerQuotes.Keys input, Token token, KisReadRequest.Market market, String symbol) {
+    Page currentPrice(Keys input, Token token, KisReadRequest.Market market, String symbol) {
         String code = switch (market) {
             case KRX -> "J";
             case NXT -> "NX";
@@ -159,18 +163,29 @@ class KisGateway {
         return read(uri, "FHKST01010100", input, token, false);
     }
 
-    Page quote(KisServerQuotes.Keys input, Token token, KisReadRequest.QuotePage page) {
+    // A fixed broker settlement check. The account cannot select a public quote endpoint or query.
+    LocalDate settlementDay(KisCredentials input, Token token, LocalDate day) {
+        var request = KisSettlementCalendar.request(day);
+        var result = read(quoteUri(request), request.endpoint().trId(), input, token, false);
+        return KisSettlementCalendar.secondDay(day, result.body());
+    }
+
+    Page quote(Keys input, Token token, KisReadRequest.QuotePage page) {
+        return read(quoteUri(page), page.endpoint().trId(), input, token, false);
+    }
+
+    private URI quoteUri(KisReadRequest.QuotePage page) {
         var builder = UriComponentsBuilder.fromUri(origin).path(page.endpoint().path());
         page.query().forEach((name, value) -> builder.queryParam(name, value));
-        return read(builder.build().encode().toUri(), page.endpoint().trId(), input, token, false);
+        return builder.build().encode().toUri();
     }
 
     private Page read(URI uri, String transaction, KisCredentials input, Token token, boolean next) {
         if (!KisCredentials.REAL.equals(input.environment())) throw new IllegalArgumentException();
-        return read(uri, transaction, new KisServerQuotes.Keys(input.appKey(), input.appSecret()), token, next);
+        return read(uri, transaction, new Keys(input.appKey(), input.appSecret()), token, next);
     }
 
-    private Page read(URI uri, String transaction, KisServerQuotes.Keys input, Token token, boolean next) {
+    private Page read(URI uri, String transaction, Keys input, Token token, boolean next) {
         var request = request(uri).header("authorization", "Bearer " + token.value())
                 .header("appkey", input.appKey()).header("appsecret", input.appSecret())
                 .header("tr_id", transaction).header("custtype", "P")

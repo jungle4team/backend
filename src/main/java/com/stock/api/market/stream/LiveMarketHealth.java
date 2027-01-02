@@ -1,8 +1,7 @@
-package com.stock.api.kis;
+package com.stock.api.market.stream;
 
 import com.stock.api.auth.AccountSession;
 import com.stock.api.market.model.MarketKey;
-import com.stock.api.market.stream.MarketEvent;
 import java.util.Optional;
 
 /** Synchronous, local check. Called again after the order permit has been acquired. */

@@ -20,15 +20,19 @@ class WatchlistStore {
     }
 
     List<WatchlistItem> list(long userId) {
+        return list(userId, 0, Integer.MAX_VALUE);
+    }
+
+    List<WatchlistItem> list(long userId, int offset, int limit) {
         return db.query("""
                 SELECT w.stock_id, s.symbol, s.name, s.market, s.stock_type, s.currency, s.is_active, w.added_at
                 FROM watchlists w JOIN stocks s ON s.id = w.stock_id
                 WHERE w.user_id = ?
-                ORDER BY w.added_at DESC, w.stock_id DESC
+                ORDER BY w.added_at DESC, w.stock_id DESC LIMIT ? OFFSET ?
                 """, (rs, row) -> new WatchlistItem(rs.getLong("stock_id"), rs.getString("symbol"),
                 rs.getString("name"), rs.getString("market"), rs.getString("stock_type"),
                 rs.getString("currency"), rs.getBoolean("is_active"), rs.getTimestamp("added_at").toInstant()),
-                userId);
+                userId, limit, offset);
     }
 
     @Transactional

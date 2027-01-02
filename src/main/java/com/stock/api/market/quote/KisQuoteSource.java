@@ -1,5 +1,7 @@
 package com.stock.api.market.quote;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import com.stock.api.kis.KisProfiles;
 import tools.jackson.databind.JsonNode;
 import com.stock.api.kis.KisReadRequest;
 import com.stock.api.market.model.MarketKey.Venue;
@@ -9,17 +11,14 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.Map;
 import java.util.stream.Collectors;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Profile;
-import org.springframework.context.annotation.PropertySource;
 import org.springframework.stereotype.Component;
 
 /** Bind public market requests to the server grant, independent of the ordering account. */
 @Component
-@Profile("local & !prod & !demo")
-@EnableConfigurationProperties(KrxSessions.class)
-@PropertySource("classpath:krx-regular-sessions.properties")
-public final class KisQuoteSource {
+@ConditionalOnProperty(name = "market.provider", havingValue = "kis", matchIfMissing = true)
+@Profile(KisProfiles.ACCOUNT)
+public final class KisQuoteSource implements MarketQuoteSource {
     @FunctionalInterface public interface Reads {
         JsonNode quote(KisReadRequest.QuotePage page);
     }

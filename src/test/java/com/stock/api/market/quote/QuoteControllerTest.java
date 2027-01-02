@@ -270,6 +270,18 @@ class QuoteControllerTest {
         assertEquals("20241202", queries.getLast().get("FID_INPUT_DATE_1"));
     }
 
+    @Test void monthlyHistoryPagesByCompleteMonthsAndPreservesBasis() throws Exception {
+        replies.add(EMPTY);
+        replies.add(EMPTY);
+        mvc.perform(request("candles?period=MONTHLY&basis=ADJUSTED&from=2015-01-31&to=2025-01-31"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.period").value("MONTHLY"))
+                .andExpect(jsonPath("$.data.provisionalDays").doesNotExist());
+        assertEquals("M",queries.getFirst().get("FID_PERIOD_DIV_CODE"));
+        assertEquals("0",queries.getFirst().get("FID_ORG_ADJ_PRC"));
+        assertEquals("20230430",queries.getFirst().get("FID_INPUT_DATE_2"));
+        assertEquals("20230501",queries.getLast().get("FID_INPUT_DATE_1"));
+    }
+
     @Test
     void badInputNeverReachesClient() throws Exception {
         for (var path : List.of(DAILY.replace("DAILY", "MINUTE"), DAILY.replace("ADJUSTED", "OTHER"),

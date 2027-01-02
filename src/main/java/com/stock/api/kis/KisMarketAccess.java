@@ -1,5 +1,7 @@
 package com.stock.api.kis;
 
+import com.stock.api.market.stream.LiveMarketHealth;
+import com.stock.api.market.stream.MarketFeedHealth;
 import com.stock.api.auth.AccountMarketHandshake.Member;
 import com.stock.api.auth.AccountSession;
 import com.stock.api.market.candle.JdbcCandleStore;
@@ -20,9 +22,10 @@ import org.springframework.stereotype.Component;
 
 /** One quote provider per process and KST trading day. Viewer identity never selects a broker key. */
 @Component
-@Profile("local & !prod & !demo")
+@ConditionalOnProperty(name = "market.provider", havingValue = "kis", matchIfMissing = true)
+@Profile(KisProfiles.ACCOUNT)
 @ConditionalOnProperty(name = "market.websocket.enabled", havingValue = "true")
-final class KisMarketAccess implements MarketAccess, LiveMarketHealth, AutoCloseable {
+final class KisMarketAccess implements MarketAccess, LiveMarketHealth, MarketFeedHealth, AutoCloseable {
     private final KisServerQuotes quotes;
     private final KisMarketClient client;
     private final JdbcCandleStore candles;
@@ -54,6 +57,12 @@ final class KisMarketAccess implements MarketAccess, LiveMarketHealth, AutoClose
                     && chart != null && chart.holdsSelectedBook(key)) return chart;
         }
         return null;
+    }
+
+    @Override public synchronized Snapshot snapshot() {
+        if (closed || !quotes.enabled()) return new Snapshot(State.DISABLED);
+        if (feed == null) return new Snapshot(State.IDLE);
+        return feed.active() ? feed.provider.marketSnapshot() : new Snapshot(State.STALE);
     }
 
     @Override public synchronized boolean eligible(long userId, MarketKey key) {
@@ -97,13 +106,7 @@ final class KisMarketAccess implements MarketAccess, LiveMarketHealth, AutoClose
                 if (feed != null && !feed.active()) retire();
                 if (feed == null) feed = new Feed(nextFeedId--);
                 viewer.feed = feed;
-                var base = feed.charts.scope(feed.id, viewer::valid).orElseThrow();
-                var scope = new Scope(base.feedId(), base.source(), base.tradingDay(), base.marketClock(),
-                        base.channelMs(), market -> {
-                            var chart = base.openChart().apply(market);
-                            viewer.chart = chart;
-                            return chart;
-                        }, base.history(), base.authorized());
+                var scope = feed.charts.scope(feed.id, viewer::valid, chart -> viewer.chart = chart).orElseThrow();
                 viewers.put(scope, viewer);
                 attached = true;
                 return Optional.of(scope);

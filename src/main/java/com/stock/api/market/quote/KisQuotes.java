@@ -216,15 +216,22 @@ public record KisQuotes(Transport client, String symbol, Venue venue, KrxCalenda
 
     @Override public History history(Period period, Basis basis, LocalDate from, LocalDate to) {
         var candles = new TreeMap<LocalDate, Candle>();
-        // KIS caps each response at 100 bars. Never split a week at an internal page boundary.
+        // KIS caps each response at 100 bars. Keep weekly and monthly page boundaries aligned.
         for (var start = from; !start.isAfter(to); ) {
-            var end = period == Period.DAILY ? start.plusDays(99)
-                    : start.with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY)).plusWeeks(99);
+            var end = switch (period) {
+                case DAILY -> start.plusDays(99);
+                case WEEKLY -> start.with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY)).plusWeeks(99);
+                case MONTHLY -> start.plusMonths(99).with(TemporalAdjusters.lastDayOfMonth());
+            };
             if (end.isAfter(to)) end = to;
             var response = get(Endpoint.HISTORY, Map.of(
                     "FID_INPUT_DATE_1", start.format(BASIC_ISO_DATE),
                     "FID_INPUT_DATE_2", end.format(BASIC_ISO_DATE),
-                    "FID_PERIOD_DIV_CODE", period == Period.DAILY ? "D" : "W",
+                    "FID_PERIOD_DIV_CODE", switch (period) {
+                        case DAILY -> "D";
+                        case WEEKLY -> "W";
+                        case MONTHLY -> "M";
+                    },
                     "FID_ORG_ADJ_PRC", basis == Basis.ADJUSTED ? "0" : "1"));
             var header = response.path("output1");
             if (header.has("stck_shrn_iscd")) verifySymbol(header);

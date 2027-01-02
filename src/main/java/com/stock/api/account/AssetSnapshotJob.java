@@ -1,8 +1,10 @@
 package com.stock.api.account;
 
 import com.stock.api.auth.KisAccountResolver;
-import com.stock.api.market.quote.KisQuoteSource;
+import com.stock.api.market.quote.MarketQuoteSource;
 import com.stock.api.market.quote.KrxSessions;
+import com.stock.api.market.model.MarketKey.Venue;
+import com.stock.api.kis.KisProfiles;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -17,19 +19,19 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.stereotype.Component;
 
 @Component
-@Profile("local & !prod & !demo & !order-mock & !mock-orders")
+@Profile(KisProfiles.TRADING)
 @ConditionalOnProperty(name = "asset.snapshot.enabled", havingValue = "true")
 class AssetSnapshotJob {
     static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     private static final Logger log = LoggerFactory.getLogger(AssetSnapshotJob.class);
     private final KrxSessions sessions;
-    private final KisQuoteSource quotes;
+    private final MarketQuoteSource quotes;
     private final KisAccountResolver accounts;
     private final BalanceService balances;
     private final AssetSnapshotStore snapshots;
     private LocalDate scheduleWarningDay;
 
-    AssetSnapshotJob(KrxSessions sessions, KisQuoteSource quotes, KisAccountResolver accounts,
+    AssetSnapshotJob(KrxSessions sessions, MarketQuoteSource quotes, KisAccountResolver accounts,
                      BalanceService balances, AssetSnapshotStore snapshots) {
         this.sessions = sessions;
         this.quotes = quotes;
@@ -76,10 +78,13 @@ class AssetSnapshotJob {
                 .filter(binding -> !captured.contains(binding.accountId())).toList();
         if (pending.isEmpty() || !clock.instant().isBefore(end)) return;
 
-        // 거래일은 서버 시세 인증으로 한 번만 확인한다. 실패하면 다음 예약 시점까지 잔고 조회를 보류한다.
+        // 선택한 시세 공급자의 거래일 근거를 한 번만 확인한다. 실패하면 다음 예약 시점까지 잔고 조회를 보류한다.
         try {
             var calendar = quotes.krxCalendar(clock);
-            if (!day.equals(calendar.date()) || calendar.openDay() == null) {
+            if (calendar == null || calendar.venue() != Venue.KRX
+                    || !day.equals(calendar.date()) || calendar.openDay() == null
+                    || calendar.fetchedAt() == null || calendar.fetchedAt().toInstant().isAfter(clock.instant())
+                    || !day.equals(calendar.fetchedAt().atZoneSameInstant(SEOUL).toLocalDate())) {
                 log.warn("장마감 거래일 미확인 day={}", day);
                 return;
             }

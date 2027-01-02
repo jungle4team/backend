@@ -20,7 +20,7 @@ cp -n .env.example .env
 | KIS_KEYS_FILE | 미설정 | 로컬 한투 실전계좌 인증 정보 암호화용 [키 파일 경로](accounts.md). 키가 없으면 인증 정보를 저장·복원할 수 없다 |
 | ASSET_SNAPSHOT_ENABLED | false | `true`로 설정하면 [장마감 자동 저장](accounts.md#장마감-자동-저장)을 위해 서버 시세 인증으로 개장일을 확인하고 개인 인증으로 실전 잔고를 조회한다 |
 
-배포 시 `SPRING_PROFILES_ACTIVE=prod`를 지정하고 DB 변수 세 개를 모두 배포 환경에서 주입한다. 로컬 프로필을 함께 켜지 않는다. HTTPS에서 Secure 세션 쿠키를 사용한다.
+[운영 시세·거래 프로필](production-runtime.md)은 `SPRING_PROFILES_ACTIVE=prod,google`을 지정하고 DB 변수 세 개를 모두 배포 환경에서 주입한다. 로컬 프로필을 함께 켜지 않는다. HTTPS에서 Secure 세션 쿠키를 사용한다.
 
 [구글 로그인](google-login.md)은 `local,google` 또는 `prod,google`에서 사용한다. `demo`와 함께 켜면 비활성화된다. 백엔드에만 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`을 주입한다. `GOOGLE_REDIRECT_URI` 기본값은 `http://localhost:5173/login/oauth2/code/google`이며 prod에서는 HTTPS 주소를 명시한다.
 

@@ -1,11 +1,9 @@
 package com.stock.api.kis;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import com.stock.api.market.quote.KisQuoteSource;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
+import com.stock.api.kis.KisGateway.Keys;
 import java.time.Instant;
-import java.util.HexFormat;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -16,16 +14,12 @@ import tools.jackson.databind.JsonNode;
 
 /** The server's quote-only grant. No personal account, HTS ID, balance or order operation. */
 @Component
-@Profile("local & !prod & !demo")
+@ConditionalOnProperty(name = "market.provider", havingValue = "kis", matchIfMissing = true)
+@Profile(KisProfiles.ACCOUNT)
 public final class KisServerQuotes implements KisQuoteSource.Reads {
-    record Keys(String appKey, String appSecret) {
-        @Override public String toString() { return "MarketKeys[redacted]"; }
-    }
-
     private final KisGateway gateway;
     private final Keys keys;
-    private final String serverKey;
-    private final String collectorFingerprint;
+    private final KisKeyReservations reservations;
     private KisGateway.Token cached;
     private Instant retryAt = Instant.MIN;
 
@@ -33,18 +27,21 @@ public final class KisServerQuotes implements KisQuoteSource.Reads {
         this(gateway, enabled, key, secret, "");
     }
 
+    KisServerQuotes(KisGateway gateway, boolean enabled, String key, String secret, String fingerprint) {
+        this(gateway, enabled, key, secret, new KisKeyReservations(key, fingerprint));
+    }
+
     @Autowired
     KisServerQuotes(KisGateway gateway, @Value("${market.server.sharing-enabled:false}") boolean enabled,
                     @Value("${market.server.app-key:}") String key, @Value("${market.server.app-secret:}") String secret,
-                    @Value("${market.collector.key-sha256:}") String fingerprint) {
+                    KisKeyReservations reservations) {
         this.gateway = gateway;
-        serverKey = key;
-        collectorFingerprint = fingerprint;
-        if (!fingerprint.isEmpty() && (!fingerprint.matches("[0-9a-f]{64}") || reservedForCollector(key)))
-            throw new IllegalArgumentException("Invalid or overlapping collector key configuration");
+        this.reservations = reservations;
         keys = enabled && key.matches("[!-~]{1,256}") && secret.matches("[!-~]{1,512}")
                 ? new Keys(key, secret) : null;
     }
+
+    boolean isolated() { return enabled() && reservations.collectorConfigured(); }
 
     boolean enabled() { return keys != null; }
 
@@ -53,20 +50,7 @@ public final class KisServerQuotes implements KisQuoteSource.Reads {
         return keys;
     }
 
-    // The collector never shares credentials or a socket with this process.
-    boolean reserved(String key) {
-        return serverKey.equals(key) || reservedForCollector(key);
-    }
-
-    private boolean reservedForCollector(String key) {
-        if (collectorFingerprint.isEmpty()) return false;
-        try {
-            var digest = MessageDigest.getInstance("SHA-256").digest(key.getBytes(StandardCharsets.UTF_8));
-            return collectorFingerprint.equals(HexFormat.of().formatHex(digest));
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException(impossible);
-        }
-    }
+    KisKeyReservations reservations() { return reservations; }
 
     synchronized KisGateway.Token token() {
         var now = Instant.now();

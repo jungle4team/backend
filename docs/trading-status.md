@@ -49,7 +49,7 @@ const canReview = data?.mode === 'LIVE' && data.reason === 'READY'
 | `READY` | 위 조건을 만족하면 실전 주문 검토 가능 |
 | 조회 중, 404, 5xx, 시간 초과, 알 수 없는 응답 | 주문 비활성화. 실패 시 상태 재조회 제공. 주문 전송 자동 재시도 금지 |
 
-- `mode`는 `LIVE` 또는 `DISABLED`다. `DISABLED`에서는 계좌를 조회하지 않고 ID는 null, 플래그는 모두 false다. 실전 주문은 기존과 같이 `local`에서 `orders.live.enabled=true`일 때만 지원한다. `prod`, `demo`, `mock-orders`는 제외한다.
+- `mode`는 `LIVE` 또는 `DISABLED`다. [운영 프로필](production-runtime.md)의 `DISABLED`에서는 `orderEnabled=false`여도 연결 계좌와 체결통보 상태가 표시될 수 있다. 주문 채널과 대조가 모두 꺼진 환경에서는 계좌 ID가 null이고 플래그는 모두 false다. 전송은 로컬 또는 운영에서 `orders.live.enabled=true`로 명시해야 한다.
 - `LIVE`에서 `accountConnected`는 본인의 실전계좌 연결 상태다. 여러 계좌면 true이고 `accountId`는 null이다. `orderLocked`는 세션의 미사용 잠금만 나타낸다. `orderEnabled`는 세션과 당일 계좌 권한을 포함한다. 종목 허용 여부, 거래 시간, 가격·수량 한도, 호가, 잔고 등은 주문 단계에서 별도로 검사한다.
 - `executionFeedConnected`는 본인 계좌의 한투 개인 체결통보 구독이 승인되어 유지 중인지 나타낸다. 시세 WebSocket 연결이나 브라우저 SSE 연결 상태와 구분한다. 상세 상태가 있으면 `executionFeed.phase`를 우선 표시한다. 이 값으로 주문 성공·실패나 체결을 판단하지 않는다. [체결 알림 및 재조회](krx-live-frontend.md) 절차를 따른다.
 - 상태 조회는 권한을 부여하지 않는다. 초안 및 제출의 403·409는 해당 주문의 오류 코드에 따라 처리한다. 접수 결과가 불명확하면 기존 주문을 대조한다.

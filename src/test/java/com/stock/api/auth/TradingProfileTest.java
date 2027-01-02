@@ -19,7 +19,12 @@ class TradingProfileTest {
             "local+google,       false, true,  false",
             "local+mock-orders,  true,  true,  false",
             "google,             true,  false, false",
-            "prod+google,        true,  false, false",
+            "prod+google,        true,  true,  true",
+            "prod+google,        false, true,  false",
+            "prod,               true,  false, false",
+            "prod+google+demo,   true,  false, false",
+            "prod+google+mock-orders, true, false, false",
+            "prod+google+order-mock, true, false, false",
             "local+prod+google,  true,  false, false",
             "local+demo,         true,  false, false",
             "demo+mock-orders,   true,  false, false"
@@ -39,6 +44,6 @@ class TradingProfileTest {
         assertEquals(accounts, controllers.contains("com.stock.api.order.OrderHistoryController"));
         assertEquals(dispatch, controllers.contains(LiveOrderController.class.getName()));
         assertEquals(dispatch, controllers.contains(LimitReferenceController.class.getName()));
-        assertEquals(dispatch, controllers.contains(LiveRecoveryController.class.getName()));
+        assertEquals(dispatch || profiles.equals("prod+google"), controllers.contains(LiveRecoveryController.class.getName()));
     }
 }

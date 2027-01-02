@@ -1,5 +1,7 @@
 package com.stock.api.auth;
 
+import com.stock.api.kis.KisProfiles;
+
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.stock.api.common.response.ApiResponse;
 import com.stock.api.market.model.MarketKey;
@@ -26,7 +28,7 @@ import static com.stock.api.market.stream.MarketDataProvider.KST;
 
 /** A read-only suggestion for a human-reviewed limit. No broker requests, order reservation or idle reset. */
 @RestController
-@Profile("local & !prod & !demo & !mock-orders")
+@Profile(KisProfiles.TRADING)
 @ConditionalOnProperty(name = "orders.live.enabled", havingValue = "true")
 record LimitReferenceController(TradingStatusController.Live live, KrxOrderMarket market) {
     enum Selection { KRX, NXT, SESSION }
