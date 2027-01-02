@@ -22,7 +22,8 @@ GOOGLE_REDIRECT_URI=http://localhost:5173/login/oauth2/code/google
 
 ## 운영 가입과 약관 버전
 
-- `prod,google`에서 DB와 구글 환경변수, HTTPS `GOOGLE_REDIRECT_URI`, 게시한 약관의 `TERMS_VERSION`을 서버에 설정한다. 세션 쿠키에는 Secure가 적용된다. `google`이 꺼져 있거나 `demo`가 켜져 있으면 가입할 수 없다. 계좌·주문에는 [운영 프로필 설정](production-runtime.md)이 필요하다. PrivacyController는 로컬 전용이다.
+- `prod,google`에서 DB와 구글 환경변수, HTTPS `GOOGLE_REDIRECT_URI`, 게시한 약관의 `TERMS_VERSION`을 서버에 설정한다. 세션 쿠키에는 Secure가 적용된다. `google`이 꺼져 있거나 `demo`가 켜져 있으면 가입할 수 없다. 계좌·주문과 [기록 관리](account-privacy.md)에는 [운영 프로필 설정](production-runtime.md)이 필요하다.
+- 최초 운영 버전은 `TERMS_VERSION=v1.0`이다. `GET /api/auth/me`에서 `data.termsVersion`이 `v1.0`이면 해당 약관을 보여 주고, 동의 후 `POST /api/auth/signup` 본문에 `"termsVersion":"v1.0"`을 포함한다. 프론트는 사용자가 확인한 버전을 보낸다.
 - 버전은 영문자나 숫자로 시작하는 1~32자의 영문자·숫자·마침표·밑줄·하이픈 조합이다. `local,google`의 기본값은 `local-v1`이다. `prod,google`에서 버전을 생략하거나 로컬 기본값을 쓰면 서버 시작을 거부한다.
 - 프론트는 현재 버전에 해당하는 약관을 보여 주고 사용자가 확인한 버전을 전송한다. 가입 도중 버전이 바뀌면 서버는 400 `BAD_REQUEST`를 반환한다. `/api/auth/me`를 다시 읽고 새 약관에 대한 동의를 받은 후 재시도한다. 버전만 바꿔 자동 재전송하지 않는다.
 - 버전 변경 시 모든 서버 인스턴스와 프론트의 약관 문서를 함께 갱신한다. 기존 가입 상태와 과거 동의 기록은 유지한다. 새 버전으로 선택 동의를 자동 이전하지 않는다. 기존 회원의 필수 약관 재동의 절차는 이번 변경에 포함하지 않는다.

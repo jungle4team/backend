@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
 @RestController
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 @RequestMapping("/api/accounts/{accountId}")
 class TradingHistoryController {
     enum Source { BROKER, STORED }

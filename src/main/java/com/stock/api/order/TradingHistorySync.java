@@ -2,6 +2,7 @@ package com.stock.api.order;
 
 import com.stock.api.auth.KisAccountResolver.Binding;
 import com.stock.api.kis.KisAuthenticatedClient;
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.kis.KisReadRequest.*;
 import java.time.*;
 import org.springframework.beans.factory.annotation.Value;
@@ -9,7 +10,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 @Service
-@Profile("local & !prod & !demo & !order-mock & !mock-orders")
+@Profile(KisProfiles.TRADING)
 public class TradingHistorySync {
     static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     private static final LocalTime CUTOFF = LocalTime.of(20, 10);

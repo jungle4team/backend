@@ -2,6 +2,7 @@ package com.stock.api.screener;
 
 import com.stock.api.auth.AccountSession;
 import com.stock.api.common.response.ApiResponse;
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.screener.HoldingScreenService.HoldingScreenResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -13,7 +14,7 @@ import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 class HoldingScreenController {
     private final HoldingScreenService service;
 

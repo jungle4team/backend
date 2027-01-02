@@ -129,7 +129,7 @@ docker run --rm --network infra_default -p 127.0.0.1:8080:8080 \
 - `auth`에서 요청 DTO에 Jakarta Validation 제약을 지정하고 컨트롤러에 `@Valid @RequestBody`를 사용한다.
 - `auth`의 `SocialUserService.findOrCreateGoogleUserId`는 검증된 구글 ID 토큰의 `sub`로 회원을 찾는다. 처음이면 회원을 등록하고 이후에는 같은 내부 회원 ID를 반환한다. 클라이언트가 보낸 식별자를 직접 전달하지 않는다.
 - [구글 로그인 설정과 API](docs/google-login.md)를 참고해 `local,google` 또는 `prod,google`로 실행한다. 프론트의 Google 버튼은 `/oauth2/authorization/google`로 이동한다.
-- [마이그레이션 순서](#flyway-마이그레이션-순서)에 따라 V13과 V14를 적용한다. 운영에는 HTTPS 콜백과 `TERMS_VERSION`을 설정한다. `GET /api/auth/me`의 `termsVersion`에 맞는 약관을 보여 주고 `POST /api/auth/signup`으로 동의와 프로필을 저장한다.
+- [마이그레이션 순서](#flyway-마이그레이션-순서)에 따라 V13과 V14를 적용한다. 최초 운영 배포에는 HTTPS 콜백과 `TERMS_VERSION=v1.0`을 설정한다. `GET /api/auth/me`의 `termsVersion`에 맞는 약관을 보여 주고 `POST /api/auth/signup`으로 동의와 프로필을 저장한다.
 
 ## 공용 시세와 개인 거래
 
@@ -160,10 +160,10 @@ java scripts/SetupKisKeys.java
 
 - [계좌 설정과 API](docs/accounts.md)에서 로컬 저장 키 설정과 로그인 연동 조건을 확인한다. 기존 모의계좌는 전환하지 않는다. 본인의 실전 인증 정보로 새로 연결한다.
 - [기간별 주문·매매 내역과 실현손익](docs/trading-history.md)은 한국 날짜 기준으로 조회한다. 주문별 누적 체결과 증권사의 매매일·종목별 실현손익을 구분한다. 기간·일별·종목별 합계에 매수 대금을 손실로 넣거나 비용을 중복 차감하지 않는다.
-- [계좌 연결과 기록 삭제](docs/account-privacy.md)는 `local,google`에서 제공한다. 삭제 범위를 안내하고 확인받은 뒤 요청한다.
-- [과거 매매 이력 자동 저장](docs/trading-history.md#과거-매매-이력-자동-저장)은 기본적으로 꺼져 있다. `local`에서 `TRADE_HISTORY_ENABLED=true`로 켜면 연결일 이후의 자료를 순차 수집하고 매일 한국 시각 20시 10분부터 최근 7일의 정정 여부를 확인한다. 연결일 전 자료는 과거 1년 선택 동의가 필요하다. 개인 계좌 인증으로 실제 한투 조회가 발생한다.
+- [계좌 연결과 기록 삭제](docs/account-privacy.md)는 `local,google`과 `prod,google`에서 제공한다. 삭제 범위를 안내하고 확인받은 뒤 요청한다.
+- [과거 매매 이력 자동 저장](docs/trading-history.md#과거-매매-이력-자동-저장)은 기본적으로 꺼져 있다. `local` 또는 `prod,google`에서 `TRADE_HISTORY_ENABLED=true`로 켜면 연결일 이후의 자료를 순차 수집하고 매일 한국 시각 20시 10분부터 최근 7일의 정정 여부를 확인한다. 연결일 전 자료는 과거 1년 선택 동의가 필요하다. 개인 계좌 인증으로 실제 한투 조회가 발생한다.
 - 잔고와 매매 가능량은 개인 인증을 사용하고, 현재가는 서버 시세 인증으로 조회한다. [공통 REST 인증 클라이언트](docs/accounts.md#공통-rest-인증-클라이언트)가 요청별 인증을 구분한다. 시세를 설정해도 실전 주문 전송은 기본 비활성 상태다.
-- `local`에서 본인 계좌의 잔고·총자산·종목별 비중, 당일 주문 내역과 종목별 매매 가능량을 조회한다. 구글 세션과 필수 동의가 연결되기 전에는 보호된 요청이 거부된다.
+- `local,google`과 `prod,google`에서 본인 계좌의 잔고·총자산·종목별 비중, 당일 주문 내역과 종목별 매매 가능량을 조회한다. 구글 세션과 필수 동의가 연결되기 전에는 보호된 요청이 거부된다.
 - [매수 이유](docs/buy-reasons.md)는 체결을 확인한 매수 원주문마다 하나씩 작성할 수 있다. 최초 작성과 수정 이력을 횟수 제한 없이 보관하고 최신순으로 10개씩 조회한다. 개인 계좌와 녹화 시연은 별도 원장과 스키마를 쓴다.
 - [보유 종목 조건검색](docs/holding-screen.md)은 시가총액·전일 대비 등락률·누적 거래대금으로 보유 종목을 걸러낸다. 결과에서 원천 시세 시각과 서버 조회 시각을 구분한다.
 - [목표 평단](docs/accounts.md#목표-평단-계산)과 [포트폴리오 비중 비교](docs/portfolio.md)는 조회한 잔고를 기준으로 계산한다. 추가 매수를 가정해도 계좌 잔고와 주문 내역은 바뀌지 않는다.

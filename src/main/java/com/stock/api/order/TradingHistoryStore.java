@@ -5,6 +5,7 @@ import com.stock.api.auth.KisAccountResolver.Binding;
 import com.stock.api.kis.KisOrderHistory.*;
 import com.stock.api.kis.KisPeriodProfit;
 import com.stock.api.kis.KisPeriodProfit.Trade;
+import com.stock.api.kis.KisProfiles;
 import java.math.BigDecimal;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
@@ -18,7 +19,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 @Repository
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 public class TradingHistoryStore {
     record Saved<T>(Instant checkedAt, T data) {}
     record Gap(LocalDate firstDay, LocalDate previous, LocalDate end) {}

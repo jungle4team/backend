@@ -1,6 +1,7 @@
 package com.stock.api.order.application;
 
 import com.stock.api.auth.KisAccountResolver;
+import com.stock.api.kis.KisProfiles;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -14,7 +15,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 /** Reads committed ledger entries only. No balance refresh, order submission or broker call. */
 @Service
-@Profile({"local & !prod & !demo & !mock-orders", "demo & mock-orders & !prod"})
+@Profile({KisProfiles.PERSONAL_PURCHASES, "demo & mock-orders & !prod"})
 public class PurchaseReader {
     public sealed interface Buyer permits Personal, Replay {}
     public record Personal(long userId, long accountId) implements Buyer {}

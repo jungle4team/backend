@@ -1,6 +1,7 @@
 package com.stock.api.auth;
 
 import com.stock.api.common.exception.AccessDenied;
+import com.stock.api.kis.KisProfiles;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,7 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
-@Profile("local & google & !prod & !demo")
+@Profile(KisProfiles.MEMBER_ACCOUNT)
 @Transactional
 class PrivacyService {
     private final JdbcTemplate db;

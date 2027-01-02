@@ -1,6 +1,6 @@
 # 내 계좌 보유 종목 조건검색
 
-`GET /api/accounts/{accountId}/holdings/screen`은 로그인한 회원의 [활성 실전계좌](accounts.md)에서 보유 수량이 양수인 종목만 조회한다. 필수 약관 동의가 필요하며 `local` 프로필에서 `prod`와 `demo`가 없을 때 제공한다. 응답에는 `Cache-Control: no-store`를 설정한다. 잔고·시세·검색 결과를 저장하거나 주문을 만들지 않는다.
+`GET /api/accounts/{accountId}/holdings/screen`은 로그인한 회원의 [활성 실전계좌](accounts.md)에서 보유 수량이 양수인 종목만 조회한다. 필수 약관 동의가 필요하며 `local` 또는 [운영 `prod,google`](production-runtime.md)에서 제공한다. 응답에는 `Cache-Control: no-store`를 설정한다. 잔고·시세·검색 결과를 저장하거나 주문을 만들지 않는다.
 
 ## 요청
 
@@ -28,7 +28,7 @@ GET /api/accounts/42/holdings/screen?marketCapKrw=gte:100000000000000&dayChangeP
 ## 시세와 다음 페이지
 
 - `BALANCE`는 등락률만 검색할 때 사용한다. 잔고의 현재가와 등락률로 전체 보유 종목을 확인하며 별도 시세 호출은 없다. 시총과 거래대금은 null이다.
-- `KRX`는 시총 또는 거래대금 조건이 있을 때 사용한다. [서버 시세 인증](../README.md#한투-서버-시세)으로 각 종목의 [한투 현재가](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_price/chk_inquire_price.py)를 순서대로 조회한다. 현재가와 세 지표는 같은 응답에서 읽는다. [시총](market-rest.md#현재가와-종목-위험-표시)은 억 원에서 원으로 환산하고 누적 거래대금 원값을 사용한다. 종목마다 조회 시각이 다를 수 있다.
+- `KRX`는 시총 또는 거래대금 조건이 있을 때 사용한다. [설정한 시세 공급자](production-runtime.md#시세-공급자와-거래-증권사)로 각 종목을 순서대로 확인한다. 키움은 현재 연결의 최신 체결과 주식 수로 시총을 계산하며 한투로 대체 조회하지 않는다. 한투는 [현재가 응답](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_price/chk_inquire_price.py)의 [시총](market-rest.md#현재가와-종목-위험-표시)을 억 원에서 원으로 환산하고 누적 거래대금 원값을 사용한다. 종목마다 조회 시각이 다를 수 있다.
 - [한투 호출 제한](kis-rate-limit.md)을 고려해 KRX 조회는 한 요청에서 종목코드 오름차순으로 최대 10종목을 확인한다. `totalHoldings`는 전체 보유 종목 수, `scannedCount`는 이번에 확인한 종목 수다. 일치하는 종목이 없어도 `nextAfterSymbol`이 있으면 동일 조건에 `afterSymbol`을 추가해 다음 페이지를 요청한다. null이면 끝이다. 페이지마다 잔고를 다시 읽으므로 조회 중 보유 종목이나 시세가 바뀔 수 있다.
 
 ## 응답과 화면 표시

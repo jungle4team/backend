@@ -42,6 +42,14 @@ trading:
 asset:
   snapshot:
     enabled: ${ASSET_SNAPSHOT_ENABLED:false}
+trade:
+  history:
+    enabled: ${TRADE_HISTORY_ENABLED:false}
+    backfill-days: ${TRADE_HISTORY_BACKFILL_DAYS:366}
+loss:
+  limit:
+    observation:
+      enabled: ${LOSS_LIMIT_OBSERVATION_ENABLED:false}
 market:
   krx:
     calendar-file: ${KRX_CALENDAR_FILE:}

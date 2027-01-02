@@ -3,6 +3,7 @@ package com.stock.api.analysis;
 import com.stock.api.auth.AccountSession;
 import com.stock.api.auth.KisAccountResolver.Binding;
 import com.stock.api.common.response.ApiResponse;
+import com.stock.api.kis.KisProfiles;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -15,7 +16,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/accounts/{accountId}/loss-limit")
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 class LossLimitController {
     record LossLimitChange(
             @Schema(type = "integer", format = "int64", minimum = "1", requiredMode = Schema.RequiredMode.REQUIRED)

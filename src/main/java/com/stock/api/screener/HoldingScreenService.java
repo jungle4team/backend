@@ -1,5 +1,6 @@
 package com.stock.api.screener;
 
+import com.stock.api.kis.KisProfiles;
 import static org.springframework.http.HttpStatus.*;
 
 import com.stock.api.account.BalanceService;
@@ -20,7 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 class HoldingScreenService {
     private static final int QUOTE_PAGE_SIZE = 10;
 

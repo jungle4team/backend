@@ -1,6 +1,7 @@
 package com.stock.api.order;
 
 import com.stock.api.auth.KisAccountResolver;
+import com.stock.api.kis.KisProfiles;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -17,7 +18,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.stereotype.Component;
 
 @Component
-@Profile("local & !prod & !demo & !order-mock & !mock-orders")
+@Profile(KisProfiles.TRADING)
 @ConditionalOnProperty(name = "trade.history.enabled", havingValue = "true")
 class TradingHistoryJob {
     private record Retry(Instant after, int minutes) {}
