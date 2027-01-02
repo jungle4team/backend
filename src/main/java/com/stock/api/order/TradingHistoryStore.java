@@ -34,10 +34,13 @@ public class TradingHistoryStore {
     }
 
     // Do not lose an older gap if the server was down longer than the initial backfill window.
-    Optional<Gap> newestGap(long account, LocalDate start, LocalDate end) {
+    Optional<Gap> newestGap(Binding owner, LocalDate start, LocalDate end) {
+        long account = owner.accountId();
+        LocalDate allowed = accounts.historyScope(owner, false).firstDay();
+        if (end.isBefore(allowed)) return Optional.empty();
         return db.query("""
                 WITH bounds AS (
-                    SELECT least(min(trading_day), ?::date) AS first_day
+                    SELECT greatest(?::date, least(min(trading_day), ?::date)) AS first_day
                     FROM trading_history_days WHERE broker_account_id = ? AND is_current
                 ), missing AS (
                     SELECT first_day, first_day + n AS last_day
@@ -53,7 +56,7 @@ public class TradingHistoryStore {
                 FROM missing
                 """, (rs, i) -> new Gap(rs.getObject("first_day", LocalDate.class),
                         rs.getObject("previous", LocalDate.class), rs.getObject("last_day", LocalDate.class)),
-                start, account, end, account, account).stream().findFirst();
+                allowed, start, account, end, account, account).stream().findFirst();
     }
 
     // Pin the immutable revision ids in one query so a concurrent refresh cannot mix versions.
@@ -182,7 +185,7 @@ public class TradingHistoryStore {
     @Transactional
     public void save(Binding owner, LocalDate from, LocalDate to, Instant started, Instant fetched,
                      List<Entry> orders, List<Trade> trades) {
-        accounts.lockHistoryOwner(owner);
+        accounts.historyScope(owner, true).require(from);
         var previous = current(owner.accountId(), from, to);
         if (previous.values().stream().anyMatch(day -> day.checkedAt().isAfter(started))) return;
         var oldIds = ids(previous);

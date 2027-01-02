@@ -1,6 +1,8 @@
 package com.stock.api.auth;
 
 import com.stock.api.kis.KisVault;
+import com.stock.api.common.exception.AccessDenied;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.context.annotation.Profile;
@@ -33,16 +35,35 @@ public class KisAccountResolver {
                 """, (rs, i) -> new Binding(rs.getLong(1), rs.getLong(2)));
     }
 
-    /** Serialize the final history write with account disconnection, after all external requests. */
     public void lockHistoryOwner(Binding binding) {
-        var locked = jdbc.queryForList("""
-                SELECT a.id FROM broker_accounts a
+        historyScope(binding, true);
+    }
+
+    public record HistoryScope(LocalDate linkedOn, LocalDate consentedOn) {
+        public LocalDate firstDay() {
+            if (consentedOn == null || consentedOn.minusYears(1).isAfter(linkedOn)) return linkedOn;
+            return consentedOn.minusYears(1);
+        }
+
+        public void require(LocalDate from) {
+            if (from.isBefore(firstDay())) throw new AccessDenied(AccessDenied.Reason.HISTORY_CONSENT_REQUIRED);
+        }
+    }
+
+    /** A write locks the account only after the broker calls, then checks the current decision again. */
+    public HistoryScope historyScope(Binding binding, boolean forUpdate) {
+        return jdbc.query("""
+                SELECT (a.created_at AT TIME ZONE 'Asia/Seoul')::date AS linked_on,
+                       (a.history_consent_at AT TIME ZONE 'Asia/Seoul')::date AS consented_on
+                FROM broker_accounts a
                 JOIN users u ON u.id = a.user_id AND u.status = 'ACTIVE'
                 JOIN broker_account_credentials c ON c.broker_account_id = a.id
                 WHERE a.user_id = ? AND a.id = ? AND a.broker = 'KIS'
-                  AND NOT a.is_mock AND a.disconnected_at IS NULL FOR UPDATE OF a
-                """, Long.class, binding.userId(), binding.accountId());
-        if (locked.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+                  AND NOT a.is_mock AND a.disconnected_at IS NULL
+                """ + (forUpdate ? " FOR UPDATE OF a" : ""),
+                (rs, i) -> new HistoryScope(rs.getObject("linked_on", LocalDate.class),
+                        rs.getObject("consented_on", LocalDate.class)), binding.userId(), binding.accountId())
+                .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
     /** Ambiguous ownership is rejected until a server-side default account is configured. */

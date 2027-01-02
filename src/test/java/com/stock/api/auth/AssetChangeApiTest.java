@@ -66,9 +66,9 @@ class AssetChangeApiTest {
 
     private long newAccount(boolean mock) {
         long id = db.queryForObject("""
-                INSERT INTO broker_accounts(user_id, broker, is_mock, account_ref)
-                VALUES (?, 'KIS', ?, gen_random_uuid()) RETURNING id
-                """, Long.class, user, mock);
+                INSERT INTO broker_accounts(user_id, broker, is_mock, account_ref, created_at)
+                VALUES (?, 'KIS', ?, gen_random_uuid(), ?) RETURNING id
+                """, Long.class, user, mock, close(FRI.minusDays(365)).atOffset(ZoneOffset.UTC));
         db.update("""
                 INSERT INTO broker_account_credentials(broker_account_id, account_fingerprint, key_version, nonce, ciphertext)
                 VALUES (?, ?, 1, ?, ?)
@@ -131,6 +131,17 @@ class AssetChangeApiTest {
     private ResultActions read(LocalDate from, LocalDate to) throws Exception {
         return mvc.perform(get(route(account)).param("from", from.toString()).param("to", to.toString())
                 .session(session)).andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"));
+    }
+
+    @Test void dailyChangesCannotExposeStoredTradesOutsideTheSameConsentWindow() throws Exception {
+        db.update("UPDATE broker_accounts SET created_at=? WHERE id=?", close(MON).atOffset(ZoneOffset.UTC), account);
+        snapshot(account, FRI, 1000, 20);
+        trades(history(account, FRI, true), 15L);
+        mvc.perform(get(route(account)).session(session).param("from", FRI.toString()).param("to", MON.toString()))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("HISTORY_CONSENT_REQUIRED"))
+                .andExpect(jsonPath("$.data").doesNotExist());
+        db.update("UPDATE broker_accounts SET history_consent_at=created_at WHERE id=?", account);
+        read(FRI, FRI).andExpect(jsonPath(ROW + "tradeStatus").value("REPORTED"));
     }
 
     @Test void comparesAcrossWeekendOutsideRequestAndSeparatesTradesFromTransfers() throws Exception {

@@ -31,7 +31,7 @@ public class TradingHistorySync {
     public void collectNext(Binding owner, Clock clock) {
         var now = clock.instant().atZone(SEOUL);
         var target = now.toLocalTime().isBefore(CUTOFF) ? now.toLocalDate().minusDays(1) : now.toLocalDate();
-        var gap = store.newestGap(owner.accountId(), target.minusDays(backfillDays - 1L), target);
+        var gap = store.newestGap(owner, target.minusDays(backfillDays - 1L), target);
         if (gap.isEmpty()) return;
         var missing = gap.get();
         var end = missing.end();

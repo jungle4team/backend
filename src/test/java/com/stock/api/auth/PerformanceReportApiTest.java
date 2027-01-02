@@ -55,9 +55,9 @@ class PerformanceReportApiTest {
 
     private long newAccount(boolean mock) {
         long id = db.queryForObject("""
-                INSERT INTO broker_accounts(user_id, broker, is_mock, account_ref)
-                VALUES (?, 'KIS', ?, gen_random_uuid()) RETURNING id
-                """, Long.class, user, mock);
+                INSERT INTO broker_accounts(user_id, broker, is_mock, account_ref, created_at)
+                VALUES (?, 'KIS', ?, gen_random_uuid(), ?) RETURNING id
+                """, Long.class, user, mock, close(MON).atOffset(ZoneOffset.UTC));
         db.update("""
                 INSERT INTO broker_account_credentials(broker_account_id, account_fingerprint, key_version, nonce, ciphertext)
                 VALUES (?, ?, 1, ?, ?)
@@ -216,6 +216,38 @@ class PerformanceReportApiTest {
                     rejected_quantity, filled_amount_krw)
                 VALUES (?, '', ?, now(), ?, 'SELL', 'CANCELLED', ?, 3, 1, 0, 2, 0, ?)
                 """, revision, no, symbol, proceeds, proceeds);
+    }
+
+    private void deniedHistory(LocalDate from, LocalDate to) throws Exception {
+        mvc.perform(get(PATH, account).session(session(user, true))
+                        .param("from", from.toString()).param("to", to.toString()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("HISTORY_CONSENT_REQUIRED"))
+                .andExpect(jsonPath("$.data").doesNotExist());
+    }
+
+    @Test void existingSalesCannotBypassTheConsentWindowOrLeakThroughMixedPeriods() throws Exception {
+        // The same UTC instant falls on Wednesday in Korea.
+        db.update("UPDATE broker_accounts SET created_at='2026-12-29 15:00:00+00' WHERE id=?", account);
+        sale(revision(account, TUE, true), "005930", 50, 120, 20L, 0L, 0L);
+        sale(revision(account, WED, true), "000660", 50, 150, 50L, 0L, 0L);
+        db.update("UPDATE broker_accounts SET history_consent_at=now() WHERE id=?", newAccount(false));
+        deniedHistory(TUE, TUE);
+        deniedHistory(TUE, WED);
+        report(WED, WED).andExpect(jsonPath("$.data.realized.netProfitKrw").value(50))
+                .andExpect(jsonPath("$.data.bySymbol.length()").value(1));
+        db.update("UPDATE broker_accounts SET history_consent_at=created_at WHERE id=?", account);
+        report(TUE, WED).andExpect(jsonPath("$.data.realized.netProfitKrw").value(70))
+                .andExpect(jsonPath("$.data.sales.length()").value(2));
+    }
+
+    @Test void consentStartsExactlyOneCalendarYearBeforeTheKoreanDecisionDate() throws Exception {
+        db.update("UPDATE broker_accounts SET history_consent_at=created_at WHERE id=?", account);
+        var first = MON.minusYears(1);
+        sale(revision(account, first.minusDays(1), true), "005930", 50, 120, 20L, 0L, 0L);
+        sale(revision(account, first, true), "005930", 50, 130, 30L, 0L, 0L);
+        deniedHistory(first.minusDays(1), first);
+        report(first, first).andExpect(jsonPath("$.data.realized.netProfitKrw").value(30));
     }
 
     @Test void verifiesGrossAndNetOnceAndRanksEvenWhenAllPositionsAreClosed() throws Exception {

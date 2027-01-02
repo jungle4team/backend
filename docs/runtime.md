@@ -25,7 +25,7 @@ cp -n .env.example .env
 
 배포 시 `SPRING_PROFILES_ACTIVE=prod`를 지정하고 DB 변수 세 개를 모두 배포 환경에서 주입한다. 로컬 프로필을 함께 켜지 않는다. HTTPS에서 Secure 세션 쿠키를 사용한다.
 
-[구글 로그인](google-login.md)은 `local,google` 또는 `prod,google`에서 사용한다. `demo`와 함께 켜면 비활성화된다. 백엔드에만 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`을 주입한다. `GOOGLE_REDIRECT_URI` 기본값은 `http://localhost:5173/login/oauth2/code/google`이며 prod에서는 HTTPS 주소를 명시한다.
+[구글 로그인](google-login.md)은 `local,google` 또는 `prod,google`에서 사용한다. `demo`와 함께 켜면 비활성화된다. 백엔드에만 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`을 주입한다. `GOOGLE_REDIRECT_URI` 기본값은 `http://localhost:5173/login/oauth2/code/google`이며 prod에서는 HTTPS 주소를 명시한다. `prod,google`의 `TERMS_VERSION`은 필수다. `/api/auth/me`는 `data.termsVersion`으로 가입 약관 버전을 제공한다.
 
 ## 헬스 체크
 
@@ -72,17 +72,19 @@ public ApiResponse<HealthResponse> health() {
 | 상태 | code | 발생 예 |
 | --- | --- | --- |
 | 400 | BAD_REQUEST | [장마감 스냅샷 조회](accounts.md#장마감-스냅샷-조회)의 날짜 누락·형식 오류, 미래 날짜·역순·366일 초과 기간 |
-| 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류, 가입 약관 버전·동의·프로필 오류, 잘못된 종목 검색어·필터·limit·offset, 주문 가능량 조회의 잘못된 종목 코드·지정가 |
-| 400 | BAD_REQUEST | [브리핑 뉴스·공시](briefing-news.md)의 잘못된 종류·기간·정렬·limit·version, 다른 조건에서 만든 커서 |
+| 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류, 가입 약관 버전 누락·불일치, 동의·프로필 오류, 잘못된 종목 검색어·필터·limit·offset, 주문 가능량 조회의 잘못된 종목 코드·지정가 |
 | 400 | BAD_REQUEST | [기간별 주문·실현손익](trading-history.md)의 날짜 누락·역순·미래일·366일 초과, 잘못된 종목 코드·주문 상태·매매 방향 |
+| 400 | BAD_REQUEST | [기록 관리](account-privacy.md)에서 선택 항목 오류, 삭제 확인 헤더 누락·불일치, 잘못된 `importPastYear` |
 | 400 | BAD_REQUEST | [계좌 변동](accounts.md#계좌-변동)과 [성과 리포트](performance-reports.md) 조회의 계좌 ID 형식 오류, 날짜 누락·형식 오류·역순·미래일·366일 초과 |
 | 400 | BAD_REQUEST | [하루 손실 한도](accounts.md#계좌별-하루-손실-한도)의 잘못된 계좌 ID 형식, 금액·버전 누락, 정수 범위 오류, 0 이하 금액·이력 커서 또는 음수 요청 버전 |
+| 400 | BAD_REQUEST | [브리핑 뉴스·공시](briefing-news.md)의 잘못된 종류·기간·정렬·limit·version, 다른 조건에서 만든 커서 |
 | 400 | VALIDATION_FAILED | 요청 DTO 검증 실패 시 MethodArgumentNotValidException. 계좌 연결 시 environment가 REAL이 아닌 경우 포함 |
 | 400 | BAD_REQUEST | 매수 이유의 허용되지 않은 목적·태그, 태그와 본문이 모두 비어 있는 경우, 잘못된 종목·조회 범위·커서·삭제 버전 |
 | 400 | VALIDATION_FAILED | 매수 이유 작성 시 주문 ID 누락, 수정 시 expectedVersion 누락·양수 아님, 본문 300 UTF-16 코드 단위 초과 |
 | 401 | UNAUTHORIZED | 내 상태·가입·로그아웃·계좌 요청에서 세션이 없거나 회원이 삭제·탈퇴한 경우. 구글 세션의 동의 상태가 DB의 가입 상태와 다를 때도 해당 세션을 무효화하고 재로그인을 요구한다 |
-| 403 | CONSENT_REQUIRED | 계좌 요청에 필요한 필수 약관 동의 누락 |
-| 403 | CSRF_INVALID | 가입·로그아웃 및 계좌 경로의 GET·HEAD·OPTIONS 외 요청에서 `X-CSRF-TOKEN`이 없거나 세션과 불일치 |
+| 403 | CONSENT_REQUIRED | 계좌·기록 관리·탈퇴 요청에 필요한 필수 약관 동의 누락 |
+| 403 | HISTORY_CONSENT_REQUIRED | 기간별 주문·실현손익·성과 리포트·계좌 변동의 시작일이 연결일보다 이르며 과거 거래 동의가 없거나 허용한 1년 범위를 벗어남. 저장된 이력의 존재와 무관하게 요청 전체를 거부 |
+| 403 | CSRF_INVALID | 가입·로그아웃·기록 관리·탈퇴 및 계좌 경로의 GET·HEAD·OPTIONS 외 요청에서 `X-CSRF-TOKEN`이 없거나 세션과 불일치 |
 | 403 | KIS_AUTH_FAILED | 한투가 앱 인증 정보 또는 접근 권한을 거부함 |
 | 403 | ORDER_LOCKED | 30분 이상 주문 활동이 없어 실전 주문 초안 생성·제출이 잠김. 다시 인증한 후 진행한다. 기존 주문 조회와 접수 대조는 가능하다 |
 | 403 | FORBIDDEN | 별도 코드가 없는 일반 접근 거부 |
@@ -94,6 +96,7 @@ public ApiResponse<HealthResponse> health() {
 | 405 | METHOD_NOT_ALLOWED | 허용되지 않은 HTTP 메서드 |
 | 409 | CONFLICT | 이미 가입한 회원의 가입 재시도, 같은 주문 요청 ID로 다른 주문 제출 |
 | 409 | CONFLICT | 매수 미체결·체결 미확정, 동일 원주문에 매수 이유 중복 작성, 수정·삭제 시 최신 버전 불일치 |
+| 409 | CONFLICT | 해제·앱키 삭제·탈퇴 대상 계좌의 주문 또는 접수 취소가 `SUBMITTING`인 경우. 전체 요청을 롤백하고 전송 결과 확인 후 재시도 |
 | 409 | CONFLICT | 하루 손실 한도 변경 시 `expectedVersion`과 상향 예약을 포함한 최종 요청 버전이 다름. 최신 상태 확인 후 다시 변경한다 |
 | 409 | ORDER_UNAVAILABLE | 신규 지정가 초안에서 호가 단위가 맞지 않으면(예: 70,001원) 잔고 조회 전 `requireLimit()`에서 차단한다. 선택 필드 `reason`은 `INVALID_TICK`이다. 초안은 저장되지 않는다. 가격을 수정하고 다시 검토한다. |
 | 409 | ORDER_UNAVAILABLE | 실전 주문 조건·상태 불일치 또는 [접수 대조](live-receipt-recovery.md) 불가. 대조 실패 시 주문을 재전송하지 않는다 |

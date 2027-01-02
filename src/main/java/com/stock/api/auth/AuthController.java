@@ -18,14 +18,18 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/auth")
 class AuthController {
     private final SignupService signup;
+    private final SignupTerms terms;
 
-    AuthController(SignupService signup) {
+    AuthController(SignupService signup, SignupTerms terms) {
         this.signup = signup;
+        this.terms = terms;
     }
 
     enum NextStep { AGREEMENTS, STOCK }
     record MyStatus(long userId, boolean registered, NextStep nextStep, boolean kisConnected,
-                    boolean orderLocked, String csrfToken, SignupService.MemberProfile profile) {
+                    boolean orderLocked, String csrfToken,
+                    @Schema(description = "현재 가입 시 제시할 약관 버전") String termsVersion,
+                    SignupService.MemberProfile profile) {
         @Override public String toString() { return "MyStatus[redacted]"; }
     }
 
@@ -41,7 +45,7 @@ class AuthController {
         boolean registered = user.status() == User.Status.ACTIVE;
         return new ApiResponse<>(new MyStatus(user.getId(), registered,
                 registered ? NextStep.STOCK : NextStep.AGREEMENTS, user.kisConnected(), true, session.csrfToken(),
-                registered ? signup.profile(user.getId()) : null));
+                terms.version(), registered ? signup.profile(user.getId()) : null));
     }
 
     @PostMapping("/logout")

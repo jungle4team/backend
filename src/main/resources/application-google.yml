@@ -1,3 +1,11 @@
+auth:
+  terms-version: ${TERMS_VERSION:local-v1}
+spring:
+  datasource:
+    hikari:
+      data-source-properties:
+        # V28 checks the same version on each PostgreSQL connection, including pooled connections.
+        options: "-c stock.terms_version=${auth.terms-version}"
 server:
   servlet:
     session:

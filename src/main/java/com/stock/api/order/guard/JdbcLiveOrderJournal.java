@@ -130,8 +130,10 @@ public final class JdbcLiveOrderJournal implements LiveOrderJournal {
 
     private Optional<BuyLimits> lockPolicy(long userId, LocalDate day) {
         return db.query("SELECT * FROM live_buy_limits WHERE user_id=? AND trading_day=? FOR UPDATE",
-                (rs, n) -> new BuyLimits(rs.getLong("per_order"), rs.getLong("daily_amount"),
-                        rs.getLong("daily_orders"), rs.getBoolean("loss_limit_reached")), userId, day).stream().findFirst();
+                (rs, n) -> new BuyLimits(rs.getLong("per_order"),
+                        Math.max(0, rs.getLong("daily_amount") - rs.getLong("charged_amount")),
+                        Math.max(0, rs.getLong("daily_orders") - rs.getLong("charged_orders")),
+                        rs.getBoolean("loss_limit_reached")), userId, day).stream().findFirst();
     }
 
     public BuyLimits buyLimits(long userId, MarketKey key) {
