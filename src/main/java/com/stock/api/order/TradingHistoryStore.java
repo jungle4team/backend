@@ -19,7 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 @Profile("local & !prod & !demo")
-class TradingHistoryStore {
+public class TradingHistoryStore {
     record Saved<T>(Instant checkedAt, T data) {}
     record Gap(LocalDate firstDay, LocalDate previous, LocalDate end) {}
     private record Revision(long id, Instant checkedAt) {}
@@ -74,6 +74,44 @@ class TradingHistoryStore {
 
     Optional<Saved<KisPeriodProfit>> profits(long account, LocalDate from, LocalDate to, String symbol) {
         return covered(account, from, to, ids -> KisPeriodProfit.fromTrades(readTrades(ids, symbol)));
+    }
+
+    public record OrderFills(long buyQuantity, BigDecimal buyAmountKrw, long sellQuantity, BigDecimal sellAmountKrw) {
+        public boolean agreesWith(KisPeriodProfit.ProfitTotals totals) {
+            return buyQuantity == totals.buyQuantity() && sellQuantity == totals.sellQuantity()
+                    && buyAmountKrw.compareTo(BigDecimal.valueOf(totals.buyAmountKrw())) == 0
+                    && sellAmountKrw.compareTo(BigDecimal.valueOf(totals.sellAmountKrw())) == 0;
+        }
+    }
+    public record DailyActivity(OrderFills fills, KisPeriodProfit.ProfitTotals profits) {}
+
+    /** 미수집일은 맵에 없다. 주문별 체결 누계와 종목별 실현손익은 각각 집계해 중복 합산을 피한다. */
+    public Map<LocalDate, DailyActivity> dailyActivity(long account, LocalDate from, LocalDate to) {
+        var days = current(account, from, to);
+        if (days.isEmpty()) return Map.of();
+        var ids = ids(days);
+        var fills = new HashMap<Long, OrderFills>();
+        named.query("""
+                SELECT day_id, sum(filled_quantity) FILTER (WHERE side='BUY') AS bought,
+                       coalesce(sum(filled_amount_krw) FILTER (WHERE side='BUY'), 0) AS paid,
+                       sum(filled_quantity) FILTER (WHERE side='SELL') AS sold,
+                       coalesce(sum(filled_amount_krw) FILTER (WHERE side='SELL'), 0) AS received
+                FROM broker_order_history WHERE day_id IN (:ids) AND filled_quantity > 0
+                GROUP BY day_id
+                """, Map.of("ids", ids), rs -> {
+            fills.put(rs.getLong("day_id"), new OrderFills(rs.getLong("bought"), rs.getBigDecimal("paid"),
+                    rs.getLong("sold"), rs.getBigDecimal("received")));
+        });
+        var byDay = readTrades(ids, null).stream().collect(Collectors.groupingBy(Trade::tradingDay));
+        var result = new HashMap<LocalDate, DailyActivity>();
+        days.forEach((day, revision) -> {
+            var orders = fills.get(revision.id());
+            var rows = byDay.getOrDefault(day, List.of());
+            // 체결은 있지만 손익 내역이 전부 빠진 날을 '거래 없음'으로 확정하지 않는다.
+            var totals = orders != null && rows.isEmpty() ? null : KisPeriodProfit.fromTrades(rows).totals();
+            result.put(day, new DailyActivity(orders, totals));
+        });
+        return result;
     }
 
     private <T> Optional<Saved<T>> covered(long account, LocalDate from, LocalDate to, Function<List<Long>, T> read) {

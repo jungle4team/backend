@@ -53,6 +53,12 @@ class AccountOpenApi {
                 }
                 if (item.getPut() != null) error(item.getPut(), "404", "활성 종목을 찾을 수 없음");
             }
+            var changes = api.getPaths().get("/api/accounts/{accountId}/asset-changes");
+            if (changes != null && changes.getGet() != null) {
+                protectedOperation(changes.getGet());
+                error(changes.getGet(), "400", "잘못된 계좌 ID 형식 또는 날짜 누락·형식 오류·미래·역순·366일 초과");
+                error(changes.getGet(), "404", "본인의 활성 실전계좌를 찾을 수 없음");
+            }
             var trading = api.getPaths().get("/api/trading/status");
             if (trading != null && trading.getGet() != null) {
                 protectedOperation(trading.getGet());
