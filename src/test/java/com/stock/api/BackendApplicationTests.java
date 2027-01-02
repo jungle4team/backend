@@ -2,6 +2,7 @@ package com.stock.api;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import jakarta.validation.Validator;
@@ -29,5 +30,9 @@ class BackendApplicationTests {
     @Test
     void 서버가_뜨고_상태_확인이_된다() throws Exception {
         mvc.perform(get("/api/health")).andExpect(status().isOk());
+        mvc.perform(get("/api/health/live")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ok"));
+        mvc.perform(get("/api/health/ready")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("READY"));
     }
 }

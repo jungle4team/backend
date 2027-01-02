@@ -31,7 +31,8 @@ class AccountAccessConfig implements WebMvcConfigurer {
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(new SessionGuard(true)).addPathPatterns(
                 "/api/accounts", "/api/accounts/**", "/api/trading/status",
-                "/api/watchlists", "/api/watchlists/**", "/api/auth/privacy", "/api/auth/consents/**");
+                "/api/watchlists", "/api/watchlists/**", "/api/briefing/**",
+                "/api/auth/privacy", "/api/auth/consents/**");
         if (google) registry.addInterceptor(new SessionGuard(false)).addPathPatterns("/api/auth/**")
                 .excludePathPatterns("/api/auth/privacy", "/api/auth/consents/**");
     }

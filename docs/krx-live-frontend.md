@@ -15,12 +15,40 @@
 
 ## 주문 거래소 선택
 
-- KRX와 NXT 모두 기존 주문 경로를 쓴다. 시세 구독의 `venue`와 주문 초안 본문의 `venue`를 같은 값으로 명시한다. 기존 클라이언트가 주문 거래소를 생략하면 KRX로 처리한다. `INTEGRATED`는 시세 전용이다.
-- NXT는 [애프터마켓 접속매매 시간](https://www.nextrade.co.kr/transactionSys/content.do)인 한국 시간 15:40 이상 20:00 미만에 신규 현금 지정가 매수·매도만 지원한다. NXT 미체결 주문의 정정·취소는 한투에서 직접 처리한다. 시장가나 KRX로 자동 전환하지 않는다.
+- KRX와 NXT 모두 기존 주문 경로를 쓴다. 신규 주문은 시세 구독의 `venue`와 주문 초안 본문의 `venue`를 같은 값으로 명시한다. 기존 클라이언트가 주문 거래소를 생략하면 KRX로 처리한다. `INTEGRATED`는 시세 전용이다.
+- NXT는 [애프터마켓 접속매매 시간](https://www.nextrade.co.kr/transactionSys/content.do)인 한국 시간 15:40 이상 20:00 미만에 신규 현금 지정가 매수·매도만 지원한다. NXT 미체결 주문은 취소할 수 있다. 정정은 지원하지 않는다. 시장가나 KRX로 자동 전환하지 않는다.
 - `orderEnabled`는 계좌 상태다. [종목별 권한 조회](trading-status.md#종목과-거래소별-권한-확인)에 현재 차트의 `symbol`과 `venue`를 함께 보내면 `data.instrument.permitted`와 `maxQuantity`를 확인할 수 있다. NXT는 [서버의 별도 종목 권한과 장 상태](live-order-guard.md#nxt-애프터마켓)도 확인한다. 시세 구독에서 받은 거래소 이름만으로 주문을 활성화하지 않는다.
 - 확인창에 `data.review.terms.venue`를 표시하고 선택한 거래소와 일치할 때만 제출한다. NXT를 선택했는데 거래소가 응답에 없다면 제출하지 않는다. 거래소를 변경할 때는 새 `clientOrderId`로 초안을 다시 만든다. 제출 시 원본 `review`를 그대로 유지한다.
 - `X-Order-Venue` 헤더는 필요 없다. 기존 연동이 보낼 경우 본문 및 원장과 일치해야 한다. 헤더만으로는 NXT를 선택할 수 없다.
 - 주문 상세는 `data.review.terms.venue`, 알림 목록과 SSE는 각 알림의 `venue`를 읽는다. 당일 주문내역은 `data.history.orders[].venue`를 사용하고 `null`은 미확인으로 표시한다. 같은 종목의 다른 주문은 `orderId`로 구분한다.
+
+## 미체결 매도 취소 후 전량 매도
+
+기준 경로는 `/api/accounts/{accountId}/live-orders`이다. 조회는 주문을 전송하지 않는다. 각 POST에 기존 세션과 CSRF 토큰이 필요하다.
+
+1. `GET /sell-all?symbol=010140`로 당일 주문, 보유량 `heldQuantity`, 매도 가능 수량 `sellableQuantity`, 미체결 매도 목록 `pendingSells`, 다음 단계 `step`을 확인한다.
+2. `REVIEW_CANCEL`이면 사용자가 선택한 `cancelable=true` 행 하나의 잔량에 대해 `POST /sell-all/drafts`를 호출한다. 원주문 경로와 주문번호를 그대로 보낸다. 외부 주문에는 로컬 원주문 ID가 필요 없다.
+3. 사용자가 취소 내역을 확인한 뒤에만 기존 `POST /{review.id}/submit`에 서버가 반환한 `review`와 `confirmed=true`를 보낸다. `OPEN`은 취소 접수다. 주문 상세와 1번을 다시 조회한다. 취소보다 체결이 빨랐다면 변경된 보유량을 확인한다.
+4. `REVIEW_SELL`이면 `heldQuantity`와 `sellableQuantity`가 일치한다. 사용자가 선택한 매도 방식과 수량으로 새 `POST /sell-all/drafts`를 호출한다. KRX는 `MARKET` 또는 `LIMIT`, NXT는 지원 시간에 `LIMIT`만 받는다. 시장가는 가격을 생략한다. SOR 원주문을 취소해도 신규 매도 경로는 별도로 선택한다.
+5. 새 매도 확인창에서 최종 확인 후 3번과 같은 제출 경로를 사용한다. 반환된 승인 내용을 재사용하거나 수량을 자동으로 변경하지 않는다. 보유량·잔량이 달라졌다면 다시 조회한다. 주문 상세의 `FILLED`와 1번의 `NO_POSITION`을 함께 확인한다. 주식 잔고가 0이라는 사실로 출금 가능 여부를 판단할 수 없다.
+
+두 초안의 요청 예시다. 각 단계에서 새 UUID와 실제 거래일을 쓴다. 취소는 해당 주문의 잔량, 전량 매도는 현재 보유량을 `expectedQuantity`에 넣는다.
+
+```json
+{"clientOrderId":"73d241ac-b620-41b5-9b9c-a1a3f0bab749","tradingDay":"2026-12-24","symbol":"010140","kind":"CANCEL","venue":"SOR","originalOrderNo":"0000000007","expectedQuantity":1}
+```
+
+```json
+{"clientOrderId":"f1356a20-ee08-4171-bdc5-aee472276ce9","tradingDay":"2026-12-24","symbol":"010140","kind":"MARKET","venue":"KRX","expectedQuantity":3}
+```
+
+| 다른 step 값 | 화면 처리 |
+| --- | --- |
+| WAIT_FOR_CANCEL | 취소 결과 대기. 주문 내역에서 사라졌다는 이유로 매도하지 않는다. |
+| WAIT_FOR_SELL | 이미 전량 매도가 접수됐거나 부분 체결됐다. 주문 상세를 확인한다. |
+| CHECK_REQUIRED | 응답 불명, 수량 불일치, 다른 매수·정정 진행 등으로 주문 상태 확인이 필요하다. 자동 재전송하지 않는다. |
+| LOCKED | 세션과 주문 권한을 확인한다. |
+| NO_POSITION | 현재 조회한 보유량과 미체결 주문이 없다. |
 
 ## 주문 확인
 
@@ -50,10 +78,29 @@
 ```
 
 - `clientOrderId`는 요청별 UUID다. 주문 상세와 제출에 쓰는 `id`는 서버가 반환한 `review.id`이며 SSE의 `orderId`와 같다. 정정·취소의 `originalClientOrderId`에는 원주문을 생성한 클라이언트 UUID를 쓴다.
-- **KRX 취소 요청 변경**. [당일 주문](accounts.md)의 `cancelable=true`인 행에서 `originalClientOrderId=clientOrderId`, `originalOrderNo=orderNo`(선행 0 포함 문자열), 전량 취소 시 `quantity=remainingQuantity`를 사용한다. 취소 자체에는 새 `clientOrderId`를 발급한다. 원주문 번호 누락·불일치 시 `409 ORDER_UNAVAILABLE`, `reason=REVIEW_MISMATCH`로 차단한다. 주문 조건으로 식별자를 추정하지 않는다. NXT 정정·취소는 지원하지 않는다.
+- **KRX·NXT·SOR 취소**는 [당일 주문](accounts.md)의 `cancelable=true`인 원주문 행을 기준으로 한다. 차트와 무관하게 행의 `venue`, `side`, `symbol`과 조회일을 그대로 사용한다. SOR은 기존 주문 조회·취소만 지원한다.
+- `kind=CANCEL`, 새 `clientOrderId`, `originalOrderNo=orderNo`(선행 0을 유지한 문자열), `originalClientOrderId=clientOrderId`를 보낸다. 외부 주문은 마지막 필드를 생략하거나 null로 보낸다. 전량 취소는 `quantity=remainingQuantity`이고 가격은 보내지 않는다. 예시 값은 실제 주문에 사용하지 않는다.
+
+```json
+{
+  "clientOrderId": "2934ad52-1027-4d5f-8bbb-d3ee6902afa3",
+  "tradingDay": "2026-12-24",
+  "kind": "CANCEL",
+  "symbol": "005930",
+  "venue": "SOR",
+  "side": "SELL",
+  "quantity": 1,
+  "originalOrderNo": "0000000007",
+  "originalClientOrderId": null
+}
+```
+
+- 초안과 최종 제출은 기존 경로를 사용한다. 확인창에서 계좌, 주문번호, 경로, 매매 방향과 취소 수량을 확인하고 사용자의 최종 확인 후에만 원본 `review`와 `confirmed=true`를 제출한다.
+- 외부 주문 및 NXT 취소는 당일 내역과 취소 가능 수량을 다시 확인한다. KRX 정규장 중 장 상태를 확인하고, NXT·SOR은 NXT 애프터마켓도 확인한다. 경로가 달라지거나 잔량이 바뀌면 제출하지 않는다.
+- 취소 접수 `OPEN` 이후 `review.id`로 주문 상세와 당일 내역을 다시 조회한다. 주문 상세 `CANCELED`와 내역 `CANCELLED`를 구분한다. 외부 주문에 앱 주문 ID나 체결 SSE가 있다고 가정하지 않는다. 접수 불명 시 자동 재전송하지 않는다.
 - `review`에는 `id`, `accountId`, `terms`, `riskPrice`, `expiresAt`, `estimatedPrice`, `expectedAmount`, `projectedWeightPercent`가 있다. 예상 금액과 실제 체결 대금은 다를 수 있다. 미확인 값은 0으로 표시하지 않는다.
 - 빈 가격을 1원으로 채우지 않는다. 초안은 당일 가격 범위, 권한, 호가 단위를 확인한다. 제출 시 서버가 장 상태·시세·한도·잔고를 다시 확인한다. 수동 신규 지정가는 호가 지연이나 한쪽 호가 부재만으로 버튼을 잠그지 않는다. 유효한 최우선 호가로 최초 지정가를 채울 수 있다. 호가가 비거나 지연되면 임의의 가격을 넣지 않고 사용자가 수정한 가격은 이후 시세로 덮어쓰지 않는다. 시세 채널 단절, 종목·시장 불일치, 체결 복구 중에는 차단한다. 이 기준을 시장가·정정·취소에 적용하지 않는다.
-- 시장가 가능량이 0이면 원칙적으로 매수를 막는다. 직접 확인한 신규 지정가 1주만 상한가 기준의 0주인지, 두 응답의 현금과 미수 없는 금액이 충분한지, 지정가 산정 단가가 일치하고 가능량이 1주 이상인지 서버가 대조한다. 프론트는 시장가 수량만 보고 지정가 검토를 막거나 주문 수량을 자동 보정하지 않는다. 지정가 참고 수량이 1주라고 승인된 것으로 표시하지 않는다.
+- 사용자가 확인한 신규 지정가 매수는 입력한 가격으로 조회한 가능 수량과 현금으로 살 수 있는 수량 중 작은 값을 적용한다. 현금은 시장가·지정가 응답의 주문 가능 현금과 미수 없는 금액 중 최솟값이다. 시장가 수량이 0이면 상한가 기준 계산 때문에 0인지 추가 확인한다. 프론트는 수량을 임의로 줄이거나 늘리지 않는다. 매도는 한투의 매도 가능 수량을 사용한다.
 
 ## SSE와 재연결
 

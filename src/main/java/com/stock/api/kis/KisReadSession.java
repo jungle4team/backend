@@ -2,6 +2,8 @@ package com.stock.api.kis;
 
 import static com.stock.api.kis.KisGateway.*;
 
+import com.stock.api.order.execution.VerifiedCancellations;
+import org.springframework.jdbc.core.JdbcTemplate;
 import com.stock.api.kis.KisBalanceClient.Balance;
 import com.stock.api.kis.KisBalanceClient.Holding;
 import com.stock.api.kis.KisReadRequest.BuyingPower;
@@ -27,8 +29,16 @@ final class KisReadSession {
     private final KisGateway gateway;
     private final KisCredentials input;
     private final Token token;
+    private final JdbcTemplate db;
+    private final long accountId;
 
     KisReadSession(KisGateway gateway, KisCredentials input, Token token) {
+        this(gateway, input, token, null, 0);
+    }
+
+    KisReadSession(KisGateway gateway, KisCredentials input, Token token, JdbcTemplate db, long accountId) {
+        this.db = db;
+        this.accountId = accountId;
         this.gateway = gateway;
         this.input = input;
         this.token = token;
@@ -252,14 +262,22 @@ final class KisReadSession {
 
     private void orderRange(KisReadRequest.TradingPeriod period, LocalDate from, LocalDate to,
                             boolean archived, List<KisOrderHistory.Entry> orders) {
-        record Receipt(LocalDate day, String branch, String number) {}
-        var seen = new HashSet<Receipt>();
+        var daily = new LinkedHashMap<LocalDate, List<JsonNode>>();
         readPeriod((fk, nk, next) -> gateway.periodOrders(input, token, from, to, period.symbol,
                 archived, fk, nk, next), row -> {
             var day = periodDay(row, "ord_dt", from, to, period.symbol);
-            var order = KisOrderHistory.parse(row, day);
-            if (!seen.add(new Receipt(day, order.branch(), order.orderNo()))) throw invalid();
-            orders.add(order);
+            daily.computeIfAbsent(day, ignored -> new ArrayList<>()).add(row);
+        });
+        // 원주문과 취소가 다른 페이지에 올 수 있다. 주문번호는 날짜와 지점별로 구분한다.
+        record Receipt(String branch, String number) {}
+        daily.forEach((day, rows) -> {
+            var cancellations = VerifiedCancellations.resolve(db, accountId, day, rows);
+            var seen = new HashSet<Receipt>();
+            for (var row : rows) {
+                var order = KisOrderHistory.parse(row, day, cancellations);
+                if (!seen.add(new Receipt(order.branch(), order.orderNo()))) throw invalid();
+                orders.add(order);
+            }
         });
     }
 
@@ -292,20 +310,24 @@ final class KisReadSession {
 
     KisOrderHistory dailyOrders(LocalDate date) {
         var cursors = new HashSet<Cursor>();
-        var orders = new ArrayList<KisOrderHistory.Entry>();
-        var seen = new HashSet<String>();
+        var daily = new ArrayList<JsonNode>();
         Cursor cursor = new Cursor("", "");
         for (int page = 0; page < 100; page++) {
             var result = gateway.dailyOrders(input, token, date, cursor.fk(), cursor.nk(), page > 0);
             var rows = result.body().path("output1");
             if (!rows.isArray()) throw invalid();
-            for (var row : rows) {
-                var order = KisOrderHistory.parse(row, date);
+            rows.forEach(daily::add);
+            cursor = nextCursor(result, cursors);
+            if (cursor != null) continue;
+            var cancellations = VerifiedCancellations.resolve(db, accountId, date, daily);
+            var orders = new ArrayList<KisOrderHistory.Entry>();
+            var seen = new HashSet<String>();
+            for (var row : daily) {
+                var order = KisOrderHistory.parse(row, date, cancellations);
                 if (!seen.add(order.orderNo())) throw invalid();
                 orders.add(order);
             }
-            cursor = nextCursor(result, cursors);
-            if (cursor == null) return new KisOrderHistory(date, Instant.now(), List.copyOf(orders));
+            return new KisOrderHistory(date, Instant.now(), List.copyOf(orders));
         }
         throw invalid();
     }

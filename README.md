@@ -1,6 +1,6 @@
 # backend
 
-[DB 설계와 ERD](docs/database.md) · [환경변수와 오류 응답](docs/runtime.md) · [다중 종목·시장 구독](docs/market-subscriptions.md) · [실시간 시세 복구](docs/market-recovery.md) · [가상 주문과 잔고 계약](docs/virtual-order-contract.md)
+[DB 설계와 ERD](docs/database.md) · [환경변수와 오류 응답](docs/runtime.md) · [다중 종목·시장 구독](docs/market-subscriptions.md) · [실시간 시세 복구](docs/market-recovery.md) · [가상 주문과 잔고 계약](docs/virtual-order-contract.md) · [브리핑 뉴스·공시 조회](docs/briefing-news.md)
 
 ## 협업 기준
 
@@ -164,6 +164,7 @@ java scripts/SetupKisKeys.java
 - [계좌별 하루 손실 한도](docs/accounts.md#계좌별-하루-손실-한도)는 설정 변경 이력과 관측 당시 사용액을 보관한다. `LOSS_LIMIT_OBSERVATION_ENABLED=true`로 켜면 한도가 있는 계좌의 주문·매매손익을 개인 인증으로 조회한다. 기본값은 꺼짐이다. [성과 리포트](docs/performance-reports.md#손실-한도-근접일과-도달일)에 사용하며 실전 주문 권한을 변경하지 않는다.
 - 주문 테스트용 [가상 계좌 초기값](docs/accounts.md#주문-테스트용-가상-계좌)은 `local,order-mock`에서만 제공한다. 주문 테스트는 실전 조회와 별도 경로를 사용한다.
 - [장마감 자동 저장](docs/accounts.md#장마감-자동-저장)은 기본으로 꺼져 있다. 활성화하면 [서버 시세 인증](#한투-서버-시세)으로 KRX 개장일을 확인하고, 정규장 마감 후 개인 계좌 인증으로 조회한 잔고와 보유 종목을 하루 한 번 저장한다.
+- [장마감 스냅샷 조회](docs/accounts.md#장마감-스냅샷-조회)는 저장된 기간별 계좌 요약과 날짜별 보유 종목을 제공한다. 자동 저장이 꺼져 있어도 기존 기록을 조회할 수 있다.
 
 ## 담당 범위
 
@@ -225,13 +226,15 @@ java scripts/SetupKisKeys.java
 | `V19` | `market` | [회원별 관심종목](src/main/resources/db/migration/V19__member_watchlists.sql) |
 | `V20` | 민희 · 실전 주문 | [누적 체결 대금](src/main/resources/db/migration/V20__execution_fill_amount.sql) |
 | `V21` | 동연 · `account` | [실전계좌 일별 자산과 종목별 보유 이력](src/main/resources/db/migration/V21__create_asset_snapshots.sql) |
+| `V22` | 민희 · 실전 주문 | [원주문 접수 내역에 연결한 취소 요청](src/main/resources/db/migration/V22__receipt_cancellations.sql) |
+| `V23` | 민희 · 실전 주문 | [전량 매도 표시 및 중복 요청 방지](src/main/resources/db/migration/V23__sell_all_review.sql) |
 | `V25` | 동연 · `order` | [계좌별 매매 이력 수집일·주문 내역·실현손익](src/main/resources/db/migration/V25__create_trading_history.sql) |
 | `V26` | 동연 · `account` | [장마감 사이 입출금 확인 구간과 이체 내역](src/main/resources/db/migration/V26__account_cash_flows.sql) |
 | `V27` | 동연 · `analysis` | [계좌별 하루 손실 한도 버전과 사용액 관측 기록](src/main/resources/db/migration/V27__account_loss_limits.sql) |
 | `V28` | 동연 · `auth` | [계좌별 과거 거래 동의와 선택 활동 자료](src/main/resources/db/migration/V28__account_privacy.sql) |
 | `V29` | 동연 · `order` | [계좌 해제 후 당일 매수 한도 유지](src/main/resources/db/migration/V29__preserve_daily_buy_budget.sql) |
 
-공유 DB에는 [주문·시세 통합 PR #45](https://github.com/jungle4team/backend/pull/45)의 V17~V20을 먼저 적용하고, [장마감 잔고 PR #48](https://github.com/jungle4team/backend/pull/48)의 V21을 적용한다.
+공유 DB에는 [주문·시세 통합 PR #45](https://github.com/jungle4team/backend/pull/45)의 V17~V20을 먼저 적용하고, [장마감 잔고 PR #48](https://github.com/jungle4team/backend/pull/48)의 V21을 거쳐 [주문 복구 PR #49](https://github.com/jungle4team/backend/pull/49)의 V22·V23을 순서대로 적용한다.
 V25는 [#49](https://github.com/jungle4team/backend/pull/49)의 V22·V23과 [#51](https://github.com/jungle4team/backend/pull/51)의 V24가 반영된 뒤에 적용한다.
 V26은 [#52](https://github.com/jungle4team/backend/pull/52)의 V25 적용 후 사용한다. 계좌 변동 조회에 필요한 실전계좌 확인 트리거와 매매 이력 테이블을 사용한다.
 V27은 [#55](https://github.com/jungle4team/backend/pull/55)의 V26까지 반영한 뒤 적용한다. 실전계좌 검증에 V25의 트리거 함수를 재사용한다.

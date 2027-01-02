@@ -1,5 +1,6 @@
 package com.stock.api.order.kis;
 
+import com.stock.api.order.port.OrderGateway;
 import com.stock.api.order.port.OrderGateway.BrokerAccount;
 import java.time.LocalDate;
 import java.util.Map;
@@ -25,6 +26,19 @@ public interface KisOrderTransport {
         private static boolean valid(String value, int length) {
             return value != null && value.length() == length && value.matches("[0-9]+") && !value.matches("0+");
         }
+    }
+
+    /** A target verified against the authenticated daily history, never raw request fields. */
+    record CancelTarget(String venue, String symbol, OrderGateway.Side side, long price, long quantity, long remaining, long filled) {
+        public CancelTarget {
+            if (!java.util.Set.of("KRX", "NXT", "SOR").contains(venue) || !com.stock.api.market.model.StockSymbol.valid(symbol)
+                    || side == null || price < 0 || remaining < 1 || remaining > quantity || filled < 0 || filled > quantity - remaining)
+                throw new IllegalArgumentException("Invalid receipt");
+        }
+    }
+
+    default Available available(Reference original, CancelTarget target) {
+        throw new IllegalStateException("Receipt lookup unavailable");
     }
 
     record Available(Reference original, long possibleQuantity) {}

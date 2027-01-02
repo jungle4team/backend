@@ -14,6 +14,7 @@ import java.net.http.HttpClient;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Set;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import tools.jackson.databind.ObjectMapper;
 
@@ -29,7 +30,7 @@ public final class KisOrderChannels implements AutoCloseable {
     private final KisRestTransport rest;
     private final int testPort;
     private final HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
-            .connectTimeout(Duration.ofSeconds(3)).version(HttpClient.Version.HTTP_1_1).build();
+            .connectTimeout(Duration.ofSeconds(6)).version(HttpClient.Version.HTTP_1_1).build();
     private final ConcurrentHashMap<Owner, KisOrderAdapter> adapters = new ConcurrentHashMap<>();
     private final ThreadLocal<KisOrderHttp.Grant> active = new ThreadLocal<>();
 
@@ -62,6 +63,13 @@ public final class KisOrderChannels implements AutoCloseable {
                     + " per " + policy.window() + " is insufficient for maxAge=" + maxAge
                     + ". Check the permitted KIS_REST_CALLS_PER_SECOND or disable orders.live.enabled.");
         }
+    }
+
+    public Optional<Reference> acceptedCashReceipt(long userId, KisOrder command) {
+        var account = (BrokerAccount) command.key().account();
+        accounts.requireOwnedAccount(userId, account.id());
+        var existing = adapters.get(new Owner(userId, account));
+        return existing == null ? Optional.empty() : existing.acceptedCashReceipt(command);
     }
 
     private KisOrderAdapter adapter(long userId, BrokerAccount account) {

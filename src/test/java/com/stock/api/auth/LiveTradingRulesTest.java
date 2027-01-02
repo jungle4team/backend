@@ -70,6 +70,14 @@ class LiveTradingRulesTest {
         db.update("UPDATE live_symbol_limits SET nxt_enabled=true WHERE user_id=?", user);
         assertEquals(new LiveOrderController.Limits(true,5,2), rules.limits(user, broker, nxt, 2000));
         assertFalse(rules.limits(user, broker, new MarketKey(key.symbol(), MarketKey.Venue.INTEGRATED, day), 2000).allowed());
+        var second = new MarketKey("9200Y7", MarketKey.Venue.NXT, day);
+        db.update("INSERT INTO stocks(market,symbol,isin,name,stock_type) VALUES ('KOSDAQ',?,'KR0000000001','second','COMMON')", second.symbol());
+        db.update("INSERT INTO live_symbol_limits(user_id,account_id,trading_day,symbol,max_quantity,nxt_enabled) VALUES (?,?,?,?,?,true)",
+                user, broker.id(), day, second.symbol(), 17);
+        assertEquals(new LiveOrderController.Limits(true, 10, 17), rules.limits(user, broker, second, 7180));
+        db.update("UPDATE live_symbol_limits SET max_quantity=41 WHERE user_id=? AND symbol=?", user, second.symbol());
+        assertEquals(new LiveOrderController.Limits(true, 10, 41), rules.limits(user, broker, second, 7180));
+        assertEquals(new LiveOrderController.Limits(true, 5, 2), rules.limits(user, broker, nxt, 2000));
         db.update("UPDATE live_symbol_limits SET nxt_enabled=false WHERE user_id=?", user);
         assertFalse(rules.limits(user, broker, nxt, 2000).allowed());
         assertTrue(rules.limits(user, broker, key, 2000).allowed());
