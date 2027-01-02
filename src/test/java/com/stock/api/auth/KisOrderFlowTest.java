@@ -209,7 +209,7 @@ class KisOrderFlowTest {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.EnumSource(Side.class)
-    void kiwoomToLoopbackKisKeepsReviewedPriceAndOnlyUsesPrivateBrokerReads(
+    void kiwoomChartUsesSeparateKisOrderReadsAndKeepsReviewedPrice(
             Side side, @Autowired TransactionTemplate tx) throws Exception {
         var key = LiveFeedFixture.KEY;
         var clock = LiveFeedFixture.CLOCK;
@@ -230,7 +230,8 @@ class KisOrderFlowTest {
              var channels = kis.channels(resolver,vault,tokens,json,clock)) {
             feed.backfill();
             feed.tail(true,false,false,0,"3");
-            var data = new KrxOrderMarket(feed.source(),LiveFeedFixture.HOURS,Optional.of(feed.health()));
+            var validation = new OrderQuoteFixture();
+            var data = validation.market(feed,json);
             var server = new LiveOrderController.Server(new LiveTradingRules(db,clock,true),clock,
                     Duration.ofSeconds(3),channels);
             var controller = new LiveOrderController(server,data,resolver,journal,database,reads);
@@ -240,6 +241,7 @@ class KisOrderFlowTest {
                 kis.reply(PORTFOLIO.replace("0001A0",key.symbol()));
                 var review = controller.draft(request,account.id(),terms).data().review();
                 assertEquals(16000L,review.terms().limitPrice());
+                assertEquals(1,validation.priceCalls);
                 assertEquals(1,kis.requests.size());
                 kis.reset();
                 if (side==Side.BUY) {
@@ -256,6 +258,7 @@ class KisOrderFlowTest {
                 accepted(7);
                 var confirmation = new LiveOrderController.Confirmation(review,true);
                 assertEquals(State.OPEN,controller.submit(request,account.id(),review.id(),confirmation).data().state());
+                assertEquals(2,validation.priceCalls);
                 assertEquals(side==Side.BUY ? 2 : 1,kis.requests.stream().filter(r->r.startsWith("GET")).count());
                 assertEquals(1,kis.requests.stream().filter(r->r.startsWith("POST")).count());
                 assertTrue(kis.requests.getLast().contains("\"ORD_UNPR\":\"16000\""));

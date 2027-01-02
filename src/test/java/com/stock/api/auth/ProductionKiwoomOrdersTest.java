@@ -31,6 +31,8 @@ import static org.junit.jupiter.api.Assertions.*;
         "MARKET_COLLECTOR_ENABLED=true","MARKET_SERVER_SHARING_ENABLED=true",
         "market.collector.id=fixture","market.collector.token=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
         "market.collector.live-token=yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+        "MARKET_SERVER_APP_KEY=order-only","MARKET_SERVER_APP_SECRET=fixture-secret",
+        "MARKET_COLLECTOR_KEY_SHA256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "ORDERS_LIVE_ENABLED=true","orders.live.recovery-initial-delay=3600000"})
 @Transactional
 class ProductionKiwoomOrdersTest {
@@ -51,6 +53,7 @@ class ProductionKiwoomOrdersTest {
 
     @Test void explicitDispatchSwitchAloneCannotAuthorizeTrades() {
         assertTrue(configured.dispatchEnabled());
+        assertInstanceOf(com.stock.api.market.quote.KisQuoteSource.class,wired.source());
         assertTrue(((LiveTradingRules)configured.rules()).krxOnly());
         assertThrows(OrderBlock.class,()->wired.forSession(login).validateManualDraft(KEY,15900,CLOCK));
         assertTrue(kis.requests.isEmpty());
@@ -70,7 +73,8 @@ class ProductionKiwoomOrdersTest {
 
     @Test void generationAndLoginBoundChecksApplyToLimitsMarketChangesAndCancel() throws Exception {
         var feed = new LiveFeedFixture(db,tx,json);
-        var market = new KrxOrderMarket(feed.source(),HOURS,Optional.of(feed.health())).forSession(login);
+        var kisPrices = new OrderQuoteFixture();
+        var market = kisPrices.market(feed,json).forSession(login);
         feed.backfill();
         assertThrows(OrderBlock.class,()->market.validateManualDraft(KEY,15900,CLOCK));
         feed.tail(true,false,false,0,"3");
@@ -80,19 +84,19 @@ class ProductionKiwoomOrdersTest {
         var member = new AccountMarketHandshake.Member(session,login,null);
         var chart = feed.access().authorize(member).orElseThrow().openChart().apply(KEY);
         assertTrue(feed.health().selectedBook(login,KEY).isPresent());
+        var noGrant = new KrxOrderMarket(feed.source(),HOURS,Optional.of(feed.health())).forSession(login);
+        assertThrows(OrderBlock.class, () -> noGrant.prepare(38, account, KEY, 15900, server));
         var other = market.forSession(new AccountSession(38,true));
         assertThrows(OrderBlock.class,()->other.validateManualDraft(KEY,15900,CLOCK));
         market.validateManualDraft(KEY,15900,CLOCK);
-        assertEquals(OrderBlock.Reason.PRICE_RANGE,assertThrows(OrderBlock.class,
-                ()->market.validateManualDraft(KEY,21000,CLOCK)).reason());
-        assertEquals(OrderBlock.Reason.INVALID_TICK,assertThrows(OrderBlock.class,
-                ()->market.validateManualDraft(KEY,15901,CLOCK)).reason());
+        assertThrows(KrxOrderMarket.ManualBlocked.class,()->market.validateManualDraft(KEY,21000,CLOCK));
+        assertThrows(KrxOrderMarket.ManualBlocked.class,()->market.validateManualDraft(KEY,15901,CLOCK));
         assertThrows(OrderBlock.class,()->market.validateManualDraft(
                 new MarketKey(KEY.symbol(),MarketKey.Venue.NXT,KEY.tradingDay()),15900,CLOCK));
         var limit = market.prepare(38,account,KEY,15900,server);
         var change = market.prepareChange(38,account,KEY,15900,server);
         var cash = market.prepareMarketPrice(38,account,KEY,server);
-        assertEquals(15890,limit.get().lastPrice());
+        assertEquals(15950,limit.get().lastPrice());
         assertEquals(19000,cash.get().maxPrice());
         assertEquals(12000,change.get().minPrice());
         var quotes=feed.source().bind(KEY.symbol(),KEY.venue(),CLOCK);
@@ -101,27 +105,31 @@ class ProductionKiwoomOrdersTest {
         feed.tail(false,false,true,0,"3");
         assertEquals(Boolean.TRUE,quotes.viStatus().active());
         assertEquals("VI_ACTIVE",quotes.viStatus().risk().reason());
-        assertEquals(OrderBlock.Reason.VI_ACTIVE,assertThrows(OrderBlock.class,limit::get).reason());
-        assertEquals(OrderBlock.Reason.VI_ACTIVE,assertThrows(OrderBlock.class,cash::get).reason());
-        feed.tail(false,true,false,0,"3");
-        assertEquals(Boolean.TRUE,quotes.viStatus().risk().halted());
-        assertEquals(OrderBlock.Reason.TRADING_HALTED,assertThrows(OrderBlock.class,change::get).reason());
-        // A late safe reading, even if less than three seconds old, cannot undo a newer halt.
-        feed.tail(false,false,false,1,"3");
-        assertNull(quotes.viStatus().active());
-        assertNull(quotes.viStatus().risk().halted());
-        assertEquals("RISK_UNCONFIRMED",quotes.viStatus().risk().reason());
-        assertEquals(OrderBlock.Reason.RISK_UNCONFIRMED,assertThrows(OrderBlock.class,limit::get).reason());
-        feed.tail(false,false,false,5,"3");
-        assertThrows(OrderBlock.class,limit::get);
-        feed.tail(false,false,false,0,"3");
-        assertEquals(15890,limit.get().lastPrice());
+        // Public chart observations are not the order quote. Fail closed on KIS failures.
+        assertEquals(15950,market.prepare(38,account,KEY,15900,server).get().lastPrice());
+        kisPrices.vi=true;
+        assertEquals(KrxOrderMarket.ViBlock.ACTIVE,assertThrows(KrxOrderMarket.InterruptedMarket.class,
+                ()->market.prepare(38,account,KEY,15900,server)).reason);
+        kisPrices.vi=false;
+        kisPrices.noHistory=true;
+        assertEquals(KrxOrderMarket.ViBlock.NO_HISTORY,assertThrows(KrxOrderMarket.InterruptedMarket.class,
+                ()->market.prepare(38,account,KEY,15900,server)).reason);
+        kisPrices.noHistory=false;
+        kisPrices.halted=true;
+        assertThrows(IllegalStateException.class,()->market.prepareChange(38,account,KEY,15900,server));
+        kisPrices.halted=false;
+        kisPrices.unavailable=true;
+        assertThrows(IllegalStateException.class,()->market.prepareMarketPrice(38,account,KEY,server));
+        kisPrices.unavailable=false;
+        int calls=kisPrices.priceCalls;
+        limit.get();
+        assertEquals(calls,kisPrices.priceCalls);
         chart.close();
         assertThrows(OrderBlock.class,limit::get);
         var cancel = market.prepareCancellation(KEY,CLOCK);
         assertEquals(KEY,cancel.get().key());
-        feed.tail(false,false,false,0,"4");
-        assertThrows(OrderBlock.class,cancel::get);
+        kisPrices.session="30";
+        assertThrows(OrderBlock.class,()->market.prepareCancellation(KEY,CLOCK));
         feed.disconnect();
         assertTrue(kis.requests.isEmpty());
     }

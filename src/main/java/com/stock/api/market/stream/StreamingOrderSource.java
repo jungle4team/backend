@@ -10,6 +10,7 @@ import java.util.function.Supplier;
 public interface StreamingOrderSource {
     record Quote(long price, long lower, long upper, Instant oldest, MarketEvent.Book book) {}
 
+    Runnable selectionGuard(AccountSession login, MarketKey key);
     Supplier<Quote> prepareQuote(AccountSession login, MarketKey key, Duration maxAge);
     Supplier<Instant> prepareCancellation(MarketKey key);
 }

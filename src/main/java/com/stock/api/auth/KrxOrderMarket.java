@@ -1,6 +1,7 @@
 package com.stock.api.auth;
 
 import com.stock.api.kis.KisProfiles;
+import com.stock.api.kis.KisOrderQuotes;
 import com.stock.api.market.model.NxtAfterMarket;
 import com.stock.api.market.stream.LiveMarketHealth;
 import com.stock.api.market.stream.StreamingOrderSource;
@@ -25,14 +26,28 @@ import org.springframework.stereotype.Component;
 @Component
 @Profile(KisProfiles.TRADING)
 record KrxOrderMarket(MarketQuoteSource source, KrxSessions sessions, Optional<LiveMarketHealth> health,
-                      AccountSession login) {
+                      AccountSession login, StreamingOrderSource charts) {
     @Autowired
-    KrxOrderMarket(MarketQuoteSource source, KrxSessions sessions, Optional<LiveMarketHealth> health) {
-        this(source,sessions,health,null);
+    KrxOrderMarket(MarketQuoteSource display, KrxSessions sessions, Optional<LiveMarketHealth> health,
+                   Optional<KisOrderQuotes> orderQuotes) {
+        this(display instanceof StreamingOrderSource ? orderQuotes.map(KisOrderQuotes::source).orElse(null) : display,
+                sessions,health,null,display instanceof StreamingOrderSource stream ? stream : null);
+    }
+
+    KrxOrderMarket(MarketQuoteSource display, KrxSessions sessions, Optional<LiveMarketHealth> health) {
+        this(display,sessions,health,Optional.empty());
     }
 
     KrxOrderMarket forSession(AccountSession login) {
-        return new KrxOrderMarket(source,sessions,health,login);
+        return new KrxOrderMarket(source,sessions,health,login,charts);
+    }
+
+    private Runnable selected(MarketKey key) {
+        if (source == null) throw new OrderBlock(MARKET_UNAVAILABLE);
+        if (charts == null) return () -> {};
+        var guard = charts.selectionGuard(login,key);
+        guard.run();
+        return guard;
     }
 
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
@@ -53,21 +68,8 @@ record KrxOrderMarket(MarketQuoteSource source, KrxSessions sessions, Optional<L
         var day = key.tradingDay();
         if (key.venue() == MarketKey.Venue.INTEGRATED || !day.equals(LocalDate.now(clock.withZone(SEOUL))))
             throw new OrderBlock(CANCEL_SESSION_UNAVAILABLE);
-        if (source instanceof StreamingOrderSource stream) {
-            try {
-                var end = verifiedEnd(key,clock);
-                var sample = stream.prepareCancellation(key);
-                return () -> {
-                    try {
-                        return new CancelWindow(key,sample.get(),end);
-                    } catch (OrderBlock blocked) {
-                        throw new OrderBlock(CANCEL_SESSION_UNAVAILABLE);
-                    }
-                };
-            } catch (OrderBlock failure) {
-                throw new OrderBlock(CANCEL_SESSION_UNAVAILABLE);
-            }
-        }
+        if (source == null || (charts != null && key.venue()!=MarketKey.Venue.KRX))
+            throw new OrderBlock(CANCEL_SESSION_UNAVAILABLE);
         try {
             var client = source.bind(key.symbol(), key.venue(), clock);
             calendar(key, calendarClient(key, clock, client), false);
@@ -82,7 +84,7 @@ record KrxOrderMarket(MarketQuoteSource source, KrxSessions sessions, Optional<L
             var status = client.session();
             if (status == null || !key.symbol().equals(status.symbol()) || status.venue() != key.venue()
                     || status.phase() != MarketPhase.REGULAR
-                    || status.tradingDay() != null && !day.equals(status.tradingDay())
+                    || (charts != null || status.tradingDay() != null) && !day.equals(status.tradingDay())
                     || status.fetchedAt() == null || status.fetchedAt().toInstant().isBefore(start)
                     || status.fetchedAt().toInstant().isAfter(clock.instant())
                     || status.quoteTime() != null && status.quoteTime().atDate(day).isAfter(status.fetchedAt()))
@@ -127,24 +129,6 @@ record KrxOrderMarket(MarketQuoteSource source, KrxSessions sessions, Optional<L
         }
     }
 
-    private Instant verifiedEnd(MarketKey key, Clock clock) {
-        if (key.venue()!=MarketKey.Venue.KRX) throw new OrderBlock(ROUTE_UNAVAILABLE);
-        var now = clock.instant().atZone(SEOUL);
-        var day = key.tradingDay();
-        var hours = sessions.sessions().get(day);
-        if (!day.equals(now.toLocalDate()) || hours==null || now.toLocalTime().isBefore(hours.open())
-                || !now.toLocalTime().isBefore(hours.close())) throw new OrderBlock(MARKET_UNAVAILABLE);
-        var proof = source.krxCalendar(clock);
-        if (proof==null || proof.venue()!=key.venue() || !day.equals(proof.date())
-                || !Boolean.TRUE.equals(proof.openDay())) throw new OrderBlock(MARKET_UNAVAILABLE);
-        return day.atTime(hours.close()).atZone(SEOUL).toInstant();
-    }
-
-    private static void checkLimit(long limit, StreamingOrderSource.Quote quote) {
-        if (limit<=1 || limit<quote.lower() || limit>quote.upper()) throw new OrderBlock(PRICE_RANGE);
-        if (limit % LiveTradingRules.tick(limit)!=0) throw new OrderBlock(INVALID_TICK);
-    }
-
     // Validate the requested price against today's exchange bounds before showing a review.
     // The calendar caches the day only. No price or order approval survives the request.
     void validateManualDraft(MarketKey key, long limit, Clock clock) {
@@ -152,10 +136,13 @@ record KrxOrderMarket(MarketQuoteSource source, KrxSessions sessions, Optional<L
     }
 
     void validateManualDraft(MarketKey key, long limit, Clock clock, Duration age) {
-        if (source instanceof StreamingOrderSource stream) {
-            verifiedEnd(key,clock);
-            checkLimit(limit,stream.prepareQuote(login,key,age).get());
-            return;
+        var guard = selected(key);
+        var start = clock.instant();
+        if (charts != null) {
+            var hours = sessions.sessions().get(key.tradingDay());
+            var time = start.atZone(SEOUL).toLocalTime();
+            if (hours == null || time.isBefore(hours.open()) || !time.isBefore(hours.close()))
+                throw new OrderBlock(MARKET_UNAVAILABLE);
         }
         if (key.venue() == MarketKey.Venue.INTEGRATED || !key.tradingDay().equals(LocalDate.now(clock.withZone(SEOUL))))
             throw new IllegalArgumentException();
@@ -170,6 +157,10 @@ record KrxOrderMarket(MarketQuoteSource source, KrxSessions sessions, Optional<L
                 || price.lowerLimitPrice() == null || price.upperLimitPrice() == null
                 || !Boolean.FALSE.equals(price.temporarilyHalted()))
             throw new ManualBlocked(key.venue() + "_PRICE", key.venue() + " 가격 범위 또는 거래 상태를 확인할 수 없어요.");
+        guard.run();
+        if (charts != null && (!key.tradingDay().equals(price.tradingDay()) || price.fetchedAt()==null
+                || price.fetchedAt().toInstant().isBefore(start) || price.fetchedAt().toInstant().isAfter(clock.instant())
+                || !clock.instant().isBefore(start.plus(age)))) throw new OrderBlock(MARKET_UNAVAILABLE);
         if (limit <= 1 || limit < price.lowerLimitPrice() || limit > price.upperLimitPrice() || limit % LiveTradingRules.tick(limit) != 0)
             throw new ManualBlocked(key.venue() + "_LIMIT", "지정가가 오늘의 가격 범위 또는 호가 단위에 맞지 않아요.");
     }
@@ -187,21 +178,8 @@ record KrxOrderMarket(MarketQuoteSource source, KrxSessions sessions, Optional<L
     private Supplier<Market> prepare(long user, BrokerAccount account, MarketKey key, long limit,
                                      LiveOrderController.Server server, boolean marketPrice, boolean manual) {
         var clock = server.clock();
-        if (source instanceof StreamingOrderSource stream) {
-            if (login==null || login.userId()!=user) throw new SecurityException();
-            var end = verifiedEnd(key,clock);
-            var prepared = stream.prepareQuote(login,key,server.maxAge());
-            return () -> {
-                var limits = server.rules().limits(user,account,key,limit);
-                var quote = prepared.get();
-                var now = clock.instant();
-                if (!now.isBefore(end) || quote.oldest().isAfter(now)
-                        || !now.isBefore(quote.oldest().plus(server.maxAge()))) throw new OrderBlock(MARKET_UNAVAILABLE);
-                if (!marketPrice) checkLimit(limit,quote);
-                return new Market(key,true,MarketPhase.REGULAR,end,true,quote.oldest(),quote.price(),
-                        limits.allowed(),quote.lower(),quote.upper(),limits.tickSize(),limits.maxQuantity());
-            };
-        }
+        if (charts!=null && (login==null || login.userId()!=user)) throw new SecurityException();
+        var guard = selected(key);
         var day = key.tradingDay();
         boolean nxt = key.venue() == MarketKey.Venue.NXT;
         boolean supported = key.venue() == MarketKey.Venue.KRX || (nxt && manual && !marketPrice);
@@ -225,9 +203,15 @@ record KrxOrderMarket(MarketQuoteSource source, KrxSessions sessions, Optional<L
             if (manual) throw new ManualBlocked(key.venue() + "_PRICE", key.venue() + " 가격 또는 거래 정지 상태를 확인할 수 없어요.");
             throw new IllegalStateException("Price or trading status unavailable");
         }
+        if (charts!=null && (!day.equals(price.tradingDay()) || price.fetchedAt()==null
+                || price.fetchedAt().toInstant().isBefore(start) || price.fetchedAt().toInstant().isAfter(clock.instant())))
+            throw new OrderBlock(MARKET_UNAVAILABLE);
+        if (charts!=null && !marketPrice && (limit<=1 || limit<price.lowerLimitPrice() || limit>price.upperLimitPrice()))
+            throw new OrderBlock(PRICE_RANGE);
+        if (charts!=null && !marketPrice && limit % LiveTradingRules.tick(limit)!=0) throw new OrderBlock(INVALID_TICK);
         if (manual && (limit <= 1 || limit < price.lowerLimitPrice() || limit > price.upperLimitPrice()))
             throw new ManualBlocked(key.venue() + "_LIMIT", "지정가가 오늘의 가격 범위를 벗어났어요.");
-        if (marketPrice) {
+        if (marketPrice || charts != null) {
             // Check before the local dispatch permit. Its age is bounded by the earlier start instant.
             com.stock.api.market.quote.QuoteController.ViStatus vi;
             try {
@@ -250,15 +234,16 @@ record KrxOrderMarket(MarketQuoteSource source, KrxSessions sessions, Optional<L
         }
         var status = read(manual, key.venue() + "_SESSION", key.venue() + " 장 상태 조회에 실패했어요.", client::session);
         // NX REST code 20 denotes continuous matching. The venue-specific WS print confirms the session.
-        if (status == null || (manual && status.venue() != key.venue()) || status.phase() != MarketPhase.REGULAR
+        if (status == null || !key.symbol().equals(status.symbol()) || status.venue() != key.venue() || status.phase() != MarketPhase.REGULAR
                 || status.fetchedAt() == null || (!manual && status.quoteTime() == null)
-                || status.tradingDay() != null && !day.equals(status.tradingDay())) {
+                || (charts != null || status.tradingDay() != null) && !day.equals(status.tradingDay())) {
             if (manual) throw new ManualBlocked(key.venue() + "_SESSION", "접속매매 상태나 조회 시각이 확인되지 않아요.");
             throw new IllegalStateException("Continuous trading unconfirmed");
         }
         // A manual limit uses the fresh REST session and price, never a stale book as its price.
         // Other paths also require the exchange timestamp of the last quote.
         var fetched = status.fetchedAt().toInstant();
+        if (charts!=null && fetched.isBefore(start)) throw new OrderBlock(MARKET_UNAVAILABLE);
         if (manual && fetched.isBefore(start))
             throw new ManualBlocked(key.venue() + "_STALE", "장 상태를 다시 확인하세요.");
         var quote = manual ? start : status.quoteTime().atDate(day).toInstant();
@@ -267,7 +252,11 @@ record KrxOrderMarket(MarketQuoteSource source, KrxSessions sessions, Optional<L
         return () -> {
             var limits = server.rules().limits(user, account, key, limit);
             boolean current;
-            if (manual) {
+            if (charts != null) {
+                // Verify the original tab and generation again without doing network I/O under the permit.
+                guard.run();
+                current = true;
+            } else if (manual) {
                 var readiness = health.map(h -> h.manualLimit(user, key))
                         .orElse(LiveMarketHealth.ManualStatus.DISCONNECTED);
                 current = switch (readiness) {

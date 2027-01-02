@@ -233,15 +233,26 @@ final class KiwoomMarket implements MarketQuoteSource, MarketAccess, MarketFeedH
     // A user id alone cannot attest which login owns the selected chart.
     @Override public boolean eligible(long userId, MarketKey key) { return false; }
 
-    @Override public Supplier<Quote> prepareQuote(AccountSession login, MarketKey key, Duration maxAge) {
-        var bridge = liveReceiver(key);
+    @Override public Runnable selectionGuard(AccountSession login, MarketKey key) {
+        liveReceiver(key);
         var feed = feed();
         if (login==null || feed.health().state()!=State.READY) throw blocked();
         long id = feed.status().feedId();
         var tab = tabs.stream().filter(t -> t.id==id && t.key.equals(key) && t.member.belongsTo(login))
                 .findFirst().orElseThrow(KiwoomMarket::blocked);
         return () -> {
-            if (!tabs.contains(tab) || !tab.member.belongsTo(login) || !feed().current(id)) throw blocked();
+            var now = feed();
+            if (!tabs.contains(tab) || !tab.member.belongsTo(login) || !now.current(id)
+                    || now.health().state()!=State.READY) throw blocked();
+        };
+    }
+
+    @Override public Supplier<Quote> prepareQuote(AccountSession login, MarketKey key, Duration maxAge) {
+        var guard = selectionGuard(login,key);
+        var bridge = liveReceiver(key);
+        long id = bridge.status().feedId();
+        return () -> {
+            guard.run();
             return bridge.checked(id,key,maxAge);
         };
     }
