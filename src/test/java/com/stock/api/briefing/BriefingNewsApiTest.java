@@ -81,7 +81,7 @@ class BriefingNewsApiTest {
     }
 
     /** DB 이름을 바꾼 주소를 드라이버가 임시 DB로 읽지 않으면, 테스트가 기존 DB를 지우게 되므로 멈춘다. */
-    private static String redirect(String url, String database) {
+    static String redirect(String url, String database) {
         String redirected = url.replaceFirst("(//[^/]+/)[^?]+", "$1" + database);
         if (!database.equals(selectedDatabase(redirected))) {
             throw new IllegalStateException("테스트의 DB_URL은 jdbc:postgresql://호스트/DB이름 형식이어야 합니다");
@@ -120,6 +120,12 @@ class BriefingNewsApiTest {
         assertEquals(DATABASE, db.queryForObject("SELECT current_database()", String.class));
         // 트랜잭션을 쓰지 않는 테스트가 남긴 표를 지운다.
         db.execute("DROP SCHEMA IF EXISTS ai CASCADE");
+        createDocuments(db);
+        session = login(true);
+    }
+
+    /** ai.briefing_documents_v1과 같은 모양의 대역 표. */
+    static void createDocuments(JdbcTemplate db) {
         db.execute("CREATE SCHEMA ai");
         db.execute("""
                 CREATE TABLE ai.briefing_documents_v1 (
@@ -130,7 +136,6 @@ class BriefingNewsApiTest {
                     original_filing_id text, symbols text[] NOT NULL,
                     UNIQUE (source, document_id))
                 """);
-        session = login(true);
     }
 
     @Test void listAndDetailMatchTheStoredArticleAndDisclosure() throws Exception {
@@ -152,7 +157,7 @@ class BriefingNewsApiTest {
         list.andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.data.asOf").value(org.hamcrest.Matchers.endsWith("+09:00")))
                 .andExpect(jsonPath("$.data.warnings").isEmpty())
-                .andExpect(jsonPath("$.data.sectors").isEmpty())
+                .andExpect(jsonPath("$.data.sectors").value(org.hamcrest.Matchers.contains("반도체")))
                 .andExpect(jsonPath("$.data.total").value(2))
                 .andExpect(jsonPath("$.data.nextCursor").value(org.hamcrest.Matchers.nullValue()))
                 .andExpect(jsonPath("$.data.items[0].text").doesNotExist())
@@ -295,6 +300,107 @@ class BriefingNewsApiTest {
         ok(get(LIST).param("limit", "50")).andExpect(jsonPath("$.data.total").value(1));
     }
 
+    @Test void filtersBySectorAndListsTheSectorsThatHaveNews() throws Exception {
+        sectorNews();
+
+        // 같은 업종의 두 종목에 걸린 문서도 한 번만 나온다.
+        assertEquals(List.of("PUBLISHER:1", "PUBLISHER:3"), ids(get(LIST).param("sector", "반도체")));
+        assertEquals(List.of("PUBLISHER:2", "PUBLISHER:3"), ids(get(LIST).param("sector", "플랫폼")));
+        assertEquals(5, ids(get(LIST).param("sector", "")).size());
+        for (String none : List.of("조선", "없는업종")) {
+            ok(get(LIST).param("sector", none)).andExpect(jsonPath("$.data.items").isEmpty())
+                    .andExpect(jsonPath("$.data.total").value(0))
+                    .andExpect(jsonPath("$.data.warnings").isEmpty());
+        }
+        // 업종 목록은 소식이 있는 업종이며 고른 조건에 따라 줄지 않는다. 두 시장에 걸친 코드의 업종은 세지 않는다.
+        for (var request : List.of(get(LIST), get(LIST).param("sector", "플랫폼"), get(LIST).param("kind", "공시"))) {
+            ok(request).andExpect(jsonPath("$.data.sectors").value(org.hamcrest.Matchers.contains("반도체", "플랫폼")));
+        }
+
+        String first = body(get(LIST).param("sector", "반도체").param("limit", "1"));
+        assertEquals(2, (int) JsonPath.read(first, "$.data.total"));
+        String cursor = JsonPath.read(first, "$.data.nextCursor");
+        assertEquals(List.of("PUBLISHER:3"),
+                ids(get(LIST).param("sector", "반도체").param("limit", "1").param("cursor", cursor)));
+    }
+
+    @Test void filtersByTheMembersOwnWatchlist() throws Exception {
+        var stocks = sectorNews();
+        watch(session, stocks.get("005930"));
+        watch(session, stocks.get("000660"));
+        watch(login(true), stocks.get("035420"));
+
+        var mine = ok(get(LIST).param("scope", "관심"));
+        mine.andExpect(jsonPath("$.data.total").value(2)).andExpect(jsonPath("$.data.warnings").isEmpty());
+        assertEquals(List.of("PUBLISHER:1", "PUBLISHER:3"), ids(get(LIST).param("scope", "관심")));
+        // 관심과 업종은 각각 하나 이상의 종목이 맞으면 된다.
+        assertEquals(List.of("PUBLISHER:3"), ids(get(LIST).param("scope", "관심").param("sector", "플랫폼")));
+        ok(get(LIST).param("scope", "관심").param("kind", "공시"))
+                .andExpect(jsonPath("$.data.total").value(0)).andExpect(jsonPath("$.data.warnings").isEmpty());
+
+        // 상장폐지된 관심종목도 코드로 계속 찾는다.
+        var other = login(true);
+        watch(other, stocks.get("111111"));
+        insert("PUBLISHER", "6", 1, "NEWS", "예시신문", "상장폐지", null, "2026-12-19", null, "본문", null, "111111");
+        session = other;
+        assertEquals(List.of("PUBLISHER:6"), ids(get(LIST).param("scope", "관심")));
+    }
+
+    @Test void anEmptyWatchlistWarnsInsteadOfShowingEverything() throws Exception {
+        sectorNews();
+
+        ok(get(LIST).param("scope", "관심")).andExpect(jsonPath("$.data.items").isEmpty())
+                .andExpect(jsonPath("$.data.stocks").isEmpty())
+                .andExpect(jsonPath("$.data.total").value(0))
+                .andExpect(jsonPath("$.data.nextCursor").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.data.warnings").value(org.hamcrest.Matchers.contains("EMPTY_WATCHLIST")))
+                .andExpect(jsonPath("$.data.sectors").value(org.hamcrest.Matchers.contains("반도체", "플랫폼")));
+    }
+
+    @Test void aFailedWatchlistLookupIsNotReportedAsEmpty() throws Exception {
+        sectorNews();
+        db.execute("DROP TABLE watchlists");
+
+        mvc.perform(get(LIST).param("scope", "관심").session(session)).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"));
+    }
+
+    @Test void holdingsAreUnavailableWhereAccountsAreNotServed() throws Exception {
+        sectorNews();
+
+        // google 프로필만으로는 계좌 조회가 없다.
+        mvc.perform(get(LIST).param("scope", "보유").param("accountId", "1").session(session))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"));
+    }
+
+    @Test void rejectsCursorsFromOtherScopesSectorsAndAccounts() throws Exception {
+        var stocks = sectorNews();
+        watch(session, stocks.get("005930"));
+        String first = body(get(LIST).param("scope", "관심").param("sector", "반도체").param("limit", "1"));
+        String cursor = JsonPath.read(first, "$.data.nextCursor");
+
+        assertEquals(List.of("PUBLISHER:3"), ids(get(LIST).param("scope", "관심").param("sector", "반도체")
+                .param("limit", "1").param("cursor", cursor)));
+        for (var changed : List.of(get(LIST).param("scope", "관심").param("cursor", cursor),
+                get(LIST).param("sector", "반도체").param("cursor", cursor),
+                get(LIST).param("scope", "관심").param("sector", "플랫폼").param("cursor", cursor),
+                get(LIST).param("scope", "관심").param("sector", "반도체").param("accountId", "1")
+                        .param("cursor", cursor))) {
+            mvc.perform(changed.session(session)).andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test void rejectsInvalidScopeSectorAndAccountValues() throws Exception {
+        for (var request : List.of(get(LIST).param("scope", "내것"), get(LIST).param("scope", "보유"),
+                get(LIST).param("scope", "보유").param("accountId", ""),
+                get(LIST).param("scope", "보유").param("accountId", "abc"),
+                get(LIST).param("sector", "반도체\n1"), get(LIST).param("sector", "\u0000"))) {
+            mvc.perform(request.session(session)).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("BAD_REQUEST"));
+        }
+    }
+
     @Test @Transactional(propagation = Propagation.NOT_SUPPORTED)
     void listAndTotalAreReadFromTheSameSnapshot() throws Exception {
         news("101", "2026-12-24", "2026-12-24T01:00:00Z");
@@ -358,6 +464,49 @@ class BriefingNewsApiTest {
         db.execute("DROP TABLE ai.briefing_documents_v1");
         mvc.perform(get(LIST).session(session)).andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"));
+    }
+
+    /** 업종이 다른 종목과 그 소식. 돌려주는 값은 종목코드별 id다. */
+    private java.util.Map<String, Long> sectorNews() {
+        long chips = sector("TEST_CHIPS", "반도체");
+        long platform = sector("TEST_PLATFORM", "플랫폼");
+        long ships = sector("TEST_SHIPS", "조선");
+        var stocks = new java.util.HashMap<String, Long>();
+        stocks.put("005930", stock("KOSPI", "005930", chips, true));
+        stocks.put("000660", stock("KOSPI", "000660", chips, true));
+        stocks.put("035420", stock("KOSPI", "035420", platform, true));
+        stocks.put("009540", stock("KOSPI", "009540", ships, true));
+        stocks.put("111111", stock("KOSPI", "111111", ships, false));
+        // 두 시장에 같은 코드가 있어 어느 종목인지 알 수 없다.
+        stock("KOSPI", "123450", chips, true);
+        listing("KOSDAQ", "123450", "다른 종목", true);
+        tagged("1", "2026-12-24", "005930", "000660");
+        tagged("2", "2026-12-23", "035420");
+        tagged("3", "2026-12-22", "005930", "035420");
+        tagged("4", "2026-12-21", "123450", "999999");
+        tagged("5", "2026-12-20");
+        return stocks;
+    }
+
+    private long sector(String code, String name) {
+        return db.queryForObject("INSERT INTO sectors(code, name) VALUES (?, ?) RETURNING id", Long.class, code, name);
+    }
+
+    private long stock(String market, String symbol, long sector, boolean active) {
+        return db.queryForObject("""
+                INSERT INTO stocks(market, symbol, isin, name, stock_type, is_active, sector_id, sector_source_symbol,
+                                   sector_basis, sector_as_of)
+                VALUES (?, ?, 'KR0000000000', ?, 'COMMON', ?, ?, ?, 'TEST', '2026-12-24') RETURNING id
+                """, Long.class, market, symbol, "종목 " + symbol, active, sector, symbol);
+    }
+
+    private void watch(MockHttpSession member, long stockId) {
+        var account = (AccountSession) member.getAttribute(AccountSession.ATTRIBUTE);
+        db.update("INSERT INTO watchlists(user_id, stock_id) VALUES (?, ?)", account.userId(), stockId);
+    }
+
+    private void tagged(String id, String date, String... symbols) {
+        insert("PUBLISHER", id, 1, "NEWS", "예시신문", "기사 " + id, null, date, null, "본문", null, symbols);
     }
 
     private MockHttpSession login(boolean consented) {

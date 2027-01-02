@@ -65,6 +65,18 @@ public class StockCatalog {
         return listings;
     }
 
+    /** 업종 이름에 속한 종목코드. findUnambiguousActiveListings가 그 업종으로 표시하는 코드와 같다. */
+    public List<String> findUnambiguousActiveSymbolsBySector(String sectorName) {
+        return jdbc.queryForList("""
+                SELECT s.symbol FROM stocks s
+                LEFT JOIN etf_profiles e ON s.stock_type = 'ETF' AND e.stock_id = s.id
+                    AND e.isin = s.isin AND e.listing_name = s.name
+                LEFT JOIN sectors c ON c.id = coalesce(s.sector_id, e.sector_id)
+                WHERE s.is_active
+                GROUP BY s.symbol HAVING count(*) = 1 AND min(c.name) = :sector
+                """, Map.of("sector", sectorName), String.class);
+    }
+
     public List<Stock> search(String query, int limit) {
         return search(query, limit, 0, null, null, null);
     }

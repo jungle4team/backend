@@ -39,8 +39,12 @@ class BriefingDocuments {
             FROM ai.briefing_documents_v1
             """;
 
-    /** 조건이 없는 값은 null이다. */
-    record Criteria(String documentType, LocalDate from, LocalDate to) {}
+    /**
+     * 조건이 없는 값은 null이다. scopeSymbols(보유·관심)와 sectorSymbols(업종)는 각각 symbols와 하나 이상 겹쳐야 하며,
+     * 빈 목록이면 맞는 문서가 없다.
+     */
+    record Criteria(String documentType, LocalDate from, LocalDate to, List<String> scopeSymbols,
+                    List<String> sectorSymbols) {}
 
     /** 앞 페이지 마지막 행의 정렬 값. 시각이 없는 행은 publishedAt이 null이다. */
     record Position(LocalDate publishedDate, OffsetDateTime publishedAt, String id) {}
@@ -53,15 +57,15 @@ class BriefingDocuments {
         }
     }
 
-    /** 한 페이지의 행과 조건에 맞는 전체 건수. */
-    record Page(List<Row> rows, long total) {}
+    /** 한 페이지의 행, 조건에 맞는 전체 건수, 조건과 무관하게 View 전체에 나오는 종목코드. */
+    record Page(List<Row> rows, long total, List<String> symbols) {}
 
     private final NamedParameterJdbcTemplate jdbc;
     private final TransactionTemplate snapshot;
 
     BriefingDocuments(NamedParameterJdbcTemplate jdbc, PlatformTransactionManager transactions) {
         this.jdbc = jdbc;
-        // 목록과 건수를 읽는 사이에 AI가 문서를 바꿔도 두 값이 같은 시점의 자료를 보게 한다.
+        // 목록, 건수, 종목코드를 읽는 사이에 AI가 문서를 바꿔도 모두 같은 시점의 자료를 보게 한다.
         snapshot = new TransactionTemplate(transactions);
         snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         snapshot.setReadOnly(true);
@@ -79,9 +83,14 @@ class BriefingDocuments {
                 + ", published_at " + direction + " NULLS LAST"
                 + ", " + ID + " " + direction
                 + " LIMIT :limit";
+        String symbols = """
+                SELECT DISTINCT symbol FROM ai.briefing_documents_v1 CROSS JOIN LATERAL unnest(symbols) AS symbol
+                WHERE symbol IS NOT NULL
+                """;
         return read(() -> snapshot.execute(status -> new Page(
                 jdbc.query(sql, params, BriefingDocuments::row),
-                jdbc.queryForObject(count, params, Long.class))));
+                jdbc.queryForObject(count, params, Long.class),
+                jdbc.queryForList(symbols, params, String.class))));
     }
 
     Optional<Row> find(String source, String documentId, int version) {
@@ -107,7 +116,16 @@ class BriefingDocuments {
             where.append(" AND published_date <= :to");
             params.addValue("to", criteria.to());
         }
+        overlap(where, params, "scopeSymbols", criteria.scopeSymbols());
+        overlap(where, params, "sectorSymbols", criteria.sectorSymbols());
         return where.toString();
+    }
+
+    // 겹침 조건이라 여러 종목에 걸린 문서도 한 번만 나온다. 드라이버가 String[]을 varchar[]로 보내 형변환이 필요하다.
+    private static void overlap(StringBuilder where, MapSqlParameterSource params, String name, List<String> codes) {
+        if (codes == null) return;
+        where.append(" AND symbols && CAST(:").append(name).append(" AS text[])");
+        params.addValue(name, codes.toArray(String[]::new));
     }
 
     private static String after(Position last, boolean ascending, MapSqlParameterSource params) {
