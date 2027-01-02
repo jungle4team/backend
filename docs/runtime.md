@@ -19,6 +19,8 @@ cp -n .env.example .env
 | SERVER_PORT | 8080 | 변경하면 프론트 개발 프록시도 맞춘다 |
 | KIS_KEYS_FILE | 미설정 | 로컬 한투 실전계좌 인증 정보 암호화용 [키 파일 경로](accounts.md). 키가 없으면 인증 정보를 저장·복원할 수 없다 |
 | ASSET_SNAPSHOT_ENABLED | false | `true`로 설정하면 [장마감 자동 저장](accounts.md#장마감-자동-저장)을 위해 서버 시세 인증으로 개장일을 확인하고 개인 인증으로 실전 잔고를 조회한다 |
+| TRADE_HISTORY_ENABLED | false | `true`로 설정하면 [과거 매매 이력 자동 저장](trading-history.md#과거-매매-이력-자동-저장)을 위해 5분마다 누락된 기간이 있는 계좌를 확인하고 개인 인증으로 한투 주문·매매손익을 조회한다 |
+| TRADE_HISTORY_BACKFILL_DAYS | 366 | 계좌 연결 후 처음 수집할 달력 일수. 1 이상이며 줄여도 기존 기록은 삭제하지 않는다 |
 
 배포 시 `SPRING_PROFILES_ACTIVE=prod`를 지정하고 DB 변수 세 개를 모두 배포 환경에서 주입한다. 로컬 프로필을 함께 켜지 않는다. HTTPS에서 Secure 세션 쿠키를 사용한다.
 
@@ -71,6 +73,7 @@ public ApiResponse<HealthResponse> health() {
 | 400 | BAD_REQUEST | [장마감 스냅샷 조회](accounts.md#장마감-스냅샷-조회)의 날짜 누락·형식 오류, 미래 날짜·역순·366일 초과 기간 |
 | 400 | BAD_REQUEST | 필수 파라미터 누락, 형식 오류, 가입 약관 버전·동의·프로필 오류, 잘못된 종목 검색어·필터·limit·offset, 주문 가능량 조회의 잘못된 종목 코드·지정가 |
 | 400 | BAD_REQUEST | [브리핑 뉴스·공시](briefing-news.md)의 잘못된 종류·기간·정렬·limit·version, 다른 조건에서 만든 커서 |
+| 400 | BAD_REQUEST | [기간별 주문·실현손익](trading-history.md)의 날짜 누락·역순·미래일·366일 초과, 잘못된 종목 코드·주문 상태·매매 방향 |
 | 400 | VALIDATION_FAILED | 요청 DTO 검증 실패 시 MethodArgumentNotValidException. 계좌 연결 시 environment가 REAL이 아닌 경우 포함 |
 | 400 | BAD_REQUEST | 매수 이유의 허용되지 않은 목적·태그, 태그와 본문이 모두 비어 있는 경우, 잘못된 종목·조회 범위·커서·삭제 버전 |
 | 400 | VALIDATION_FAILED | 매수 이유 작성 시 주문 ID 누락, 수정 시 expectedVersion 누락·양수 아님, 본문 300 UTF-16 코드 단위 초과 |
@@ -84,6 +87,7 @@ public ApiResponse<HealthResponse> health() {
 | 404 | NOT_FOUND | 리소스 없음. 타인·미존재·해제·기존 모의계좌도 동일하게 처리 |
 | 404 | NOT_FOUND | [브리핑 상세](briefing-news.md)에서 없는 문서 또는 지난 버전 |
 | 404 | NOT_FOUND | 매수 이유의 대상 주문·기록이 없거나 다른 계좌·시연 방에 속함. 매도 또는 취소 요청 ID도 포함 |
+| 404 | NOT_FOUND | 기간 조회가 끝나기 전에 계좌 연결이 해제되어 결과를 반환할 수 없음 |
 | 405 | METHOD_NOT_ALLOWED | 허용되지 않은 HTTP 메서드 |
 | 409 | CONFLICT | 이미 가입한 회원의 가입 재시도, 같은 주문 요청 ID로 다른 주문 제출 |
 | 409 | CONFLICT | 매수 미체결·체결 미확정, 동일 원주문에 매수 이유 중복 작성, 수정·삭제 시 최신 버전 불일치 |
@@ -104,6 +108,7 @@ public ApiResponse<HealthResponse> health() {
 | 415 | UNSUPPORTED_MEDIA_TYPE | 요청 Content-Type 오류 |
 | 500 | INTERNAL_SERVER_ERROR | 처리하지 못한 서버 오류, 저장 키 누락·복호화 검증 실패 |
 | 502 | BAD_GATEWAY | 한투 통신·업무 실패, 필수 응답 누락 또는 형식 오류(예수금·D+2 추정 예수금·총평가금액·매입금액 합계·종목별 매입금액 포함), 순자산금액 형식 오류(누락·null·공백 허용), 현재가 응답의 종목코드 누락·공백·불일치, 당일 주문 날짜 불일치·중복 주문번호, 매매 가능량 응답의 종목 불일치·잘못된 수량, 반복 커서, 무효·만료 토큰으로 재시도 후 재거부 |
+| 502 | BAD_GATEWAY | 기간 조회에서 요청 범위를 벗어난 날짜·종목, 중복 행·반복 커서·불완전한 페이지, 금액 형식 오류·합계 불일치·정수 범위 초과 |
 | 503 | SERVICE_UNAVAILABLE | 종목 검색의 최초 적재 전(활성 종목 없음), 한투 호출량 제한, 토큰 재시도 대기 중 유효 토큰 없음, 서비스 일시 중단 |
 | 503 | SERVICE_UNAVAILABLE | [브리핑 뉴스·공시](briefing-news.md)에서 AI View가 없거나 조회할 수 없음 |
 | 504 | GATEWAY_TIMEOUT | 한투 요청 시간 초과 |

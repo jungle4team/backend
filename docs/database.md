@@ -4,7 +4,7 @@
 
 | 구분 | SQL에 정의된 범위 | 확인 기준 |
 | --- | --- | --- |
-| [Flyway V1~V24](../src/main/resources/db/migration) | 기본 스키마에 테이블 29개, 외래키 32개 | 애플리케이션 테이블만 집계한다. V24에서 매수 이유와 버전 이력을 추가한다. |
+| [Flyway V1~V25](../src/main/resources/db/migration) | 기본 스키마에 테이블 32개, 외래키 35개 | 애플리케이션 테이블만 집계한다. V25에서 매매 이력 테이블 3개를 추가한다. |
 | 녹화용 V1~V3 | 테이블 7개, 외래키 5개 | [가상 주문](../src/main/resources/db/order/virtual_orders.sql) 3개, [알림](../src/main/resources/db/migration/V7__alerts.sql) 2개, [매수 이유](../src/main/resources/db/replay/V3__create_trade_reasons.sql) 2개. 기본 스키마와 분리한다. |
 
 특정 DB에 적용된 버전은 해당 DB의 `flyway_schema_history`에서 확인한다. 앞의 두 물리 ERD에서 연결선은 SQL 외래키를 나타낸다. [팀 논리 설계](#팀-논리-설계와-구현-후보)에는 구현 후보와 업무상 연결도 포함된다.
@@ -132,9 +132,18 @@ erDiagram
 - 보유 내역은 스냅샷별로 한투 종목코드(`symbol`)가 고유하다. 활성 종목이 정확히 하나면 `stock_id`를 연결하고 트리거로 코드 일치를 검증한다. 미등록·비활성·중복으로 확정할 수 없으면 `stock_id`만 NULL로 두고 수량과 금액을 모두 저장한다. 마스터가 바뀌어도 당시 종목코드는 유지한다.
 - 기본 상태는 `PENDING`이다. 모든 보유 내역의 합계를 대조해 일치하면 `CONFIRMED`, 불일치하면 `MISMATCH`로 구분한다. 종목 ID 연결 여부는 판정에 영향을 주지 않는다. 평가단가를 공식 종가로 간주하지 않는다.
 
+## 매매 이력과 정정 기록
+
+- [V25](../src/main/resources/db/migration/V25__create_trading_history.sql)의 `trading_history_days`는 계좌와 한국 날짜별 주문·손익 수집 결과다. 날짜가 있어야 거래가 없었던 날과 수집에 실패한 날을 구분할 수 있다. 주말과 휴장일도 포함한다.
+- `is_current`가 참인 행은 계좌와 날짜별로 하나만 허용한다. `fetched_at`은 해당 버전을 처음 수집한 시각이고 `checked_at`은 같은 내용을 마지막으로 확인한 시각이다. 수량·손익·수수료 등이 바뀌면 이전 버전과 상세 행을 유지하고 그날의 주문·손익을 함께 새 버전으로 저장한다.
+- `broker_order_history`는 버전·지점·주문번호가 기본 키다. 지점을 확인할 수 없으면 빈 문자열을 저장하고 조회 시 미확인으로 처리한다. 주문 시각과 누적 체결량·대금은 건별 체결 시각과 구분한다. 앱 외부 주문도 보관하며 앱 주문 ID는 조회 시 원장과 일치하는 경우에만 연결한다.
+- `broker_trade_profits`는 버전·종목·매매 구분·대출일이 고유하다. 대출일 미제공도 같은 키로 취급한다. 매매 수량과 원 단위 대금은 BIGINT, 단가와 수익률은 NUMERIC이다. 실현손익·수수료·세금의 미제공은 NULL이다. 주문과 손익 사이에 일대일 관계를 만들지 않는다.
+- 수집 완료 후 저장 직전에 회원과 연결 상태를 다시 확인하고 해제 작업과 같은 계좌 행을 잠근다. DB 트리거도 가상·해제 계좌 쓰기를 거부한다. 버전 행을 삭제하면 해당 버전의 두 상세 테이블만 함께 삭제한다. 연결 해제는 이력을 물리 삭제하지 않는다.
+- [자동 수집·재시도 및 조회 정책](trading-history.md#과거-매매-이력-자동-저장)을 참고한다. 인증 정보, 한투 응답 전문, 가상 체결은 저장 대상에서 제외한다.
+
 ## 기본 스키마의 물리 ERD
 
-V20까지 적용된 DB에서는 V21 자산 스냅샷, V22 주문 취소 요청, V23 전량 매도 표시, V24 매수 이유 순으로 적용한다. V21이 이미 적용된 경우에도 배포 파일에 V21을 포함해야 Flyway가 기존 이력을 검증할 수 있다. 이전 시연 전용 V21·V22를 적용한 임시 DB는 재사용하지 않는다.
+V20까지 적용된 DB에서는 V21 자산 스냅샷, V22 주문 취소 요청, V23 전량 매도 표시, V24 매수 이유, V25 매매 이력 순으로 적용한다. V21이 이미 적용된 경우에도 배포 파일에 V21을 포함해야 Flyway가 기존 이력을 검증할 수 있다. 이전 시연 전용 V21·V22를 적용한 임시 DB는 재사용하지 않는다.
 
 아래 그림은 기본 스키마의 전체 테이블과 외래키를 표시한다. 열은 일부만 표시하며 복합 외래키는 연결선 하나로 그린다.
 
@@ -156,6 +165,7 @@ V20까지 적용된 DB에서는 V21 자산 스냅샷, V22 주문 취소 요청, 
 | [V22](../src/main/resources/db/migration/V22__receipt_cancellations.sql) | 외부 주문과 NXT 취소 요청을 원주문 경로별로 기록하고 미확정 요청의 중복 전송을 방지한다. |
 | [V23](../src/main/resources/db/migration/V23__sell_all_review.sql) | 전량 매도 초안을 표시한다. 계좌·거래일·종목별 전량 매도 진행 건을 한 건으로 제한한다. |
 | [V24](../src/main/resources/db/migration/V24__create_trade_reasons.sql) | 매수 원주문별 이유와 전체 버전. 공유 DB는 [V22·V23 적용 순서](../README.md#flyway-마이그레이션-순서)를 확인한다. |
+| [V25](../src/main/resources/db/migration/V25__create_trading_history.sql) | 계좌별 주문·매매손익과 정정 이력. 공유 DB에는 [선행 PR의 V22~V24](../README.md#flyway-마이그레이션-순서)를 먼저 적용한다. |
 
 ```mermaid
 erDiagram
@@ -167,6 +177,36 @@ erDiagram
     broker_accounts ||--o{ asset_snapshots : closes
     asset_snapshots ||--o{ asset_snapshot_positions : contains
     stocks o|--o{ asset_snapshot_positions : identifies
+    broker_accounts ||--o{ trading_history_days : collects
+    trading_history_days ||--o{ broker_order_history : records
+    trading_history_days ||--o{ broker_trade_profits : reports
+    trading_history_days {
+        bigint id PK
+        bigint broker_account_id FK
+        date trading_day
+        timestamptz fetched_at
+        timestamptz checked_at
+        boolean is_current
+    }
+    broker_order_history {
+        bigint day_id PK,FK
+        varchar branch PK
+        text order_no PK
+        timestamptz ordered_at
+        varchar symbol
+        bigint filled_quantity
+        numeric filled_amount_krw
+    }
+    broker_trade_profits {
+        bigint id PK
+        bigint day_id FK
+        varchar symbol
+        text trade_type
+        date loan_date
+        bigint realized_profit_krw
+        bigint fee_krw
+        bigint tax_krw
+    }
     users ||--o{ watchlists : saves
     stocks ||--o{ watchlists : appears_in
     watchlists {
@@ -309,6 +349,9 @@ erDiagram
     broker_accounts ||--o{ asset_snapshots : closes
     asset_snapshots ||--o{ asset_snapshot_positions : contains
     stocks o|--o{ asset_snapshot_positions : identifies
+    broker_accounts ||--o{ trading_history_days : collects
+    trading_history_days ||--o{ broker_order_history : records
+    trading_history_days ||--o{ broker_trade_profits : reports
     broker_accounts ||--o{ holding_snapshots : holds
     stocks ||--o{ holding_snapshots : contains
     users ||--o{ notification_channels : connects
@@ -330,6 +373,9 @@ erDiagram
 | broker_accounts | 동연 | user_id, broker, is_mock, account_ref, disconnected_at? | UNIQUE(user_id, broker, is_mock, account_ref). account_ref는 원문과 무관한 임의 UUID |
 | asset_snapshots | 동연 | broker_account_id, trading_date, total_assets_krw, net_assets_krw?, deposit_krw, d2_estimated_deposit_krw, holdings_value_krw, purchase_amount_krw, evaluation_pnl_krw, valuation_at?, fetched_at, status, updated_at | UNIQUE(broker_account_id, trading_date). [일별 실전계좌 잔고](#일별-실전계좌-잔고) |
 | asset_snapshot_positions | 동연 | asset_snapshot_id, stock_id?, symbol, quantity, average_price_krw, purchase_amount_krw, valuation_price_krw, evaluation_amount_krw, evaluation_pnl_krw | UNIQUE(asset_snapshot_id, symbol). stock_id에 별도 인덱스 |
+| trading_history_days | 동연 | broker_account_id, trading_day, fetched_at, checked_at, is_current | 계좌·날짜별 최신 버전 하나. 정정 이전 버전 유지 |
+| broker_order_history | 동연 | day_id, branch, order_no, original_order_no?, ordered_at, symbol, venue?, division?, side, status, quantity, filled_quantity, filled_amount_krw | 버전·지점·주문번호 복합 PK. KRX·NXT·SOR 구분과 내부 주문 구분 코드 보관 |
+| broker_trade_profits | 동연 | day_id, symbol, trade_type, loan_date?, buy_amount_krw, sell_amount_krw, realized_profit_krw?, fee_krw?, tax_krw? | 버전·종목·매매 구분·대출일별 고유 |
 | broker_account_credentials | 동연 | broker_account_id, account_fingerprint, key_version, nonce, ciphertext | 별도 id 없이 계좌 FK를 PK로 사용한다. UNIQUE(account_fingerprint), UNIQUE(key_version, nonce). 연결 해제 시 삭제한다 |
 | sectors | 동연 | code, name | UNIQUE(code). 팀 섹터 분류 |
 | etf_profiles | 동연 | stock_id, isin, listing_name, index_name?, multiplier?, asset_type, region, strategy, sector_id?, basis, needs_review, as_of? | [V9](../src/main/resources/db/migration/V9__create_etf_profiles.sql). stock_id는 stocks.id를 참조하는 PK 겸 FK다. sector_id는 sectors.id를 참조한다. |
@@ -355,7 +401,7 @@ ETF의 `stocks.sector_id`는 V3 제약에 따라 비워 둔다. [분류표](stoc
 
 마스터 갱신 시 활성 ETF의 프로필을 같은 트랜잭션에서 갱신한다. 분류표와 불일치하면 `UNMAPPED`로 덮어써서 이전 매핑을 제거한다. 같은 시장·코드가 다른 유형의 활성 종목에 재사용되면 마스터 갱신과 ETF 단독 동기화 모두 기존 프로필을 삭제한다. 비활성 ETF의 프로필은 유지하고 검색에서 제외한다.
 
-배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 현재 브랜치의 SQL을 버전 순서대로 적용한다.
+배포 전 로컬에서 ETF 시험용 V4를 적용했다면 이 브랜치의 분봉 V4와 이력이 달라진다. 기존 DB를 보존하고 새 개발 DB 또는 빈 스키마에서 [Flyway 적용 순서](../README.md#flyway-마이그레이션-순서)를 따른다.
 
 ## 추가 설계 대상
 

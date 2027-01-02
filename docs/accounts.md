@@ -49,6 +49,8 @@ java scripts/SetupKisKeys.java
 | GET `/api/accounts/{accountId}/asset-snapshots?from=2026-12-01&to=2026-12-28` | 200 | [장마감 계좌 요약](#장마감-스냅샷-조회)을 거래일 오름차순으로 조회한다. |
 | GET `/api/accounts/{accountId}/asset-snapshots/2026-12-28` | 200 | 해당 거래일의 계좌 요약과 보유 종목을 조회한다. |
 | GET `/api/accounts/{accountId}/orders/today` | 200 | 한국 시간으로 오늘의 국내주식 주문과 누적 체결 내역을 조회한다. |
+| GET `/api/accounts/{accountId}/orders?from=2026-12-01&to=2026-12-28` | 200 | [기간별 주문](trading-history.md)과 누적 체결. 종목·매매 방향·주문 상태 필터를 지원한다. |
+| GET `/api/accounts/{accountId}/trade-profits?from=2026-12-01&to=2026-12-28` | 200 | [매매 내역과 실현손익](trading-history.md). 매매일·종목별 내역과 일별·종목별·기간 합계를 반환한다. |
 | GET `/api/accounts/{accountId}/order-capacity?symbol=005930` | 200 | 매수 가능 금액·수량과 매도 가능 수량을 조회한다. 추가 쿼리 `limitPriceKrw`는 선택이다. |
 
 가상 연결 요청과 성공 응답 예시다. 계좌번호와 상품코드는 문자열로 전달한다. HTS ID는 형식만 검사한다.
@@ -202,6 +204,8 @@ class QuoteService {
 |---|---|---|
 | `new KisReadRequest.Balance()` | `KisBalanceClient.Balance` | [주식잔고조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_balance/inquire_balance.py) · `TTTC8434R` |
 | `new KisReadRequest.TodayOrders()` | `KisOrderHistory` | [주식일별주문체결조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_daily_ccld/inquire_daily_ccld.py) · `TTTC0081R` |
+| `new KisReadRequest.PeriodOrders(period)` | `List<KisOrderHistory.Entry>` | 국내 주문과 누적 체결 · 최근 `TTTC0081R`, 이전 `CTSC9215R` |
+| `new KisReadRequest.PeriodProfits(period)` | `KisPeriodProfit` | [기간별 매매손익](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_period_trade_profit/inquire_period_trade_profit.py) · `TTTC8715R` |
 | `new KisReadRequest.CurrentPrice(market, "005930")` | `KisReadRequest.Price(market, symbol, currentPriceKrw)` | [주식현재가](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_price/inquire_price.py) · `FHKST01010100` |
 | `new KisReadRequest.DetailedQuote(market, "005930")` | `KisReadRequest.Quote` | [주식현재가 상세 필드](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_price/chk_inquire_price.py) · `FHKST01010100` |
 | `new KisReadRequest.BuyableAmount("005930")` | `BuyingPower(symbol, buyableAmountKrw, buyableQuantity, limitReference)` | [매수가능조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_psbl_order/inquire_psbl_order.py) · `TTTC8908R` |
@@ -312,6 +316,10 @@ sequenceDiagram
 - 연결 후에는 [KisAccountResolver](../src/main/java/com/stock/api/auth/KisAccountResolver.java)가 매 요청마다 회원과 계좌를 함께 확인한다. 캐시 적중 시에도 소유권과 암호문을 검증한다. `users.kis_connected_at`으로 권한을 판단하지 않는다.
 - [KisGateway](../src/main/java/com/stock/api/kis/KisGateway.java)가 [실전 호스트](https://github.com/koreainvestment/open-trading-api/blob/main/kis_devlp.yaml) `https://openapi.koreainvestment.com:9443`와 인증 헤더를 관리한다. 호출자가 URL, 헤더, 거래 ID를 지정할 수 없다. REST 접근 토큰과 WebSocket 접속키는 별개다. 실시간 접속키와 호출량 제어는 민희 담당이다.
 - 조회를 추가할 때는 `KisReadRequest` 안에 결과 타입과 요청 레코드를 선언한다. `KisGateway`에 고정된 GET 경로·거래 ID를 추가하고 `KisReadSession`에서 도메인 값으로 변환한다. HTTP 대역으로 경로, 토큰 재사용, 권한 거부와 오류 처리를 확인한다. 주문 요청을 이 목록에 추가하지 않는다.
+
+## 기간별 매매 내역 보관
+
+[매매 이력 수집](trading-history.md#과거-매매-이력-자동-저장)과 잔고 저장은 별도 설정이다. 기간별 주문과 매매손익의 `source`는 요청한 모든 날짜가 저장되어 있으면 `STORED`, 한투 직접 조회면 `BROKER`다. 두 경로 모두 연결된 본인 계좌에서만 사용할 수 있다.
 
 ## 장마감 자동 저장
 
