@@ -190,9 +190,9 @@ public final class LiveOrderController {
             + "KRX_TRADE_UNSAFE입니다. 한투 시세의 수동 지정가에는 호가 지연·한쪽 잔량 부재를 경고만 표시합니다. "
             + "키움 시세는 양방향 호가가 필요합니다. 위험 정보 미확인 RISK_UNCONFIRMED, 만료 RISK_STALE, "
             + "정지 TRADING_HALTED, VI 발동 VI_ACTIVE를 ORDER_UNAVAILABLE의 reason으로 구분합니다. 재전송 허가는 아닙니다. ";
-    private static final String VI_CONFLICT = "시장가 신규·정정 시 VI 발동 중이면 VI_ACTIVE, "
-            + "당일 이력이 없는 빈 배열(output=[])이거나 조회 실패 등으로 해제를 확인할 수 없으면 VI_UNCONFIRMED. "
-            + "두 경우 모두 주문을 전송하지 않습니다.";
+    private static final String VI_CONFLICT = "KRX 신규·정정은 VI 발동 중이면 VI_ACTIVE, 조회 실패나 잘못된 응답은 VI_UNCONFIRMED. "
+            + "정상 조회에서 당일 이력이 없는 빈 배열(output=[])이면 지정가는 다음 검사를 진행하고 "
+            + "시장가는 VI_UNCONFIRMED로 차단합니다.";
 
     private void requireRoute(HttpServletRequest http, Terms terms) {
         var headers = http.getHeaders("X-Order-Venue");
@@ -375,10 +375,10 @@ public final class LiveOrderController {
     @ResponseStatus(HttpStatus.CONFLICT)
     ApiError interrupted(KrxOrderMarket.InterruptedMarket violation) {
         return switch (violation.reason) {
-            case ACTIVE -> new ApiError(409, "VI_ACTIVE", "VI가 발동해 시장가 주문을 중단했습니다. 지정가를 확인해 주세요.");
+            case ACTIVE -> new ApiError(409, "VI_ACTIVE", "VI가 발동해 주문을 중단했습니다. 해제 후 다시 확인해 주세요.");
             case NO_HISTORY -> new ApiError(409, "VI_UNCONFIRMED",
                     "오늘 조회된 VI 이력이 없어 시장가 주문을 중단했습니다. 지정가 주문을 검토해 주세요.");
-            case UNCONFIRMED -> new ApiError(409, "VI_UNCONFIRMED", "VI 상태를 확인할 수 없어 시장가 주문을 중단했습니다.");
+            case UNCONFIRMED -> new ApiError(409, "VI_UNCONFIRMED", "VI 상태를 확인할 수 없어 주문을 중단했습니다.");
         };
     }
 

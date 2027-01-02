@@ -10,11 +10,13 @@ final class OrderQuoteFixture {
     int priceCalls;
     boolean halted;
     boolean noHistory;
+    boolean viUnavailable;
     boolean vi;
     boolean unavailable;
     String session = "20";
     KrxOrderMarket market(LiveFeedFixture feed, ObjectMapper json) {
         var kis = new KisQuoteSource(page -> {
+            if (viUnavailable && page.endpoint().name().equals("VI")) throw new IllegalStateException("VI lookup failed");
             if (unavailable) throw new IllegalStateException("KIS unavailable");
             return json.readTree(switch (page.endpoint()) {
                 case HOLIDAY -> """

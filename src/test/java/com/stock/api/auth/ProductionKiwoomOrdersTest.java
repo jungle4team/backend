@@ -112,8 +112,14 @@ class ProductionKiwoomOrdersTest {
                 ()->market.prepare(38,account,KEY,15900,server)).reason);
         kisPrices.vi=false;
         kisPrices.noHistory=true;
+        assertTrue(market.prepare(38,account,KEY,15900,server).get().allowed());
+        assertTrue(market.prepareChange(38,account,KEY,15900,server).get().allowed());
         assertEquals(KrxOrderMarket.ViBlock.NO_HISTORY,assertThrows(KrxOrderMarket.InterruptedMarket.class,
+                ()->market.prepareMarketPrice(38,account,KEY,server)).reason);
+        kisPrices.viUnavailable=true;
+        assertEquals(KrxOrderMarket.ViBlock.UNCONFIRMED,assertThrows(KrxOrderMarket.InterruptedMarket.class,
                 ()->market.prepare(38,account,KEY,15900,server)).reason);
+        kisPrices.viUnavailable=false;
         kisPrices.noHistory=false;
         kisPrices.halted=true;
         assertThrows(IllegalStateException.class,()->market.prepareChange(38,account,KEY,15900,server));

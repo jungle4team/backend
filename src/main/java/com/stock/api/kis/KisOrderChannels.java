@@ -52,7 +52,7 @@ public final class KisOrderChannels implements AutoCloseable {
     }
 
     /** Budget for an already full window, without new contention, retries or network latency.
-     * Limit buy: two capacity reads, price, session and POST. A market revision can also need
+     * KRX limit buy: two capacity reads, price, VI, session and POST. A market revision can also need
      * cash, price, VI, session, changeable quantity and POST. Freshness is strictly less than maxAge.
      */
     public void requireLiveBudget(Duration maxAge) {

@@ -131,7 +131,7 @@ class KrxOrderMarketTest {
         assertEquals(Instant.parse("2026-12-24T05:00:00Z"),market.sessionEnd());
         connected = false;
         assertThrows(IllegalStateException.class,prepared::get);
-        assertEquals(3,calls);
+        assertEquals(4,calls);
     }
 
     @ParameterizedTest @ValueSource(strings={"N","", "?"})
@@ -200,6 +200,26 @@ class KrxOrderMarketTest {
         viRows = row.formatted("093200","N").replace("0001A0","005930");
         assertEquals(UNCONFIRMED, assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).reason);
         marketPrice = false;
+        assertEquals(UNCONFIRMED, assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).reason);
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void limitAllowsOnlySuccessfulEmptyOrReleasedHistory(boolean reviewed) {
+        manual = reviewed;
+        readiness = LiveMarketHealth.ManualStatus.READY;
+        viRows = "[]";
+        assertTrue(at(10,0,0).allowed());
+        String row = """
+                [{"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
+                 "cntg_vi_hour":"093000","vi_cncl_hour":"%s","vi_cls_code":"%s"}]
+                """;
+        viRows = row.formatted("000000","Y");
+        assertEquals(ACTIVE, assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).reason);
+        for (var invalid : List.of("null", "{}", "[{}]", row.formatted("000000","N"))) {
+            viRows = invalid;
+            assertEquals(UNCONFIRMED, assertThrows(KrxOrderMarket.InterruptedMarket.class, () -> at(10,0,0)).reason);
+        }
+        viRows = row.formatted("093100","N");
         assertTrue(at(10,0,0).allowed());
     }
 }

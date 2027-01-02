@@ -2127,6 +2127,11 @@ class KisOrderFlowTest {
                 {"rt_cd":"0","output":[{"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
                  "cntg_vi_hour":"093000","vi_cncl_hour":"093200","vi_cls_code":"N"}]}
                 """);
+        else kis.reply("{\"rt_cd\":\"0\",\"output\":[]}");
+        sessionReply(code, clock);
+    }
+
+    private void sessionReply(String code, Clock clock) {
         // Generate the KST book time when the shared queue actually hands off this read.
         kis.reply(() -> """
                 {"rt_cd":"0","output1":{"new_mkop_cls_code":"%s","aspr_acpt_hour":"%s"},
@@ -2173,15 +2178,14 @@ class KisOrderFlowTest {
                 kis.reply(PORTFOLIO);
                 LiveOrderController.Review review;
                 if (calls == 1) {
-                    // Calendar, price, session and portfolio can exhaust the quote age before review.
+                    // The added VI read can exhaust the quote age before the portfolio read.
                     var stale = assertThrows(IllegalStateException.class,
                             () -> controller.draft(request, account.id(), terms));
-                    assertEquals("Market unavailable", stale.getMessage());
+                    assertEquals("Stale or interrupted market", stale.getMessage());
                     assertEquals(4, kis.requests.size());
                     assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET")));
                     // Isolate submission with a previously reviewed draft. Retain the same shared budget
                     // for every controller read and the POST reservation in submit.
-                    kis.reply(PORTFOLIO);
                     var draft = actions(channels).draftForReview(new KisOrder.Revise(
                             new Key(account, terms.clientOrderId()), DAY, order.key(), new KisOrder.Limit(71000), 3));
                     review = recoveryApi.get(request, account.id(), draft.review().id()).data().review();
@@ -2199,9 +2203,10 @@ class KisOrderFlowTest {
                     var stale = assertThrows(IllegalStateException.class,
                             () -> controller.submit(request, account.id(), review.id(), confirmed));
                     assertEquals("Stale or interrupted market", stale.getMessage());
-                    assertEquals(6, kis.requests.size());
-                    assertTrue(kis.requests.getLast().contains("TTTC0084R"));
-                    assertBlocked(review.id());
+                    assertEquals(3, kis.requests.size());
+                    // Price, VI and session exhausted the time budget before the journal claim.
+                    assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST")));
+                    assertEquals(State.DRAFT, actions(channels).find(review.id()).state());
                 } else {
                     assertEquals(State.OPEN, controller.submit(request, account.id(), review.id(), confirmed).data().state());
                     assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST")).count());
@@ -2281,12 +2286,14 @@ class KisOrderFlowTest {
                     var stale = assertThrows(IllegalStateException.class,
                             () -> controller.submit(request, account.id(), review.id(), confirmed));
                     assertEquals("KRX_STALE", assertInstanceOf(KrxOrderMarket.ManualBlocked.class, stale).code);
-                    assertEquals(4, kis.requests.size());
-                    assertBlocked(review.id());
+                    assertEquals(3, kis.requests.size());
+                    // Price, VI and session exhausted the time budget before the journal claim.
+                    assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST")));
+                    assertEquals(State.DRAFT, journal.find(owner, review.id()).orElseThrow().state());
                 } else {
                     assertEquals(State.OPEN, controller.submit(request, account.id(), review.id(), confirmed).data().state());
                     assertTrue(kis.requests.getLast().contains("\"ORD_QTY\":\"" + quantity + "\""));
-                    assertEquals(quantity == 1 ? 4 : 6, kis.requests.stream().filter(r -> r.startsWith("GET")).count());
+                    assertEquals(quantity == 1 ? 5 : 8, kis.requests.stream().filter(r -> r.startsWith("GET")).count());
                     assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST")).count());
                 }
             }
@@ -3156,6 +3163,42 @@ class KisOrderFlowTest {
     }
 
     @org.springframework.test.annotation.DirtiesContext
+    @Test void limitSubmitRejectsActiveFailedAndIncompleteViBeforeBrokerDispatch() throws Exception {
+        allowInstrument();
+        var member = new AccountSession(owner, true);
+        var http = new MockHttpSession();
+        http.setAttribute(AccountSession.ATTRIBUTE, member);
+        String base = "/api/accounts/" + account.id() + "/live-orders";
+        openDayAndPrice();
+        kis.reply(PORTFOLIO);
+        var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.LIMIT,
+                order.symbol(), Side.SELL, 1, 70000L, null);
+        var draft = mvc.perform(post(base + "/drafts").session(http).header("X-CSRF-TOKEN",member.csrfToken())
+                .contentType("application/json").content(json.writeValueAsBytes(terms)))
+                .andExpect(status().isOk()).andReturn();
+        var review = json.readTree(draft.getResponse().getContentAsString()).at("/data/review");
+        var id = UUID.fromString(review.path("id").asString());
+        record Scenario(int httpCode, String body, String page, String error) {}
+        for (var sample : List.of(
+                new Scenario(200, """
+                        {"rt_cd":"0","output":[{"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
+                        "cntg_vi_hour":"093000","vi_cncl_hour":"000000","vi_cls_code":"Y"}]}
+                        """, "", "VI_ACTIVE"),
+                new Scenario(503, "{}", "", "VI_UNCONFIRMED"),
+                new Scenario(200, "{\"rt_cd\":\"0\",\"output\":[]}", "M", "VI_UNCONFIRMED"),
+                new Scenario(200, "{\"rt_cd\":\"1\",\"output\":[]}", "", "VI_UNCONFIRMED"))) {
+            price();
+            kis.reply(sample.httpCode(), sample.body(), sample.page());
+            mvc.perform(post(base + "/" + id + "/submit").session(http).header("X-CSRF-TOKEN",member.csrfToken())
+                    .contentType("application/json").content("{\"review\":" + review + ",\"confirmed\":true}"))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(sample.error()));
+            assertEquals(State.DRAFT, journal.find(owner,id).orElseThrow().state());
+            assertTrue(kis.requests.getLast().contains("FHPST01390000"));
+            assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST")));
+        }
+    }
+
+    @org.springframework.test.annotation.DirtiesContext
     @Test void drainDuringBrokerResponsePersistsReceiptAndBlocksNextSubmit(
             @Autowired org.springframework.context.ApplicationContext context) throws Exception {
         allowInstrument();
@@ -3299,7 +3342,8 @@ class KisOrderFlowTest {
             request.removeHeader("X-Order-Venue");
             assertTrue(kis.requests.isEmpty());
 
-            quote("20", false, clock);
+            price();
+            sessionReply("20", clock);
             if (side == Side.BUY) {
                 for (int unit : new int[]{90000,70000}) {
                     kis.reply("""

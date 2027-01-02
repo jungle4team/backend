@@ -211,7 +211,7 @@ record KrxOrderMarket(MarketQuoteSource source, KrxSessions sessions, Optional<L
         if (charts!=null && !marketPrice && limit % LiveTradingRules.tick(limit)!=0) throw new OrderBlock(INVALID_TICK);
         if (manual && (limit <= 1 || limit < price.lowerLimitPrice() || limit > price.upperLimitPrice()))
             throw new ManualBlocked(key.venue() + "_LIMIT", "지정가가 오늘의 가격 범위를 벗어났어요.");
-        if (marketPrice || charts != null) {
+        if (key.venue() == MarketKey.Venue.KRX) {
             // Check before the local dispatch permit. Its age is bounded by the earlier start instant.
             com.stock.api.market.quote.QuoteController.ViStatus vi;
             try {
@@ -225,12 +225,15 @@ record KrxOrderMarket(MarketQuoteSource source, KrxSessions sessions, Optional<L
                     || !day.equals(vi.tradingDay()) || vi.fetchedAt() == null
                     || vi.fetchedAt().toInstant().isBefore(start) || vi.fetchedAt().toInstant().isAfter(clock.instant()))
                 throw new InterruptedMarket(ViBlock.UNCONFIRMED);
-            // An empty event history has no affirmative evidence of the current state.
-            if (vi.triggeredAt() == null && vi.active() == null)
-                throw new InterruptedMarket(ViBlock.NO_HISTORY);
-            if (Boolean.TRUE.equals(vi.active())) throw new InterruptedMarket(ViBlock.ACTIVE);
-            if (vi.active() == null || vi.triggeredAt() == null || vi.releasedAt() == null)
-                throw new InterruptedMarket(ViBlock.UNCONFIRMED);
+            // Only a successful, complete KIS output=[] produces this empty snapshot.
+            boolean empty = vi.triggeredAt() == null && vi.releasedAt() == null && vi.active() == null;
+            if (empty) {
+                if (marketPrice) throw new InterruptedMarket(ViBlock.NO_HISTORY);
+            } else {
+                if (Boolean.TRUE.equals(vi.active())) throw new InterruptedMarket(ViBlock.ACTIVE);
+                if (vi.active() == null || vi.triggeredAt() == null || vi.releasedAt() == null)
+                    throw new InterruptedMarket(ViBlock.UNCONFIRMED);
+            }
         }
         var status = read(manual, key.venue() + "_SESSION", key.venue() + " 장 상태 조회에 실패했어요.", client::session);
         // NX REST code 20 denotes continuous matching. The venue-specific WS print confirms the session.

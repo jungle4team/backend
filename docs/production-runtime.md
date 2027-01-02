@@ -29,7 +29,7 @@
 - [KiwoomCollector](../src/main/java/com/stock/api/market/kiwoom/KiwoomCollector.java)를 구현한 KiwoomBridge를 운영 프로필에서만 조건부 등록한다. 수집기 전송을 인증한 후 수신한 상태를 메모리에서 읽는다. 상태 조회 시 외부 요청을 보내지 않는다.
 - 재연결과 한국 날짜 변경 때마다 새 양수 `feedId`를 쓴다. 이전 연결의 탭과 분봉 조회는 만료된다. 체결·호가·분봉은 같은 `feedId`, 거래일, 종목, KRX, `LIVE`로 발행한다. 탭을 닫을 때 해당 구독만 해제하고 원본 수집은 계속한다.
 - [MarketQuoteSource](../src/main/java/com/stock/api/market/quote/MarketQuoteSource.java)는 현재가·장 상태·거래일·이력을 제공한다. [ChartSubscription](../src/main/java/com/stock/api/market/stream/ChartSubscription.java)은 선택한 호가와 해당 구독 세대의 최신 틱을 관리한다. 분봉 이력은 `CandleHistory`로 조회한다. 연결 전 CSV 기록은 PostgreSQL에서 분봉을 보완하며 실시간 알림을 발행하지 않는다.
-- 키움 모드의 주문 검증은 실전 KRX 전용이다. 시세 헬스 체크나 계좌 권한이 정상이어도 로그인별 차트와 종목별 실전 데이터가 준비되지 않으면 주문할 수 없다. 신규 종목은 확인된 보통주·우선주 유형과 권한이 필요하다. 주문 가격·정지·VI·거래일·장 상태는 전용 한투 REST로 검증하며 키움 또는 개인 계좌 키로 대체하지 않는다. VI 이력이 없으면 미확인으로 차단한다.
+- 키움 모드의 주문 검증은 실전 KRX 전용이다. 시세 헬스 체크나 계좌 권한이 정상이어도 로그인별 차트와 종목별 실전 데이터가 준비되지 않으면 주문할 수 없다. 신규 종목은 확인된 보통주·우선주 유형과 권한이 필요하다. 주문 가격·정지·VI·거래일·장 상태는 전용 한투 REST로 검증하며 키움 또는 개인 계좌 키로 대체하지 않는다. 한투 조회가 성공해 오늘의 VI 이력이 빈 배열이면 지정가는 후속 검사를 진행하고 시장가는 차단한다. VI 발동 중이거나 조회 실패·불완전 응답이면 둘 다 차단한다.
 
 ## 운영자 사전 점검
 
