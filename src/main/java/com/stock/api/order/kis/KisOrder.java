@@ -57,7 +57,11 @@ public sealed interface KisOrder {
         }
     }
 
-    record Cancel(Key key, LocalDate tradingDay, Key original, long quantity) implements Change {
+    record Cancel(Key key, LocalDate tradingDay, Key original, long quantity,
+                  KisOrderTransport.CancelTarget target) implements Change {
+        public Cancel(Key key, LocalDate tradingDay, Key original, long quantity) {
+            this(key, tradingDay, original, quantity, null);
+        }
         public Cancel { validateChange(key, tradingDay, original, quantity); }
     }
 

@@ -1,7 +1,9 @@
 package com.stock.api.kis;
 
 import com.stock.api.auth.KisAccountResolver;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -12,9 +14,17 @@ final class DefaultKisAuthenticatedClient implements KisAuthenticatedClient {
     private final KisTokenProvider tokens;
     private final KisGateway gateway;
     private final KisServerQuotes quotes;
+    private final JdbcTemplate db;
 
     DefaultKisAuthenticatedClient(KisAccountResolver accounts, KisVault vault,
                                   KisTokenProvider tokens, KisGateway gateway, KisServerQuotes quotes) {
+        this(accounts, vault, tokens, gateway, quotes, null);
+    }
+
+    @Autowired
+    DefaultKisAuthenticatedClient(KisAccountResolver accounts, KisVault vault, KisTokenProvider tokens,
+                                  KisGateway gateway, KisServerQuotes quotes, JdbcTemplate db) {
+        this.db = db;
         this.quotes = quotes;
         this.accounts = accounts;
         this.vault = vault;
@@ -35,7 +45,7 @@ final class DefaultKisAuthenticatedClient implements KisAuthenticatedClient {
             var input = vault.open(account.owner(), account.sealed());
             var token = tokens.get(userId, accountId, input);
             try {
-                return request.execute(new KisReadSession(gateway, input, token));
+                return request.execute(new KisReadSession(gateway, input, token, db, accountId));
             } catch (KisGateway.TokenRejected rejected) {
                 tokens.reject(userId, input, token);
             }
