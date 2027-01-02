@@ -71,6 +71,18 @@ public class KisAccountResolver {
                 """, Boolean.class, userId, accountId));
     }
 
+    /** 인증 원문 없이 소유권을 검증하고 현재 DB 트랜잭션이 끝날 때까지 연결 해제와 경합을 막는다. */
+    public void lockActiveBinding(long userId, long accountId) {
+        if (jdbc.queryForList("""
+                SELECT a.id FROM broker_accounts a
+                JOIN broker_account_credentials c ON c.broker_account_id = a.id
+                WHERE a.user_id = ? AND a.id = ? AND a.broker = 'KIS'
+                  AND NOT a.is_mock AND a.disconnected_at IS NULL FOR SHARE OF a, c
+                """, Long.class, userId, accountId).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+    }
+
     public Authorized requireOwnedAccount(long userId, long accountId) {
         return jdbc.query("""
                 SELECT a.account_ref, c.key_version, c.nonce, c.ciphertext, c.account_fingerprint

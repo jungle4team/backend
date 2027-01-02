@@ -8,6 +8,22 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class KisServerQuotesTest {
+    @Test void collectorCannotBeUsedForServerQuotesOrPersonalRest() {
+        var gateway = mock(KisGateway.class);
+        String hash = "075b8061999d019eaac2e532c27cb0bfdab590be7d25cabde6ddf048ccaf24b8";
+        assertThrows(IllegalArgumentException.class,
+                () -> new KisServerQuotes(gateway, true, "collector-fixture", "secret", hash));
+        assertThrows(IllegalArgumentException.class,
+                () -> new KisServerQuotes(gateway, true, "quotes", "secret", "broken"));
+        var grant = new KisServerQuotes(gateway, true, "quotes", "secret", hash);
+        assertFalse(grant.reserved("separate"));
+        var tokens = new KisTokenProvider(gateway, mock(KisVault.class), grant);
+        var input = new KisCredentials("REAL", "collector-fixture", "secret", "00123456", "01", "hts");
+        assertThrows(ResponseStatusException.class, () -> tokens.get(1, 2, input));
+        assertThrows(ResponseStatusException.class, () -> tokens.connect(1, input, x -> null));
+        verifyNoInteractions(gateway);
+    }
+
     @Test void disabledOrMissingServerGrantNeverFallsBack() {
         var gateway = mock(KisGateway.class);
         for (var grant : java.util.List.of(new KisServerQuotes(gateway, false, "key", "secret"),

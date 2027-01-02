@@ -8,7 +8,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class HealthController {
 
-    @GetMapping("/api/health")
+    @GetMapping({"/api/health", "/api/health/live"})
     @Operation(summary = "서버 상태 확인", tags = "공통")
     public ApiResponse<HealthResponse> health() {
         return new ApiResponse<>(new HealthResponse("ok"));
