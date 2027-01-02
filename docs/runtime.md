@@ -59,6 +59,8 @@ public ApiResponse<HealthResponse> health() {
 
 프론트는 HTTP 상태와 `code`로 분기한다. `message`는 화면 표시용이다.
 
+[매수 이유](buy-reasons.md)의 개인 계좌 경로에는 세션·필수 동의와 변경 시 CSRF 검사를 적용한다. 녹화 시연 인터셉터가 로컬 주소·호스트 또는 변경 요청의 `X-Demo-Request: 1` 검사를 거부하면 403만 응답하며 본문은 없다.
+
 ```json
 {
   "status": 400,
@@ -77,6 +79,8 @@ public ApiResponse<HealthResponse> health() {
 | 400 | BAD_REQUEST | [하루 손실 한도](accounts.md#계좌별-하루-손실-한도)의 잘못된 계좌 ID 형식, 금액·버전 누락, 정수 범위 오류, 0 이하 금액·이력 커서 또는 음수 요청 버전 |
 | 400 | BAD_REQUEST | [브리핑 뉴스·공시](briefing-news.md)의 잘못된 종류·기간·정렬·limit·version, 다른 조건에서 만든 커서 |
 | 400 | VALIDATION_FAILED | 요청 DTO 검증 실패 시 MethodArgumentNotValidException. 계좌 연결 시 environment가 REAL이 아닌 경우 포함 |
+| 400 | BAD_REQUEST | 매수 이유의 허용되지 않은 목적·태그, 태그와 본문이 모두 비어 있는 경우, 잘못된 종목·조회 범위·커서·삭제 버전 |
+| 400 | VALIDATION_FAILED | 매수 이유 작성 시 주문 ID 누락, 수정 시 expectedVersion 누락·양수 아님, 본문 300 UTF-16 코드 단위 초과 |
 | 401 | UNAUTHORIZED | 내 상태·가입·로그아웃·계좌 요청에서 세션이 없거나 회원이 삭제·탈퇴한 경우. 구글 세션의 동의 상태가 DB의 가입 상태와 다를 때도 해당 세션을 무효화하고 재로그인을 요구한다 |
 | 403 | CONSENT_REQUIRED | 계좌·기록 관리·탈퇴 요청에 필요한 필수 약관 동의 누락 |
 | 403 | HISTORY_CONSENT_REQUIRED | 기간별 주문·실현손익·성과 리포트·계좌 변동의 시작일이 연결일보다 이르며 과거 거래 동의가 없거나 허용한 1년 범위를 벗어남. 저장된 이력의 존재와 무관하게 요청 전체를 거부 |
@@ -86,10 +90,12 @@ public ApiResponse<HealthResponse> health() {
 | 403 | FORBIDDEN | 별도 코드가 없는 일반 접근 거부 |
 | 404 | NOT_FOUND | 장마감 스냅샷 상세 조회에서 해당 날짜의 기록이 없는 경우 |
 | 404 | NOT_FOUND | 리소스 없음. 타인·미존재·해제·기존 모의계좌도 동일하게 처리 |
-| 404 | NOT_FOUND | 기간 조회가 끝나기 전에 계좌 연결이 해제되어 결과를 반환할 수 없음 |
 | 404 | NOT_FOUND | [브리핑 상세](briefing-news.md)에서 없는 문서 또는 지난 버전 |
+| 404 | NOT_FOUND | 매수 이유의 대상 주문·기록이 없거나 다른 계좌·시연 방에 속함. 매도 또는 취소 요청 ID도 포함 |
+| 404 | NOT_FOUND | 기간 조회가 끝나기 전에 계좌 연결이 해제되어 결과를 반환할 수 없음 |
 | 405 | METHOD_NOT_ALLOWED | 허용되지 않은 HTTP 메서드 |
 | 409 | CONFLICT | 이미 가입한 회원의 가입 재시도, 같은 주문 요청 ID로 다른 주문 제출 |
+| 409 | CONFLICT | 매수 미체결·체결 미확정, 동일 원주문에 매수 이유 중복 작성, 수정·삭제 시 최신 버전 불일치 |
 | 409 | CONFLICT | 해제·앱키 삭제·탈퇴 대상 계좌의 주문 또는 접수 취소가 `SUBMITTING`인 경우. 전체 요청을 롤백하고 전송 결과 확인 후 재시도 |
 | 409 | CONFLICT | 하루 손실 한도 변경 시 `expectedVersion`과 상향 예약을 포함한 최종 요청 버전이 다름. 최신 상태 확인 후 다시 변경한다 |
 | 409 | ORDER_UNAVAILABLE | 신규 지정가 초안에서 호가 단위가 맞지 않으면(예: 70,001원) 잔고 조회 전 `requireLimit()`에서 차단한다. 선택 필드 `reason`은 `INVALID_TICK`이다. 초안은 저장되지 않는다. 가격을 수정하고 다시 검토한다. |
