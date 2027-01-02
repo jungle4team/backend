@@ -44,6 +44,14 @@ public final class AlertRoom implements AutoCloseable {
         void validate() {
             if (!StockSymbol.valid(symbol) || venue == null || condition == null)
                 throw new ResponseStatusException(BAD_REQUEST);
+            validatePrice();
+            if (reservation != null && (venue != Venue.KRX || reservation.side() == null
+                    || reservation.limitPrice() <= 0 || reservation.quantity() <= 0
+                    || reservation.quantity() > Long.MAX_VALUE / reservation.limitPrice()))
+                throw new ResponseStatusException(BAD_REQUEST);
+        }
+
+        void validatePrice() {
             if (condition == Condition.DROP_PERCENT) {
                 if (targetPrice != null || referencePrice == null || referencePrice <= 0
                         || dropPercent == null || dropPercent.signum() <= 0 || dropPercent.scale() > 2
@@ -52,10 +60,6 @@ public final class AlertRoom implements AutoCloseable {
             } else if (targetPrice == null || targetPrice <= 0 || referencePrice != null || dropPercent != null) {
                 throw new ResponseStatusException(BAD_REQUEST);
             }
-            if (reservation != null && (venue != Venue.KRX || reservation.side() == null
-                    || reservation.limitPrice() <= 0 || reservation.quantity() <= 0
-                    || reservation.quantity() > Long.MAX_VALUE / reservation.limitPrice()))
-                throw new ResponseStatusException(BAD_REQUEST);
         }
 
         boolean matches(long price) {
