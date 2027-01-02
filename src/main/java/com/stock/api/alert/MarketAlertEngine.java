@@ -26,6 +26,9 @@ public final class MarketAlertEngine implements AutoCloseable {
     private record Work(long epoch, Frame frame) {}
     private static final Logger log = LoggerFactory.getLogger(MarketAlertEngine.class);
     private static final Duration MAX_AGE = Duration.ofSeconds(3);
+    // Exchange time has one-second precision and comes from another clock. Dropping a slightly early
+    // print would break the cumulative volume chain and discard the whole baseline.
+    private static final Duration MAX_AHEAD = Duration.ofSeconds(1);
     private final MarketWatchStore store;
     private final Clock clock;
     private final BlockingQueue<Work> queue = new ArrayBlockingQueue<>(128);
@@ -51,6 +54,10 @@ public final class MarketAlertEngine implements AutoCloseable {
 
     private static boolean recent(Instant time,Instant now) {
         return !time.isAfter(now) && time.isAfter(now.minus(MAX_AGE));
+    }
+
+    private static boolean timely(Instant time,Instant now) {
+        return !time.isAfter(now.plus(MAX_AHEAD)) && time.isAfter(now.minus(MAX_AGE));
     }
 
     // Never block the market or order threads. Reset the whole baseline if any batch was lost.
@@ -116,7 +123,7 @@ public final class MarketAlertEngine implements AutoCloseable {
         var now=clock.instant();
         return epoch.get()==w.epoch && latest.feed()==w.frame.feed()
                 && recent(latest.pulse(),now) && recent(w.frame.pulse(),now)
-                && recent(tick.received(),now) && recent(tick.exchange(),now);
+                && timely(tick.received(),now) && timely(tick.exchange(),now);
     }
 
     private void evaluate(Work work) {
@@ -142,7 +149,7 @@ public final class MarketAlertEngine implements AutoCloseable {
             var bar=window.accept(tick);
             var rules=watches.get(tick.symbol());
             if (rules==null) continue;
-            if (bar!=null && recent(bar.minute().plusSeconds(60),clock.instant()))
+            if (bar!=null && timely(bar.minute().plusSeconds(60),clock.instant()))
                 fire(work,tick,bar,rules);
             fire(work,tick,null,rules);
         }
@@ -164,7 +171,7 @@ public final class MarketAlertEngine implements AutoCloseable {
         for (var entry:matches.entrySet()) {
             if (!fresh(work,tick)) return;
             if (store.record(entry.getKey(),entry.getValue(),price,minute,bar,clock,
-                    ()->fresh(work,tick) && (bar==null || recent(minute.plusSeconds(60),clock.instant())))) {
+                    ()->fresh(work,tick) && (bar==null || timely(minute.plusSeconds(60),clock.instant())))) {
                 notifications.increment();
                 delayMs.add(Duration.between(tick.received(),clock.instant()).toMillis());
             }

@@ -52,16 +52,17 @@ class MarketWatchEngineTest {
         return w;
     }
 
-    void send(Tick tick) {
-        var instant=tick.exchange();
+    void send(Tick tick) { send(tick,tick.exchange()); }
+
+    void send(Tick tick,Instant instant) {
         // In the original tape the PC clock leads/lags the exchange second. Replay against exchange
-        // time with synthetic, fresh pulses. Production still rejects late or future input.
+        // time with synthetic, fresh pulses. Production still rejects input outside the freshness tolerance.
         while(clock.instant.plusSeconds(2).isBefore(instant)) {
             clock.instant=clock.instant.plusSeconds(2);
             engine.onFrame(new MarketAlertEngine.Frame(1,clock.instant,List.of()));
         }
         clock.instant=instant;
-        var stamp=instant.atZone(SEOUL);
+        var stamp=tick.exchange().atZone(SEOUL);
         var trade=new TradeTick(tick.symbol(),stamp.toLocalDate(),stamp.toLocalTime(),tick.price(),
                 tick.quantity(),tick.cumulative(),0,"3",null,null,"KRX",MarketPhase.REGULAR,null,null);
         engine.onFrame(new MarketAlertEngine.Frame(1,instant,List.of(new MarketAlertEngine.Print(trade,tick.received()))));
@@ -97,6 +98,27 @@ class MarketWatchEngineTest {
         assertEquals(new BigDecimal("3.1508"),notice.volumeRatio());
         assertEquals(START.plusSeconds(300),notice.minute());
         assertTrue(store.after(owner,notice.id()).isEmpty());
+    }
+
+    private void spikeWithServerBehind(Duration behind) {
+        watch(Condition.VOLUME_SPIKE,null,0L);
+        long sum=0;
+        for (int i=0;i<7;i++) {
+            var exchange=START.plusSeconds(i*60);
+            send(new Tick("005930",exchange,exchange,176500,VOLUMES[i],sum+=VOLUMES[i]),exchange.minus(behind));
+        }
+    }
+
+    @Test void serverClockSlightlyBehindExchangeKeepsTheBaseline() {
+        spikeWithServerBehind(Duration.ofSeconds(1));
+        var hits=store.after(owner,0);
+        assertEquals(1,hits.size());
+        assertEquals(START.plusSeconds(300),hits.getFirst().minute());
+    }
+
+    @Test void printsFurtherAheadThanTheToleranceAreRejected() {
+        spikeWithServerBehind(Duration.ofMillis(1001));
+        assertTrue(store.after(owner,0).isEmpty());
     }
 
     @Test void staleOrDisconnectedFrameCannotTriggerAndPreviousMinutesAreLost() {
