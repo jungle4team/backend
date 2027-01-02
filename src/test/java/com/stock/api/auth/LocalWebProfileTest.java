@@ -28,7 +28,7 @@ class LocalWebProfileTest {
             @Autowired RequestMappingHandlerMapping mappings, @Autowired LiveOrderController.Server server,
             @Autowired KisOrderChannels channels, @Autowired ExecutionFeedStatus feed) {
         var paths = mappings.getHandlerMethods().entrySet().stream()
-                .filter(e -> e.getValue().getBeanType().equals(LiveOrderController.class))
+                .filter(e -> Set.of(LiveOrderController.class, LiveRecoveryController.class).contains(e.getValue().getBeanType()))
                 .flatMap(e -> e.getKey().getPatternValues().stream()).collect(Collectors.toSet());
         String prefix = "/api/accounts/{accountId}/live-orders";
         assertTrue(paths.containsAll(Set.of(prefix + "/drafts", prefix + "/sell-all",

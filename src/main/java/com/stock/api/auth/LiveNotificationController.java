@@ -1,5 +1,6 @@
 package com.stock.api.auth;
 
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.common.response.ApiResponse;
 import com.stock.api.kis.ExecutionSubscriptions;
 import com.stock.api.kis.ExecutionFeedStatus;
@@ -14,6 +15,7 @@ import java.util.List;
 import java.util.concurrent.Future;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.core.task.TaskRejectedException;
 import org.springframework.context.annotation.Profile;
@@ -25,10 +27,11 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /** The committed inbox is the source for both replay and new events, including direct refusals. */
 @RestController
-@Profile("local & !prod & !demo & !mock-orders")
+@Profile(KisProfiles.TRADING)
 @RequestMapping("/api/accounts/{accountId}/live-notifications")
 final class LiveNotificationController implements AutoCloseable {
     private final JdbcLiveInbox inbox;
+    private final long streamTimeoutMs;
     private final KisAccountResolver accounts;
     private final Optional<ExecutionSubscriptions> subscriptions;
     private final Optional<ExecutionFeedStatus> feed;
@@ -36,7 +39,10 @@ final class LiveNotificationController implements AutoCloseable {
     private final SimpleAsyncTaskExecutor workers = new SimpleAsyncTaskExecutor("live-notifications-");
 
     LiveNotificationController(JdbcLiveInbox inbox, KisAccountResolver accounts,
-                               Optional<ExecutionSubscriptions> subscriptions, Optional<ExecutionFeedStatus> feed) {
+                               Optional<ExecutionSubscriptions> subscriptions, Optional<ExecutionFeedStatus> feed,
+                               @Value("${live.notifications.stream-timeout-ms:300000}") long streamTimeoutMs) {
+        if (streamTimeoutMs <= 0) throw new IllegalArgumentException("Invalid SSE stream timeout");
+        this.streamTimeoutMs = streamTimeoutMs;
         this.feed = feed;
         this.subscriptions = subscriptions;
         this.inbox = inbox;
@@ -76,7 +82,7 @@ final class LiveNotificationController implements AutoCloseable {
         long cursor = last == null ? after : last;
         if (cursor < 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         var account = owned(login, accountId);
-        var emitter = new SseEmitter(300_000L);
+        var emitter = new SseEmitter(streamTimeoutMs);
         emitter.send(SseEmitter.event().comment("connected"));
         Future<?> task;
         try {
@@ -85,7 +91,10 @@ final class LiveNotificationController implements AutoCloseable {
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS);
         }
         emitter.onCompletion(() -> task.cancel(true));
-        emitter.onTimeout(emitter::complete);
+        emitter.onTimeout(() -> {
+            task.cancel(true);
+            emitter.complete();
+        });
         emitter.onError(error -> task.cancel(true));
         return emitter;
     }

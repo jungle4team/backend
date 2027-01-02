@@ -1,0 +1,56 @@
+{
+  "environment": "SAMPLE",
+  "accountId": null,
+  "fetchedAt": "2026-12-30T01:00:00Z",
+  "totalAssetsKrw": 20000000,
+  "holdingsValueKrw": 17000000,
+  "depositKrw": 3000000,
+  "d2EstimatedDepositKrw": null,
+  "positions": {
+    "005930": {
+      "name": "삼성전자", "quantity": 50, "averagePriceKrw": 82000,
+      "evaluationAmountKrw": 3900000, "sectorCode": "SEMICONDUCTOR",
+      "quote": {
+        "currentPriceKrw": 78000, "dayChangePct": -1.2,
+        "marketCapKrw": 460000000000000, "tradingValueKrw": 32000000000,
+        "asOf": "2026-12-30T01:00:00Z", "fetchedAt": "2026-12-30T01:00:00Z"
+      }
+    },
+    "000660": {
+      "name": "SK하이닉스", "quantity": 20, "averagePriceKrw": 200000,
+      "evaluationAmountKrw": 4100000, "sectorCode": "SEMICONDUCTOR",
+      "quote": {
+        "currentPriceKrw": 205000, "dayChangePct": 3,
+        "marketCapKrw": 150000000000000, "tradingValueKrw": 30000000000,
+        "asOf": "2026-12-30T01:00:00Z", "fetchedAt": "2026-12-30T01:00:00Z"
+      }
+    },
+    "005380": {
+      "name": "현대차", "quantity": 10, "averagePriceKrw": 100000,
+      "evaluationAmountKrw": 800000, "sectorCode": "AUTOMOTIVE",
+      "quote": {
+        "currentPriceKrw": 80000, "dayChangePct": 0,
+        "marketCapKrw": 16000000000000, "tradingValueKrw": 18000000000,
+        "asOf": "2026-12-30T01:00:00Z", "fetchedAt": "2026-12-30T01:00:00Z"
+      }
+    },
+    "035420": {
+      "name": "NAVER", "quantity": 21, "averagePriceKrw": 190000,
+      "evaluationAmountKrw": 4200000, "sectorCode": "INTERNET",
+      "quote": {
+        "currentPriceKrw": 200000, "dayChangePct": 1.5,
+        "marketCapKrw": 32000000000000, "tradingValueKrw": 55000000000,
+        "asOf": "2026-12-30T01:00:00Z", "fetchedAt": "2026-12-30T01:00:00Z"
+      }
+    },
+    "051910": {
+      "name": "LG화학", "quantity": 10, "averagePriceKrw": 420000,
+      "evaluationAmountKrw": 4000000, "sectorCode": "CHEMICAL_REFINING",
+      "quote": {
+        "currentPriceKrw": 400000, "dayChangePct": -0.5,
+        "marketCapKrw": 28000000000000, "tradingValueKrw": 23000000000,
+        "asOf": "2026-12-30T01:00:00Z", "fetchedAt": "2026-12-30T01:00:00Z"
+      }
+    }
+  }
+}

@@ -4,6 +4,7 @@ import com.stock.api.account.BalanceService.BalanceResponse;
 import com.stock.api.kis.KisBalanceClient.Holding;
 import com.stock.api.kis.KisCredentials;
 import com.stock.api.market.StockCatalog;
+import com.stock.api.kis.KisProfiles;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -19,7 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 class AssetSnapshotStore {
     private static final Logger log = LoggerFactory.getLogger(AssetSnapshotStore.class);
     private final JdbcTemplate db;

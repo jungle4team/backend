@@ -1,6 +1,8 @@
 package com.stock.api.market.quote;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.stock.api.market.model.StockSymbol;
+import com.stock.api.market.model.TradeTick;
 import com.stock.api.common.response.ApiResponse;
 import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.model.MarketPhase;
@@ -35,7 +37,7 @@ public class QuoteController {
         this.provider = provider;
     }
 
-    public enum Period { DAILY, WEEKLY }
+    public enum Period { DAILY, WEEKLY, MONTHLY }
     public enum Basis { ORIGINAL, ADJUSTED }
 
     public enum MarketWarning { NONE, CAUTION, WARNING, RISK, UNKNOWN }
@@ -50,6 +52,16 @@ public class QuoteController {
                 long price, Long open, Long high, Long low, Long volume, OffsetDateTime fetchedAt) {
             this(symbol, venue, basis, tradingDay, price, open, high, low, volume, fetchedAt,
                     null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        }
+
+        public static Price fromTick(TradeTick tick, Venue venue, OffsetDateTime receivedAt) {
+            return fromTick(tick, venue, receivedAt, null);
+        }
+
+        public static Price fromTick(TradeTick tick, Venue venue, OffsetDateTime receivedAt, Long marketCapKrw) {
+            return new Price(tick.symbol(), venue, Basis.ORIGINAL, tick.date(), tick.price(), null, null, null,
+                    tick.cumulativeVolume(), receivedAt, null, null, null, null, null, null, tick.changePercent(),
+                    marketCapKrw, null, null, null, null, null, null);
         }
 
         public static Price currentOnly(String symbol, Venue venue, BigDecimal currentPriceKrw) {
@@ -69,12 +81,27 @@ public class QuoteController {
     public record InvestorFlow(String symbol, Venue venue, LocalDate asOf, OffsetDateTime fetchedAt,
             NetShares oneDay, NetShares fiveDays, NetShares twentyDays) {}
     public record ViStatus(String symbol, Venue venue, LocalDate tradingDay, OffsetDateTime fetchedAt,
-            Boolean active, OffsetTime triggeredAt, OffsetTime releasedAt) {}
+            Boolean active, OffsetTime triggeredAt, OffsetTime releasedAt,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            RiskSnapshot risk) {
+        public ViStatus(String symbol, Venue venue, LocalDate day, OffsetDateTime fetchedAt,
+                        Boolean active, OffsetTime triggeredAt, OffsetTime releasedAt) {
+            this(symbol,venue,day,fetchedAt,active,triggeredAt,releasedAt,null);
+        }
+    }
+    public record RiskSnapshot(OffsetDateTime observedAt, Boolean halted, String reason) {}
     public record MarketCalendar(Venue venue, LocalDate date, Boolean openDay, LocalDate nextTradingDay,
             OffsetDateTime nextRegularOpenAt, OffsetDateTime fetchedAt) {}
     public record Candle(LocalDate tradingDay, long open, long high, long low, long close, long volume) {}
     public record History(String symbol, Venue venue, Period period, Basis basis,
-            LocalDate from, LocalDate to, List<Candle> candles, OffsetDateTime fetchedAt) {}
+            LocalDate from, LocalDate to, List<Candle> candles, OffsetDateTime fetchedAt,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY)
+            List<LocalDate> provisionalDays) {
+        public History(String symbol, Venue venue, Period period, Basis basis, LocalDate from, LocalDate to,
+                       List<Candle> candles, OffsetDateTime fetchedAt) {
+            this(symbol,venue,period,basis,from,to,candles,fetchedAt,List.of());
+        }
+    }
 
     static OffsetDateTime now() {
         return OffsetDateTime.now(ZoneId.of("Asia/Seoul"));
@@ -144,7 +171,7 @@ public class QuoteController {
     }
 
     @GetMapping("/candles")
-    @Operation(summary = "국내 주식 일봉·주봉 조회", tags = "시세")
+    @Operation(summary = "국내 주식 일봉·주봉·월봉 조회", tags = "시세")
     public ApiResponse<History> candles(@PathVariable("symbol") String symbol,
             @RequestParam("venue") Venue venue, @RequestParam("period") Period period,
             @RequestParam("basis") Basis basis,

@@ -1,5 +1,11 @@
 package com.stock.api.auth;
 
+import com.stock.api.market.stream.LiveMarketHealth;
+import com.stock.api.market.kiwoom.LiveFeedFixture;
+import org.springframework.transaction.support.TransactionTemplate;
+import com.stock.api.common.config.ServiceTraffic;
+import org.springframework.boot.availability.AvailabilityChangeEvent;
+import org.springframework.boot.availability.ReadinessState;
 import com.stock.api.kis.*;
 import com.stock.api.kis.ratelimit.KisRestExecutor;
 import com.stock.api.kis.ratelimit.KisRestTransport;
@@ -82,9 +88,9 @@ class KisOrderFlowTest {
         }
 
         @Bean @Primary
-        LiveOrderController.Server testServer(KisOrderChannels channels, JdbcTemplate db) {
+        LiveOrderController.Server testServer(KisOrderChannels channels, JdbcTemplate db, ServiceTraffic traffic) {
             var clock = Clock.fixed(NOW,ZoneOffset.UTC);
-            return new LiveOrderController.Server(new LiveTradingRules(db,clock), clock, Duration.ofSeconds(3), channels);
+            return new LiveOrderController.Server(new LiveTradingRules(db,clock), clock, Duration.ofSeconds(3), channels, traffic::accepting);
         }
     }
 
@@ -199,6 +205,65 @@ class KisOrderFlowTest {
         for (var entry : accounts.list(owner)) accounts.disconnect(owner, entry.accountId());
         db.update("DELETE FROM broker_accounts WHERE user_id=?", owner);
         db.update("DELETE FROM users WHERE id=?", owner);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(Side.class)
+    void kiwoomChartUsesSeparateKisOrderReadsAndKeepsReviewedPrice(
+            Side side, @Autowired TransactionTemplate tx) throws Exception {
+        var key = LiveFeedFixture.KEY;
+        var clock = LiveFeedFixture.CLOCK;
+        var day = key.tradingDay();
+        journal.setBuyLimits(owner,day,100000,200000,3,false);
+        db.update("INSERT INTO live_trading_permissions VALUES (?,?,?,false)",owner,account.id(),day);
+        db.update("INSERT INTO live_symbol_limits VALUES (?,?,?,?,3)",owner,account.id(),day,key.symbol());
+        addedStock = db.queryForList("""
+                INSERT INTO stocks(market,symbol,isin,name,stock_type)
+                VALUES ('KOSPI',?,'KR0000000000','test','COMMON') ON CONFLICT DO NOTHING RETURNING id
+                """,Long.class,key.symbol()).stream().findFirst().orElse(null);
+        var login = new AccountSession(owner,true);
+        var request = new MockHttpServletRequest("POST","/");
+        request.getSession().setAttribute(AccountSession.ATTRIBUTE,login);
+        request.setAttribute(AccountSession.ATTRIBUTE,login);
+        var member = new AccountMarketHandshake.Member(request.getSession(),login,null);
+        try (var feed = new LiveFeedFixture(db,tx,json);
+             var channels = kis.channels(resolver,vault,tokens,json,clock)) {
+            feed.backfill();
+            feed.tail(true,false,false,0,"3");
+            var validation = new OrderQuoteFixture();
+            var data = validation.market(feed,json);
+            var server = new LiveOrderController.Server(new LiveTradingRules(db,clock,true),clock,
+                    Duration.ofSeconds(3),channels);
+            var controller = new LiveOrderController(server,data,resolver,journal,database,reads);
+            var terms = new LiveOrderController.Terms(UUID.randomUUID(),day,LiveOrderController.Kind.LIMIT,
+                    key.symbol(),side,1,16000L,null);
+            try (var chart = feed.access().authorize(member).orElseThrow().openChart().apply(key)) {
+                kis.reply(PORTFOLIO.replace("0001A0",key.symbol()));
+                var review = controller.draft(request,account.id(),terms).data().review();
+                assertEquals(16000L,review.terms().limitPrice());
+                assertEquals(1,validation.priceCalls);
+                assertEquals(1,kis.requests.size());
+                kis.reset();
+                if (side==Side.BUY) {
+                    for (int unit : new int[]{19000,16000})
+                        kis.reply("""
+                                {"rt_cd":"0","output":{"nrcvb_buy_amt":"80000","ord_psbl_cash":"80000",
+                                "nrcvb_buy_qty":"3","psbl_qty_calc_unpr":"%d"}}
+                                """.formatted(unit));
+                } else {
+                    kis.reply("""
+                            {"rt_cd":"0","output":{"pdno":"010140","ord_psbl_qty":"3"}}
+                            """);
+                }
+                accepted(7);
+                var confirmation = new LiveOrderController.Confirmation(review,true);
+                assertEquals(State.OPEN,controller.submit(request,account.id(),review.id(),confirmation).data().state());
+                assertEquals(2,validation.priceCalls);
+                assertEquals(side==Side.BUY ? 2 : 1,kis.requests.stream().filter(r->r.startsWith("GET")).count());
+                assertEquals(1,kis.requests.stream().filter(r->r.startsWith("POST")).count());
+                assertTrue(kis.requests.getLast().contains("\"ORD_UNPR\":\"16000\""));
+            }
+        }
     }
 
     private void capacity(int market, int limit) {
@@ -1102,9 +1167,9 @@ class KisOrderFlowTest {
         assertTrue(posted.contains("\"RVSE_CNCL_DVSN_CD\":\"02\""));
         assertTrue(posted.contains("\"ORGN_ODNO\":\"0000000007\""));
         dailyReceipt(row);
-        assertEquals(State.OPEN,controller.get(request,account.id(),review.id()).data().state());
+        assertEquals(State.OPEN,recoveryApi.get(request,account.id(),review.id()).data().state());
         dailyReceipt((ORIGINAL + "," + CANCELLATION).replace("KRX",venue));
-        assertEquals(State.CANCELED,controller.get(request,account.id(),review.id()).data().state());
+        assertEquals(State.CANCELED,recoveryApi.get(request,account.id(),review.id()).data().state());
     }
 
     @Test void receiptCancelNeverDispatchesDifferentRouteOrStaleRemaining() {
@@ -1125,7 +1190,7 @@ class KisOrderFlowTest {
         receiptPossible(row.replace("SOR","NXT"));
         assertThrows(IllegalStateException.class, () -> controller.submit(request,account.id(),review.id(),confirmed));
         assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST ")));
-        assertEquals(State.REJECTED,controller.get(request,account.id(),review.id()).data().state());
+        assertEquals(State.REJECTED,recoveryApi.get(request,account.id(),review.id()).data().state());
     }
 
     @Test void unrelatedBlankCountersAfterReconnectNeverHideSorOrImplyCancellation() {
@@ -1170,7 +1235,7 @@ class KisOrderFlowTest {
             kis.reply(504,"","");
             assertThrows(OutcomeUnknown.class,()->controller.submit(request,account.id(),review.id(),confirmation));
             assertTrue(kis.requests.getLast().contains("\"QTY_ALL_ORD_YN\":\"N\""));
-            assertEquals(State.UNKNOWN,controller.get(request,account.id(),review.id()).data().state());
+            assertEquals(State.UNKNOWN,recoveryApi.get(request,account.id(),review.id()).data().state());
             assertThrows(IllegalStateException.class,()->controller.submit(request,account.id(),review.id(),confirmation));
             var duplicate = new LiveOrderController.Terms(UUID.randomUUID(),DAY,terms.kind(),terms.symbol(),
                     terms.side(),1,null,null,terms.venue(),terms.originalOrderNo());
@@ -1354,7 +1419,7 @@ class KisOrderFlowTest {
         assertEquals(SellAll.Step.WAIT_FOR_CANCEL,controller.sellAllPlan(request,id,symbol).data().step());
         position(CANCELED_SOR,3,2);
         assertEquals(SellAll.Step.CHECK_REQUIRED,controller.sellAllPlan(request,id,symbol).data().step());
-        assertEquals(State.CANCELED,controller.get(request,id,first.id()).data().state());
+        assertEquals(State.CANCELED,recoveryApi.get(request,id,first.id()).data().state());
         position(CANCELED_SOR,3,3);
         price();
         kis.reply(shares(3));
@@ -1381,7 +1446,7 @@ class KisOrderFlowTest {
                 .replace("\"tot_ccld_amt\":\"0\"","\"tot_ccld_amt\":\"210000\"");
         dailyReceipt(CANCELED_SOR+","+fill);
         assertTrue(recovery.reconcile(new LiveExecutionRecovery.Target(owner,id,DAY)));
-        assertEquals(State.FILLED,controller.get(request,id,review.id()).data().state());
+        assertEquals(State.FILLED,recoveryApi.get(request,id,review.id()).data().state());
         position(CANCELED_SOR+","+fill,0,0);
         assertEquals(SellAll.Step.NO_POSITION,controller.sellAllPlan(request,id,symbol).data().step());
         assertEquals(1,kis.requests.stream().filter(r->r.contains("TTTC0013U")).count());
@@ -2062,6 +2127,11 @@ class KisOrderFlowTest {
                 {"rt_cd":"0","output":[{"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
                  "cntg_vi_hour":"093000","vi_cncl_hour":"093200","vi_cls_code":"N"}]}
                 """);
+        else kis.reply("{\"rt_cd\":\"0\",\"output\":[]}");
+        sessionReply(code, clock);
+    }
+
+    private void sessionReply(String code, Clock clock) {
         // Generate the KST book time when the shared queue actually hands off this read.
         kis.reply(() -> """
                 {"rt_cd":"0","output1":{"new_mkop_cls_code":"%s","aspr_acpt_hour":"%s"},
@@ -2108,18 +2178,17 @@ class KisOrderFlowTest {
                 kis.reply(PORTFOLIO);
                 LiveOrderController.Review review;
                 if (calls == 1) {
-                    // Calendar, price, session and portfolio can exhaust the quote age before review.
+                    // The added VI read can exhaust the quote age before the portfolio read.
                     var stale = assertThrows(IllegalStateException.class,
                             () -> controller.draft(request, account.id(), terms));
-                    assertEquals("Market unavailable", stale.getMessage());
+                    assertEquals("Stale or interrupted market", stale.getMessage());
                     assertEquals(4, kis.requests.size());
                     assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET")));
                     // Isolate submission with a previously reviewed draft. Retain the same shared budget
                     // for every controller read and the POST reservation in submit.
-                    kis.reply(PORTFOLIO);
                     var draft = actions(channels).draftForReview(new KisOrder.Revise(
                             new Key(account, terms.clientOrderId()), DAY, order.key(), new KisOrder.Limit(71000), 3));
-                    review = controller.get(request, account.id(), draft.review().id()).data().review();
+                    review = recoveryApi.get(request, account.id(), draft.review().id()).data().review();
                 } else {
                     review = controller.draft(request, account.id(), terms).data().review();
                 }
@@ -2134,9 +2203,10 @@ class KisOrderFlowTest {
                     var stale = assertThrows(IllegalStateException.class,
                             () -> controller.submit(request, account.id(), review.id(), confirmed));
                     assertEquals("Stale or interrupted market", stale.getMessage());
-                    assertEquals(6, kis.requests.size());
-                    assertTrue(kis.requests.getLast().contains("TTTC0084R"));
-                    assertBlocked(review.id());
+                    assertEquals(3, kis.requests.size());
+                    // Price, VI and session exhausted the time budget before the journal claim.
+                    assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST")));
+                    assertEquals(State.DRAFT, actions(channels).find(review.id()).state());
                 } else {
                     assertEquals(State.OPEN, controller.submit(request, account.id(), review.id(), confirmed).data().state());
                     assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST")).count());
@@ -2216,12 +2286,14 @@ class KisOrderFlowTest {
                     var stale = assertThrows(IllegalStateException.class,
                             () -> controller.submit(request, account.id(), review.id(), confirmed));
                     assertEquals("KRX_STALE", assertInstanceOf(KrxOrderMarket.ManualBlocked.class, stale).code);
-                    assertEquals(4, kis.requests.size());
-                    assertBlocked(review.id());
+                    assertEquals(3, kis.requests.size());
+                    // Price, VI and session exhausted the time budget before the journal claim.
+                    assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST")));
+                    assertEquals(State.DRAFT, journal.find(owner, review.id()).orElseThrow().state());
                 } else {
                     assertEquals(State.OPEN, controller.submit(request, account.id(), review.id(), confirmed).data().state());
                     assertTrue(kis.requests.getLast().contains("\"ORD_QTY\":\"" + quantity + "\""));
-                    assertEquals(quantity == 1 ? 4 : 6, kis.requests.stream().filter(r -> r.startsWith("GET")).count());
+                    assertEquals(quantity == 1 ? 5 : 8, kis.requests.stream().filter(r -> r.startsWith("GET")).count());
                     assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST")).count());
                 }
             }
@@ -2847,6 +2919,191 @@ class KisOrderFlowTest {
         }
     }
 
+    @Test void replacementDoesNotResendAnInterruptedPostWithoutReceipt(
+            @Autowired org.springframework.context.ApplicationContext context) {
+        var draft = service.draft(order);
+        assertTrue(journal.claim(draft, NOW));
+        var target = new LiveExecutionRecovery.Target(owner, account.id(), DAY);
+        var replacement = new JdbcLiveOrderJournal(database);
+        try (var worker = context.getAutowireCapableBeanFactory().createBean(LiveExecutionRecovery.class)) {
+            assertFalse(worker.reconcile(target));
+            assertEquals(State.SUBMITTING, replacement.find(owner, draft.id()).orElseThrow().state());
+            assertFalse(replacement.claim(draft, NOW));
+            db.update("UPDATE live_orders SET created_at=? WHERE id=?", java.sql.Timestamp.from(NOW.minusSeconds(361)), draft.id());
+            assertFalse(worker.reconcile(target));
+            var unknown = replacement.find(owner, draft.id()).orElseThrow();
+            assertEquals(State.UNKNOWN, unknown.state());
+            assertNull(unknown.brokerOrderNo());
+            assertFalse(replacement.claim(unknown.draft(), NOW));
+            assertFalse(recovery.reconcile(target));
+            assertEquals(1300000, replacement.buyLimits(owner,
+                    new MarketKey(order.symbol(), MarketKey.Venue.KRX, DAY)).dailyRemaining());
+        }
+        assertTrue(kis.requests.isEmpty());
+        assertTrue(inbox.list(owner, account).isEmpty());
+        assertEquals(0, sent);
+    }
+
+    @Test void replacementResumesFromReceiptAndLateNoticeDoesNotDuplicateRestFill(
+            @Autowired org.springframework.context.ApplicationContext context) throws Exception {
+        var draft = service.draft(order);
+        capacity(11, 10);
+        service.submit(draft.id(), order, true);
+        kis.reset();
+        var target = new LiveExecutionRecovery.Target(owner, account.id(), DAY);
+        try (var worker = context.getAutowireCapableBeanFactory().createBean(LiveExecutionRecovery.class)) {
+            kis.reply(503, "{}", "");
+            assertFalse(worker.reconcile(target));
+            assertEquals(State.OPEN, journal.find(owner, draft.id()).orElseThrow().state());
+            assertFalse(new JdbcLiveOrderJournal(database).claim(draft, NOW));
+            kis.reply(200, page("00012", 3), "D");
+            assertTrue(worker.reconcile(target));
+            kis.reply(200, page("00012", 3), "D");
+            EncryptedNoticeFixture.deliver(session(owner), fixed, notice(), "N");
+            kis.reply(200, page("00012", 10), "D");
+            assertTrue(worker.reconcile(target));
+        }
+        assertEquals(State.FILLED, journal.find(owner, draft.id()).orElseThrow().state());
+        assertEquals(List.of(10L, 3L), inbox.list(owner, account).stream().map(JdbcLiveInbox.Notice::cumulative).toList());
+        assertEquals(4, kis.requests.size());
+        assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ")));
+        assertEquals(1, sent);
+    }
+
+    @Test void twoWorkersSharingPostgresPerformOneLookupAndReleaseOnFailure(
+            @Autowired org.springframework.context.ApplicationContext context) throws Exception {
+        var draft = service.draft(order);
+        capacity(11,10);
+        service.submit(draft.id(), order, true);
+        kis.reset();
+        var target = new LiveExecutionRecovery.Target(owner,account.id(),DAY);
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var resume = new java.util.concurrent.CountDownLatch(1);
+        kis.reply(() -> {
+            entered.countDown();
+            try {
+                if (!resume.await(5, java.util.concurrent.TimeUnit.SECONDS)) return "{}";
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return "{}";
+            }
+            return page("00012",3);
+        }, "D");
+        try (var rival = context.getAutowireCapableBeanFactory().createBean(LiveExecutionRecovery.class);
+             var worker = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = worker.submit(() -> recovery.reconcile(target));
+            try {
+                assertTrue(entered.await(4, java.util.concurrent.TimeUnit.SECONDS));
+                assertFalse(rival.reconcile(target));
+            } finally {
+                resume.countDown();
+            }
+            assertTrue(first.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(1,kis.requests.size());
+            assertEquals(1,inbox.list(owner, account).size());
+            kis.reply(503,"{}","");
+            assertFalse(rival.reconcile(target));
+            kis.reply(200,page("00012",10),"D");
+            assertTrue(recovery.reconcile(target));
+        }
+        assertEquals(State.FILLED, journal.find(owner,draft.id()).orElseThrow().state());
+        assertEquals(1,sent);
+    }
+
+    @Test void staggeredSchedulesShareCadenceAndOnlyTheOwnerCanRenewOrRelease() {
+        var scope = new Scope(account, DAY);
+        var prior = new Scope(account, DAY.minusDays(1));
+        var scan = RecoveryLease.Trigger.SCAN;
+        var audit = RecoveryLease.Trigger.AUDIT;
+        try (var active = RecoveryLease.acquire(database, scope, scan);
+             var independent = RecoveryLease.acquire(database, prior, audit)) {
+            assertThrows(RecoveryLease.Busy.class, () -> RecoveryLease.acquire(database, scope, audit));
+            assertThrows(IllegalStateException.class, () -> active.check(prior));
+            independent.check(prior);
+            active.check(scope);
+        }
+        assertThrows(RecoveryLease.Busy.class, () -> RecoveryLease.acquire(database, scope, scan));
+        // A feed-connected scan may not have called REST. A full audit is still due.
+        try (var full = RecoveryLease.acquire(database, scope, audit)) { full.check(scope); }
+        assertThrows(RecoveryLease.Busy.class, () -> RecoveryLease.acquire(database, scope, audit));
+        db.update("""
+                UPDATE live_reconciliation_leases SET last_scan=now()-interval '5 seconds'
+                WHERE account_id=? AND trading_day=?
+                """, account.id(), DAY);
+        try (var next = RecoveryLease.acquire(database, scope, scan)) { next.check(scope); }
+    }
+
+    @Test void lateBrokerResponseCannotApplyOrReleaseASuccessorsLease() throws Exception {
+        var draft = service.draft(order);
+        capacity(11,10);
+        service.submit(draft.id(), order, true);
+        var scope = new Scope(account, DAY);
+        var successor = new java.util.concurrent.atomic.AtomicReference<RecoveryLease>();
+        kis.reset();
+        kis.reply(() -> {
+            db.update("""
+                    UPDATE live_reconciliation_leases SET expires_at=now()-interval '1 second'
+                    WHERE account_id=? AND trading_day=?
+                    """, account.id(), DAY);
+            successor.set(RecoveryLease.acquire(database, scope, RecoveryLease.Trigger.DIRECT));
+            return page("00012",10);
+        }, "D");
+        try (var stream = session(owner)) {
+            var failure = assertThrows(IllegalStateException.class, stream::refresh);
+            assertEquals("Reconciliation lease lost", failure.getMessage());
+        } finally {
+            try (var current = successor.get()) {
+                assertNotNull(current);
+                current.check(scope);
+            }
+        }
+        assertEquals(State.OPEN, journal.find(owner,draft.id()).orElseThrow().state());
+        assertTrue(inbox.list(owner, account).isEmpty());
+        kis.reply(200,page("00012",10),"D");
+        assertTrue(recovery.reconcile(new LiveExecutionRecovery.Target(owner,account.id(),DAY)));
+        assertEquals(1,inbox.list(owner, account).size());
+        assertEquals(1,sent);
+    }
+
+    @Test void contentionKeepsPrivateNoticeAndPreventsConcurrentManualAndAutomaticReads() throws Exception {
+        var draft = service.draft(order);
+        assertTrue(journal.claim(draft, NOW));
+        failOpenAfterReceipt(draft.id());
+        kis.reset();
+        var scope = new Scope(account, DAY);
+        try (var active = RecoveryLease.acquire(database, scope, RecoveryLease.Trigger.AUDIT);
+             var stream = session(owner)) {
+            recover(draft.id()).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ORDER_UNAVAILABLE"));
+            assertFalse(recovery.reconcile(new LiveExecutionRecovery.Target(owner, account.id(), DAY)));
+            assertThrows(RecoveryLease.Busy.class, stream::refresh);
+            assertEquals(1, stream.onNotice(notice()).missing().size());
+            assertEquals(1, noticeCount(draft.id()));
+            assertTrue(kis.requests.isEmpty());
+        }
+        kis.reply(200,page("00012",3),"D");
+        recover(draft.id()).andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("PARTIALLY_FILLED"));
+        assertEquals(1,kis.requests.size());
+        assertEquals(1,inbox.list(owner,account).size());
+        assertEquals(0,sent);
+    }
+
+    @Test void noticeForConfirmedOrderIsStoredBeforeCompetingRefreshIsDeferred() throws Exception {
+        var draft = service.draft(order);
+        capacity(11,10);
+        service.submit(draft.id(), order, true);
+        kis.reset();
+        try (var active = RecoveryLease.acquire(database, new Scope(account, DAY), RecoveryLease.Trigger.SCAN);
+             var stream = session(owner)) {
+            assertThrows(RecoveryLease.Busy.class, () -> stream.onNotice(notice()));
+            assertEquals(1, noticeCount(draft.id()));
+            assertTrue(kis.requests.isEmpty());
+        }
+        kis.reply(200,page("00012",3),"D");
+        try (var stream = session(owner)) { assertTrue(stream.refresh().complete()); }
+        assertEquals(1,inbox.list(owner,account).size());
+        assertEquals(1,sent);
+    }
+
     @Test void offlinePrivateFeedRecoversWithoutChartAndReplaysExactlyOneFillToSse() throws Exception {
         var draft = service.draft(order);
         capacity(11,10);
@@ -2903,6 +3160,81 @@ class KisOrderFlowTest {
         kis.reply(503,"{}","");
         assertFalse(recovery.reconcile(new LiveExecutionRecovery.Target(owner,account.id(),DAY)));
         assertEquals(1,sent);
+    }
+
+    @org.springframework.test.annotation.DirtiesContext
+    @Test void limitSubmitRejectsActiveFailedAndIncompleteViBeforeBrokerDispatch() throws Exception {
+        allowInstrument();
+        var member = new AccountSession(owner, true);
+        var http = new MockHttpSession();
+        http.setAttribute(AccountSession.ATTRIBUTE, member);
+        String base = "/api/accounts/" + account.id() + "/live-orders";
+        openDayAndPrice();
+        kis.reply(PORTFOLIO);
+        var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.LIMIT,
+                order.symbol(), Side.SELL, 1, 70000L, null);
+        var draft = mvc.perform(post(base + "/drafts").session(http).header("X-CSRF-TOKEN",member.csrfToken())
+                .contentType("application/json").content(json.writeValueAsBytes(terms)))
+                .andExpect(status().isOk()).andReturn();
+        var review = json.readTree(draft.getResponse().getContentAsString()).at("/data/review");
+        var id = UUID.fromString(review.path("id").asString());
+        record Scenario(int httpCode, String body, String page, String error) {}
+        for (var sample : List.of(
+                new Scenario(200, """
+                        {"rt_cd":"0","output":[{"mksc_shrn_iscd":"0001A0","bsop_date":"20261224",
+                        "cntg_vi_hour":"093000","vi_cncl_hour":"000000","vi_cls_code":"Y"}]}
+                        """, "", "VI_ACTIVE"),
+                new Scenario(503, "{}", "", "VI_UNCONFIRMED"),
+                new Scenario(200, "{\"rt_cd\":\"0\",\"output\":[]}", "M", "VI_UNCONFIRMED"),
+                new Scenario(200, "{\"rt_cd\":\"1\",\"output\":[]}", "", "VI_UNCONFIRMED"))) {
+            price();
+            kis.reply(sample.httpCode(), sample.body(), sample.page());
+            mvc.perform(post(base + "/" + id + "/submit").session(http).header("X-CSRF-TOKEN",member.csrfToken())
+                    .contentType("application/json").content("{\"review\":" + review + ",\"confirmed\":true}"))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(sample.error()));
+            assertEquals(State.DRAFT, journal.find(owner,id).orElseThrow().state());
+            assertTrue(kis.requests.getLast().contains("FHPST01390000"));
+            assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST")));
+        }
+    }
+
+    @org.springframework.test.annotation.DirtiesContext
+    @Test void drainDuringBrokerResponsePersistsReceiptAndBlocksNextSubmit(
+            @Autowired org.springframework.context.ApplicationContext context) throws Exception {
+        allowInstrument();
+        var member = new AccountSession(owner, true);
+        var http = new MockHttpSession();
+        http.setAttribute(AccountSession.ATTRIBUTE, member);
+        String base = "/api/accounts/" + account.id() + "/live-orders";
+        openDayAndPrice();
+        kis.reply(PORTFOLIO);
+        var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.LIMIT,
+                order.symbol(), Side.SELL, 1, 70000L, null);
+        var draft = mvc.perform(post(base + "/drafts").session(http).header("X-CSRF-TOKEN", member.csrfToken())
+                .contentType("application/json").content(json.writeValueAsBytes(terms)))
+                .andExpect(status().isOk()).andReturn();
+        var review = json.readTree(draft.getResponse().getContentAsString()).at("/data/review");
+        var id = UUID.fromString(review.path("id").asString());
+        var submit = post(base + "/" + id + "/submit").session(http).header("X-CSRF-TOKEN", member.csrfToken())
+                .contentType("application/json").content("{\"review\":" + review + ",\"confirmed\":true}");
+        quote("20");
+        sellingPower();
+        kis.reply(() -> {
+            AvailabilityChangeEvent.publish(context, ReadinessState.REFUSING_TRAFFIC);
+            return """
+                    {"rt_cd":"0","msg_cd":"OK","output":{"KRX_FWDG_ORD_ORGNO":"00012","ODNO":"0000000007"}}
+                    """;
+        });
+        try {
+            mvc.perform(submit).andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("OPEN"));
+            assertEquals("0000000007", journal.find(owner, id).orElseThrow().brokerOrderNo());
+            mvc.perform(submit).andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("ORDER_DRAINING"));
+            mvc.perform(get(base + "/" + id).session(http)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.state").value("OPEN"));
+            assertEquals(1, kis.requests.stream().filter(r -> r.contains("TTTC0011U")).count());
+        } finally {
+            AvailabilityChangeEvent.publish(context, ReadinessState.ACCEPTING_TRAFFIC);
+        }
     }
 
     @org.springframework.test.annotation.DirtiesContext
@@ -3010,7 +3342,8 @@ class KisOrderFlowTest {
             request.removeHeader("X-Order-Venue");
             assertTrue(kis.requests.isEmpty());
 
-            quote("20", false, clock);
+            price();
+            sessionReply("20", clock);
             if (side == Side.BUY) {
                 for (int unit : new int[]{90000,70000}) {
                     kis.reply("""
@@ -3054,7 +3387,7 @@ class KisOrderFlowTest {
                 kis.reply(200, row, "D");
                 assertTrue(session.refresh().complete());
             }
-            var result = controller.get(request, account.id(), review.id()).data();
+            var result = recoveryApi.get(request, account.id(), review.id()).data();
             assertEquals(LiveOrderController.Route.NXT, result.review().terms().venue());
             assertEquals(State.FILLED, result.state());
             assertEquals(1, inbox.list(owner, account).size());

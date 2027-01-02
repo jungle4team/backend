@@ -1,6 +1,6 @@
 # KRX·NXT 실전 주문과 개인 체결 알림 연동
 
-이 문서의 경로는 로그인·필수 동의가 완료된 로컬 실전 연동 환경에서 사용한다. `prod`, `demo`, `mock-orders`에서는 실전 주문과 개인 SSE 경로가 비활성화된다. [활성화 조건](after27-integration.md)과 [시세 구독 규격](market-websocket.md)을 함께 확인한다. 아래 예시 값은 모두 테스트용이다.
+이 문서의 경로는 로그인·필수 동의가 완료된 로컬 및 [운영 환경](production-runtime.md)에서 사용한다. 운영에서는 실전 전송을 꺼도 기존 주문 상세·복구와 개인 SSE를 제공한다. [활성화 조건](after27-integration.md)과 [시세 구독 규격](market-websocket.md)을 함께 확인한다. 아래 예시 값은 모두 테스트용이다.
 
 검색·관심종목·차트·음성·계좌 연동 순서와 실전 화면의 예시 데이터 제거 기준은 [프론트 실전 연동 명세](frontend-integration.md)를 따른다.
 
@@ -104,6 +104,8 @@
 
 ## SSE와 재연결
 
+운영 연결은 기본 30분, 로컬은 기본 5분 후 종료된다. 운영에서는 `LIVE_NOTIFICATIONS_STREAM_TIMEOUT_MS`로 양수 밀리초를 지정한다. 알림이 없을 때 약 15초마다 보내는 `keepalive` 주석은 프록시 유휴 종료를 예방하며 전체 연결 제한과 알림 ID는 바꾸지 않는다. 연결 제한에 도달해도 같은 계좌의 마지막 ID부터 이어 받는다.
+
 1. `GET /live-notifications`로 최근 100건을 읽는다. `data`는 최신순 배열이다. 이전 페이지는 `?before={최소 id}`로 받는다.
 2. `GET /live-notifications/stream?after={최대 id}`에 EventSource를 연결하고 `live-notification` 이벤트를 구독한다. 최초 목록이 비면 0을 쓴다. 연결이 잠시 끊기면 브라우저가 보낸 `Last-Event-ID`가 쿼리보다 우선한다. 새 객체를 만들 때는 해당 계좌에서 처리한 마지막 ID를 쓴다.
 3. 아래 이벤트의 `data`는 알림 객체 하나다. REST 응답의 `data` 래퍼가 없다. 계좌별로 SSE ID를 중복 제거하고 `orderId`로 주문 상세를 다시 읽는다. 동시 요청이 있다면 완료 후 최신 상태를 한 번 더 확인한다. 늦게 도착한 응답으로 완료 상태를 되돌리지 않는다.
@@ -123,6 +125,7 @@ data: {"id":42,"orderId":"6c958edf-c5c2-4b20-a7fb-4279aaae9c08","symbol":"005930
 | 결과 | 화면 처리 |
 | --- | --- |
 | `DRAFT` | 검토 단계. 조건을 바꾸면 새 초안을 요청한다. |
+| 503 `ORDER_DRAINING` | 새 초안·제출 중단. 재접속 후 주문 상세를 조회하고 자동 재제출하지 않는다. |
 | `SUBMITTING`, `UNKNOWN`, 409 `OUTCOME_UNKNOWN`, 전송 중 연결 유실 | 재전송을 막고 기존 주문 ID로 조회한다. 대조 결과의 `manualReviewRequired`가 true면 별도 확인이 필요하다. |
 | `OPEN`, `PARTIALLY_FILLED` | 접수·부분 체결로 표시한다. 재연결 시 미완료 주문을 다시 읽는다. |
 | `FILLED`, `CANCELED`, `REJECTED` | 해당 주문의 최종 상태를 반영한다. 취소와 접수는 별도 SSE 이벤트가 보장되지 않는다. |

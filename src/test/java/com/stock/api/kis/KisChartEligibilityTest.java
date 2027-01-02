@@ -1,8 +1,9 @@
 package com.stock.api.kis;
 
+import com.stock.api.market.stream.LiveMarketHealth;
 import com.stock.api.auth.AccountMarketHandshake.Member;
 import com.stock.api.auth.AccountSession;
-import com.stock.api.kis.KisChartSubscription.BookState;
+import com.stock.api.market.stream.ChartSubscription.BookState;
 import com.stock.api.market.candle.JdbcCandleStore;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.stream.MarketDataProvider;

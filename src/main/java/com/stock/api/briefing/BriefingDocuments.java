@@ -39,8 +39,12 @@ class BriefingDocuments {
             FROM ai.briefing_documents_v1
             """;
 
-    /** 조건이 없는 값은 null이다. */
-    record Criteria(String documentType, LocalDate from, LocalDate to) {}
+    /**
+     * 조건이 없는 값은 null이다. scopeSymbols(보유·관심)와 sectorSymbols(업종)는 각각 symbols와 하나 이상 겹쳐야 하며,
+     * 빈 목록이면 맞는 문서가 없다.
+     */
+    record Criteria(String documentType, LocalDate from, LocalDate to, List<String> scopeSymbols,
+                    List<String> sectorSymbols) {}
 
     /** 앞 페이지 마지막 행의 정렬 값. 시각이 없는 행은 publishedAt이 null이다. */
     record Position(LocalDate publishedDate, OffsetDateTime publishedAt, String id) {}
@@ -53,15 +57,15 @@ class BriefingDocuments {
         }
     }
 
-    /** 한 페이지의 행과 조건에 맞는 전체 건수. */
-    record Page(List<Row> rows, long total) {}
+    /** 한 페이지의 행, 조건에 맞는 전체 건수, 조건과 무관하게 View 전체에 나오는 종목코드. */
+    record Page(List<Row> rows, long total, List<String> symbols) {}
 
     private final NamedParameterJdbcTemplate jdbc;
     private final TransactionTemplate snapshot;
 
     BriefingDocuments(NamedParameterJdbcTemplate jdbc, PlatformTransactionManager transactions) {
         this.jdbc = jdbc;
-        // 목록과 건수를 읽는 사이에 AI가 문서를 바꿔도 두 값이 같은 시점의 자료를 보게 한다.
+        // 목록, 건수, 종목코드를 읽는 사이에 AI가 문서를 바꿔도 모두 같은 시점의 자료를 보게 한다.
         snapshot = new TransactionTemplate(transactions);
         snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         snapshot.setReadOnly(true);
@@ -79,9 +83,20 @@ class BriefingDocuments {
                 + ", published_at " + direction + " NULLS LAST"
                 + ", " + ID + " " + direction
                 + " LIMIT :limit";
-        return read(() -> snapshot.execute(status -> new Page(
-                jdbc.query(sql, params, BriefingDocuments::row),
-                jdbc.queryForObject(count, params, Long.class))));
+        String symbols = """
+                SELECT DISTINCT symbol FROM ai.briefing_documents_v1 CROSS JOIN LATERAL unnest(symbols) AS symbol
+                WHERE symbol IS NOT NULL
+                """;
+        return read(() -> snapshot.execute(status -> {
+            if (criteria.sectorSymbols() != null) {
+                // 값을 보지 않고 만든 계획을 재사용하면 업종의 = ANY가 배열을 하나씩 훑어 몇 배 느려진다.
+                jdbc.getJdbcOperations().execute("SET LOCAL plan_cache_mode = force_custom_plan");
+            }
+            return new Page(
+                    jdbc.query(sql, params, BriefingDocuments::row),
+                    jdbc.queryForObject(count, params, Long.class),
+                    jdbc.queryForList(symbols, params, String.class));
+        }));
     }
 
     Optional<Row> find(String source, String documentId, int version) {
@@ -106,6 +121,21 @@ class BriefingDocuments {
         if (criteria.to() != null) {
             where.append(" AND published_date <= :to");
             params.addValue("to", criteria.to());
+        }
+        // 둘 다 겹침 조건이라 여러 종목에 걸린 문서도 한 번만 나온다. 드라이버가 String[]을 varchar[]로 보내 형변환이 필요하다.
+        if (criteria.scopeSymbols() != null) {
+            // 보유·관심은 종목이 적다. symbols에 GIN 색인이 생기면 이 형태가 색인을 쓴다.
+            where.append(" AND symbols && CAST(:scopeSymbols AS text[])");
+            params.addValue("scopeSymbols", criteria.scopeSymbols().toArray(String[]::new));
+        }
+        if (criteria.sectorSymbols() != null) {
+            // 한 업종은 수백 종목이라 &&는 문서마다 모든 조합을 비교한다. 업종만 고르면 해시로 찾는 = ANY를 쓴다.
+            // 보유·관심이 함께 있으면 그 조건이 문서를 먼저 줄이고, &&를 써야 여러 프로세스가 나눠 훑는다.
+            where.append(criteria.scopeSymbols() == null
+                    ? " AND EXISTS (SELECT 1 FROM unnest(symbols) AS code"
+                            + " WHERE code = ANY(CAST(:sectorSymbols AS text[])))"
+                    : " AND symbols && CAST(:sectorSymbols AS text[])");
+            params.addValue("sectorSymbols", criteria.sectorSymbols().toArray(String[]::new));
         }
         return where.toString();
     }

@@ -1,5 +1,7 @@
 spring:
   config:
+    activate:
+      on-profile: "local & !prod"
     import: "optional:file:./.env[.properties]"
 
 server:
@@ -15,6 +17,10 @@ kis:
 asset:
   snapshot:
     enabled: ${ASSET_SNAPSHOT_ENABLED:false}
+trade:
+  history:
+    enabled: ${TRADE_HISTORY_ENABLED:false}
+    backfill-days: ${TRADE_HISTORY_BACKFILL_DAYS:366}
 springdoc:
   api-docs:
     enabled: true

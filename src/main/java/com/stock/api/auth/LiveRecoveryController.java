@@ -15,17 +15,14 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import tools.jackson.databind.ObjectMapper;
 
 /** The caller can request a lookup, never supply broker identifiers, a decision or quantities. */
 @RestController
-@Profile("local & !prod & !demo & !mock-orders")
-@ConditionalOnProperty(name = "orders.live.enabled", havingValue = "true")
+@LiveMonitoring
 @RequestMapping("/api/accounts/{accountId}/live-orders")
 public final class LiveRecoveryController {
     public record Result(State state, boolean manualReviewRequired, ReviewReason reason) {}
@@ -50,6 +47,22 @@ public final class LiveRecoveryController {
         this.events = events;
         this.database = database;
         journal = new JdbcLiveActions(database);
+    }
+
+    @GetMapping("/{id}")
+    ApiResponse<LiveOrderController.Status> get(HttpServletRequest request, @PathVariable long accountId,
+                                                 @PathVariable UUID id) {
+        var member = (AccountSession) request.getAttribute(AccountSession.ATTRIBUTE);
+        var session = request.getSession(false);
+        if (member == null || !member.consented() || session == null
+                || session.getAttribute(AccountSession.ATTRIBUTE) != member) throw new SecurityException();
+        long user = member.userId();
+        accounts.requireOwnedAccount(user, accountId);
+        var receipt = new KisReceiptCancels(database, reads, server).find(user, accountId, id, true);
+        if (receipt.isPresent()) return new ApiResponse<>(receipt.get());
+        var entry = journal.find(user, id).orElseThrow(SecurityException::new);
+        if (!new BrokerAccount(accountId).equals(entry.command().key().account())) throw new SecurityException();
+        return LiveOrderController.response(KisLiveActions.view(entry));
     }
 
     @PostMapping("/{id}/recover")
@@ -85,13 +98,14 @@ public final class LiveRecoveryController {
             throw new IllegalStateException();
 
         var scope = new Scope(account, entry.command().tradingDay());
-        try (var session = new KisExecutionSession(login.userId(), scope, accounts, vault, reads, json, events, database)) {
+        try (var lease = RecoveryLease.acquire(database, scope, RecoveryLease.Trigger.DIRECT);
+             var session = new KisExecutionSession(login.userId(), scope, accounts, vault, reads, json, events, database)) {
             var target = entry;
-            if (entry.state() == State.UNKNOWN && entry.reference() == null) {
+            if (entry.state() == State.UNKNOWN && entry.reference() == null && server.channels() != null) {
                 var receipt = server.channels().acceptedCashReceipt(login.userId(), entry.command());
                 if (receipt.isPresent()) target = journal.restoreReceipt(entry, receipt.get(), checkSession);
             }
-            var review = session.review(target, checkSession);
+            var review = session.review(lease, target, checkSession);
             return new ApiResponse<>(new Result(review.state(), !review.state().confirmed(), review.reason()));
         } catch (IOException failure) {
             throw new IllegalStateException();

@@ -1,11 +1,73 @@
 spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 45s
   datasource:
+    hikari:
+      connection-timeout: 3000
     url: ${DB_URL}
     username: ${DB_USER}
     password: ${DB_PASSWORD}
 
 server:
+  shutdown: graceful
+  forward-headers-strategy: native
+  tomcat:
+    servlet:
+      redirect-context-root: false
+    remoteip:
+      # Public ALB subnets in jay-load. Use IP targets so Tomcat sees the ALB peer.
+      internal-proxies: ${ALB_PROXY_CIDRS:10.64.0.0/20,10.64.16.0/20,10.64.32.0/20}
+      protocol-header: X-Forwarded-Proto
+      port-header: X-Forwarded-Port
+      host-header: Host
   servlet:
     session:
       cookie:
         secure: true
+
+---
+spring:
+  config:
+    activate:
+      on-profile: "prod & google & !local & !demo & !mock-orders & !order-mock"
+kis:
+  token:
+    refresh:
+      enabled: ${KIS_TOKEN_REFRESH_ENABLED:true}
+  websocket-uri: ${KIS_WEBSOCKET_URI:}
+  websocket-ca-file: ${KIS_WEBSOCKET_CA_FILE:}
+  keys-file: ${KIS_KEYS_FILE:}
+trading:
+  broker: ${TRADING_BROKER:kis}
+asset:
+  snapshot:
+    enabled: ${ASSET_SNAPSHOT_ENABLED:false}
+market:
+  krx:
+    calendar-file: ${KRX_CALENDAR_FILE:}
+  provider: ${MARKET_PROVIDER:kiwoom}
+  server:
+    sharing-enabled: ${MARKET_SERVER_SHARING_ENABLED:false}
+    app-key: ${MARKET_SERVER_APP_KEY:}
+    app-secret: ${MARKET_SERVER_APP_SECRET:}
+  collector:
+    enabled: ${MARKET_COLLECTOR_ENABLED:false}
+    tls:
+      enabled: ${MARKET_COLLECTOR_TLS_ENABLED:false}
+      address: ${MARKET_COLLECTOR_TLS_ADDRESS:127.0.0.1}
+      port: ${MARKET_COLLECTOR_TLS_PORT:8443}
+      key-store: ${MARKET_COLLECTOR_TLS_KEY_STORE:}
+      password: ${MARKET_COLLECTOR_TLS_PASSWORD:}
+    timeout-ms: ${MARKET_COLLECTOR_TIMEOUT_MS:10000}
+    key-sha256: ${MARKET_COLLECTOR_KEY_SHA256:}
+  websocket:
+    enabled: ${MARKET_WEBSOCKET_ENABLED:true}
+    ping-seconds: ${MARKET_WEBSOCKET_PING_SECONDS:30}
+  executions:
+    enabled: ${MARKET_EXECUTIONS_ENABLED:true}
+live:
+  notifications:
+    stream-timeout-ms: ${LIVE_NOTIFICATIONS_STREAM_TIMEOUT_MS:1800000}
+orders:
+  live:
+    enabled: ${ORDERS_LIVE_ENABLED:false}

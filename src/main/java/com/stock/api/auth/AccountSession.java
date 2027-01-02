@@ -1,12 +1,14 @@
 package com.stock.api.auth;
 
+import jakarta.servlet.http.HttpSessionBindingEvent;
+import jakarta.servlet.http.HttpSessionBindingListener;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.time.Duration;
 import java.util.function.LongSupplier;
 
 /** 로그인 처리에서 검증된 회원과 필수 동의 상태로만 생성한다. 요청 본문으로 받지 않는다. */
-public final class AccountSession {
+public final class AccountSession implements HttpSessionBindingListener {
     public static final String ATTRIBUTE = "authenticatedAccountSession";
     private final long userId;
     private final boolean consented;
@@ -14,6 +16,7 @@ public final class AccountSession {
 
     private static final long ORDER_IDLE = Duration.ofMinutes(30).toNanos();
     private final LongSupplier ticker;
+    private final MemberSessions sessions;
     private long lastInteraction;
     private boolean orderLock;
 
@@ -22,6 +25,15 @@ public final class AccountSession {
     }
 
     AccountSession(long userId, boolean consented, LongSupplier ticker) {
+        this(userId, consented, ticker, null);
+    }
+
+    AccountSession(long userId, boolean consented, MemberSessions sessions) {
+        this(userId, consented, System::nanoTime, sessions);
+    }
+
+    private AccountSession(long userId, boolean consented, LongSupplier ticker, MemberSessions sessions) {
+        this.sessions = sessions;
         this.ticker = ticker;
         lastInteraction = ticker.getAsLong();
         if (userId <= 0) throw new IllegalArgumentException();
@@ -47,6 +59,14 @@ public final class AccountSession {
         long elapsed = now - lastInteraction;
         if (elapsed < 0 || elapsed >= ORDER_IDLE) orderLock = true;
         return orderLock;
+    }
+
+    @Override public void valueBound(HttpSessionBindingEvent event) {
+        if (sessions != null) sessions.added(userId, event.getSession());
+    }
+
+    @Override public void valueUnbound(HttpSessionBindingEvent event) {
+        if (sessions != null) sessions.removed(userId, event.getSession());
     }
 
     public long userId() { return userId; }

@@ -159,11 +159,12 @@ final class JdbcExecutionLedger {
     }
 
     // A later lookup supersedes an earlier response, even across JVMs. The broker call is outside both transactions.
-    long beginRecovery(Entry entry) {
+    long beginRecovery(Entry entry, Runnable checkLease) {
         if (!scope.account().equals(entry.command().key().account()) || !scope.day().equals(entry.command().tradingDay())
                 || entry.state() != State.UNKNOWN && entry.state() != State.SUBMITTING)
             throw new IllegalStateException("Invalid recovery scope");
         return tx.execute(status -> {
+            checkLease.run();
             if (!entry.equals(lockRecovery(entry))) throw new IllegalStateException("Order changed");
             return db.queryForObject("""
                     INSERT INTO live_order_events(order_id,event_type) VALUES (?, 'RECOVERY_STARTED') RETURNING id
@@ -184,8 +185,9 @@ final class JdbcExecutionLedger {
         return journal.find(entry.userId(), entry.id()).orElseThrow();
     }
 
-    Review recover(Entry entry, long token, Map<Id, Snapshot> rows, Runnable authorize) {
+    Review recover(Entry entry, long token, Map<Id, Snapshot> rows, Runnable authorize, Runnable checkLease) {
         return tx.execute(status -> {
+            checkLease.run();
             var current = lockRecovery(entry);
             authorize.run();
             if (current.state().confirmed()) return new Review(current.state(), null);
@@ -278,8 +280,10 @@ final class JdbcExecutionLedger {
         return true;
     }
 
-    Report reconcile(Map<Id, Snapshot> rows) {
+    Report reconcile(Map<Id, Snapshot> rows, Runnable checkLease) {
         return tx.execute(status -> {
+            // Fence the write in the same transaction, even after a pause following the HTTP response.
+            checkLease.run();
             // Lock before reading the latest snapshot. A second worker must see the first worker's commit.
             var mapped = db.query(MAPPINGS + " ORDER BY id FOR UPDATE", this::mapping, scope.account().id(), scope.day());
             var missing = new HashSet<Id>();

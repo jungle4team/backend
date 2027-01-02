@@ -15,7 +15,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** The HTS ID and credentials must come from the authenticated real account that owns this private socket. */
 @Component
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 @ConditionalOnProperty(name = "market.executions.enabled", havingValue = "true")
 record KisExecutionAttachment(KisAccountResolver resolver, KisVault vault, KisAuthenticatedClient client,
                               ObjectMapper json, ApplicationEventPublisher events, DataSource database)

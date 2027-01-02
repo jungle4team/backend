@@ -1,6 +1,6 @@
 # 실전 주문 접수 응답 복구
 
-실전 주문과 같은 local 활성화 조건에서 로그인 세션, 필수 동의, X-CSRF-TOKEN을 확인한다. 서버가 계좌와 주문의 소유자를 검사한다. 주문 잠금 중에도 기존 주문을 대조할 수 있다.
+실전 주문이 켜진 로컬과 전송 설정에 관계없는 [운영 프로필](production-runtime.md)에서 로그인 세션, 필수 동의, X-CSRF-TOKEN을 확인한다. 서버가 계좌와 주문의 소유자를 검사한다. 주문 잠금 중에도 기존 주문을 대조할 수 있다.
 
 `POST /api/accounts/{accountId}/live-orders/{id}/recover`에 본문 없이 요청한다. id는 초안 ID다. 응답의 `data.state`는 저장된 상태이고 `data.manualReviewRequired`는 독립적인 대조가 더 필요한지 나타낸다. 일반 조회는 기존 GET 경로를 사용한다.
 

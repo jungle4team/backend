@@ -91,11 +91,11 @@ public record KisTradeProfit(LocalDate day, String symbol, List<Row> rows, Total
         return value.isMissingNode() || value.isNull() || value.isString() && value.asString().isBlank();
     }
 
-    private static Long optional(JsonNode row, String field) {
+    static Long optional(JsonNode row, String field) {
         return missing(row, field) ? null : amount(row, field);
     }
 
-    private static Long signed(JsonNode row, String field) {
+    static Long signed(JsonNode row, String field) {
         return missing(row, field) ? null : integer(row, field, true);
     }
 

@@ -1,5 +1,6 @@
 package com.stock.api.account;
 
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.auth.AccountSession;
 import com.stock.api.common.response.ApiResponse;
 import com.stock.api.kis.*;
@@ -14,7 +15,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
 @RestController
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 class OrderCapacityController {
     record OrderCapacityResponse(long accountId, String environment, Instant fetchedAt, String symbol,
                                  Long limitPriceKrw, BigDecimal buyableAmountKrw,

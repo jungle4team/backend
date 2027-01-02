@@ -73,8 +73,9 @@ public class MockKisConfig {
         public void reply(int status, String body, String continuation) {
             replies.add(new Reply(status, () -> body, continuation));
         }
-        public void reply(Supplier<String> body) {
-            replies.add(new Reply(200, body, ""));
+        public void reply(Supplier<String> body) { reply(body, ""); }
+        public void reply(Supplier<String> body, String continuation) {
+            replies.add(new Reply(200, body, continuation));
         }
         public KisOrderChannels channels(com.stock.api.auth.KisAccountResolver resolver, KisVault vault,
                                          KisTokenProvider tokens, ObjectMapper json, java.time.Clock clock) {

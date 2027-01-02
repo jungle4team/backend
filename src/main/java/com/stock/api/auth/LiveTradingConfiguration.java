@@ -1,5 +1,6 @@
 package com.stock.api.auth;
 
+import com.stock.api.common.config.ServiceTraffic;
 import com.stock.api.kis.ExecutionFeedStatus;
 import com.stock.api.kis.KisOrderChannels;
 import com.stock.api.kis.KisTokenProvider;
@@ -12,15 +13,14 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 @Configuration(proxyBeanMethods = false)
-@Profile("local & !prod & !demo & !mock-orders")
-@ConditionalOnProperty(name = "orders.live.enabled", havingValue = "true")
+@LiveMonitoring
 @EnableConfigurationProperties(LiveTradingConfiguration.Settings.class)
 class LiveTradingConfiguration {
     @ConfigurationProperties("orders.live")
@@ -42,6 +42,7 @@ class LiveTradingConfiguration {
     }
 
     @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(name = "orders.live.enabled", havingValue = "true")
     @ConditionalOnMissingBean(KisOrderChannels.class)
     KisOrderChannels liveOrderChannels(KisAccountResolver accounts, KisVault vault, KisTokenProvider tokens,
                                        ObjectMapper json, Settings settings) {
@@ -50,8 +51,12 @@ class LiveTradingConfiguration {
 
     @Bean
     @ConditionalOnMissingBean(LiveOrderController.Server.class)
-    LiveOrderController.Server liveOrderServer(JdbcTemplate db, KisOrderChannels channels, Settings settings) {
+    LiveOrderController.Server liveOrderServer(JdbcTemplate db, Optional<KisOrderChannels> channels,
+                                                Settings settings, ServiceTraffic traffic,
+                                                @Value("${market.provider:kis}") String provider) {
         var clock = Clock.systemUTC();
-        return new LiveOrderController.Server(new LiveTradingRules(db, clock), clock, settings.maxAge(), channels);
+        var rules = new LiveTradingRules(db,clock,"kiwoom".equalsIgnoreCase(provider));
+        return new LiveOrderController.Server(rules,clock,settings.maxAge(),channels.orElse(null),
+                traffic::accepting);
     }
 }

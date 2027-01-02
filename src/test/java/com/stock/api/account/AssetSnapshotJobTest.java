@@ -10,6 +10,8 @@ import com.stock.api.kis.KisServerQuotes;
 import com.stock.api.kis.MockKisConfig;
 import com.stock.api.market.quote.KisQuotes.Endpoint;
 import com.stock.api.market.quote.KrxSessions;
+import com.stock.api.market.kiwoom.LiveFeedFixture;
+import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
@@ -103,6 +105,29 @@ class AssetSnapshotJobTest {
         return new Balance(at.instant(), new BigDecimal("23"), new BigDecimal("-4"),
                 new BigDecimal("76"), new BigDecimal("73"), new BigDecimal("100.2500"),
                 new BigDecimal(mismatch ? "81" : "80"), new BigDecimal("-20.25"), List.of(holding));
+    }
+
+    @Test @org.springframework.transaction.annotation.Transactional
+    void afterCollectorShutdownUsesOnlyPersistedLiveDayAndOnePersonalBalance(
+            @Autowired TransactionTemplate tx) throws Exception {
+        var feed = new LiveFeedFixture(db,tx,json);
+        day = LiveFeedFixture.KEY.tradingDay();
+        clock = Clock.offset(LiveFeedFixture.CLOCK,Duration.ofHours(5).plusMinutes(35));
+        var restart = new AssetSnapshotJob(LiveFeedFixture.HOURS,feed.restarted(clock),accounts,balances,store);
+        feed.backfill();
+        restart.capture(clock);
+        verifyNoInteractions(reads);
+        feed.tail(true,false,false,0,"3");
+        feed.disconnect();
+        var nextDay = Clock.offset(clock,Duration.ofDays(1));
+        assertNull(feed.restarted(nextDay).krxCalendar(nextDay).openDay());
+        var after = new AssetSnapshotJob(LiveFeedFixture.HOURS,feed.restarted(clock),accounts,balances,store);
+        when(reads.executeRead(user,account,BALANCE)).thenReturn(balance(clock,false));
+        after.capture(clock);
+        after.capture(Clock.offset(clock,Duration.ofMinutes(5)));
+        verify(reads).executeRead(user,account,BALANCE);
+        verifyNoInteractions(serverQuotes);
+        assertTrue(store.capturedAccounts(day).contains(account));
     }
 
     @Test void savesSourceAmountsOnceAndKeepsFirstObservationOnConflict() {

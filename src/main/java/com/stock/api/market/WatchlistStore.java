@@ -9,7 +9,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 @Profile("!demo & (google | (local & !prod))")
-class WatchlistStore {
+public class WatchlistStore {
     record WatchlistItem(long stockId, String symbol, String name, String market, String stockType,
                          String currency, boolean active, Instant addedAt) {}
 
@@ -20,15 +20,24 @@ class WatchlistStore {
     }
 
     List<WatchlistItem> list(long userId) {
+        return list(userId, 0, Integer.MAX_VALUE);
+    }
+
+    List<WatchlistItem> list(long userId, int offset, int limit) {
         return db.query("""
                 SELECT w.stock_id, s.symbol, s.name, s.market, s.stock_type, s.currency, s.is_active, w.added_at
                 FROM watchlists w JOIN stocks s ON s.id = w.stock_id
                 WHERE w.user_id = ?
-                ORDER BY w.added_at DESC, w.stock_id DESC
+                ORDER BY w.added_at DESC, w.stock_id DESC LIMIT ? OFFSET ?
                 """, (rs, row) -> new WatchlistItem(rs.getLong("stock_id"), rs.getString("symbol"),
                 rs.getString("name"), rs.getString("market"), rs.getString("stock_type"),
                 rs.getString("currency"), rs.getBoolean("is_active"), rs.getTimestamp("added_at").toInstant()),
-                userId);
+                userId, limit, offset);
+    }
+
+    /** 종목코드만 필요한 다른 모듈용. 상장폐지된 관심종목의 코드도 담는다. */
+    public List<String> symbols(long userId) {
+        return list(userId).stream().map(WatchlistItem::symbol).distinct().toList();
     }
 
     @Transactional

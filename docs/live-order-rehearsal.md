@@ -24,7 +24,7 @@
 
 ## 주문별 정산 조회
 
-`GET /api/accounts/{accountId}/live-orders/{id}/settlement`는 로그인한 회원의 연결 계좌와 서버 주문 UUID로 조회한다. `local` 전용이며 `prod`, `demo`, `mock-orders`에서는 꺼진다. 요청할 때 일별 체결과 매매손익을 대조한다. 주기적 호출이나 자동 재조회 예약은 없다.
+`GET /api/accounts/{accountId}/live-orders/{id}/settlement`는 로그인한 회원의 연결 계좌와 서버 주문 UUID로 조회한다. 로컬과 [운영 프로필](production-runtime.md)에서 제공한다. 요청할 때 일별 체결과 매매손익을 대조한다. 주기적 호출이나 자동 재조회 예약은 없다.
 
 | `data.status` | 화면 처리 |
 | --- | --- |

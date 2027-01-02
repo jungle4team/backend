@@ -17,7 +17,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 
 /** Opt-in, owner-only HTS sockets. They never acquire a chart lease or borrow the quote server's key. */
 @Component
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 @ConditionalOnProperty(name = "market.executions.enabled", havingValue = "true")
 final class KisPrivateExecutions implements ExecutionFeedStatus, ExecutionSubscriptions, AutoCloseable {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(KisPrivateExecutions.class);
@@ -26,19 +26,19 @@ final class KisPrivateExecutions implements ExecutionFeedStatus, ExecutionSubscr
     private final KisMarketClient client;
     private final KisMarketAttachment executions;
     private final ApplicationEventPublisher events;
-    private final KisServerQuotes quotes;
+    private final KisKeyReservations reservations;
     private final Map<Long, Watch> watches = new HashMap<>();
     private boolean closed;
 
     KisPrivateExecutions(KisAccountResolver accounts, KisVault vault, KisMarketClient client,
                          KisMarketAttachment executions, ApplicationEventPublisher events,
-                         KisServerQuotes quotes) {
+                         KisKeyReservations reservations) {
         this.accounts = accounts;
         this.vault = vault;
         this.client = client;
         this.executions = executions;
         this.events = events;
-        this.quotes = quotes;
+        this.reservations = reservations;
     }
 
     @Override public boolean connected(long userId, long accountId) {
@@ -172,7 +172,7 @@ final class KisPrivateExecutions implements ExecutionFeedStatus, ExecutionSubscr
                             && Arrays.equals(owner.sealed().fingerprint(), current.sealed().fingerprint())) return;
                     closeConnection();
                     var input = vault.open(current.owner(), current.sealed());
-                    if (!KisCredentials.REAL.equals(input.environment()) || quotes.reserved(input.appKey())) {
+                    if (!KisCredentials.REAL.equals(input.environment()) || reservations.reserved(input.appKey())) {
                         log.warn("KIS private WS stage=ACCOUNT_POLICY");
                         return;
                     }

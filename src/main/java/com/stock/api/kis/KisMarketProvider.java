@@ -4,7 +4,7 @@ import com.stock.api.market.candle.CandleStore;
 import com.stock.api.market.candle.CandleTimeline;
 import com.stock.api.market.candle.MinuteCandle;
 import com.stock.api.market.model.*;
-import com.stock.api.kis.LiveMarketHealth.ManualStatus;
+import com.stock.api.market.stream.LiveMarketHealth.ManualStatus;
 import com.stock.api.market.recovery.MarketRecovery;
 import com.stock.api.market.recovery.MarketRecovery.*;
 import com.stock.api.market.stream.*;
@@ -86,6 +86,22 @@ public final class KisMarketProvider implements MarketDataProvider {
     @Override public Source source() { return Source.LIVE; }
     @Override public Clock clock() { return clock; }
     long accountId() { return accountId; }
+
+    private java.time.Instant lastTradeAt, lastBookAt;
+
+    synchronized MarketFeedHealth.Snapshot marketSnapshot() {
+        if (slots.isEmpty()) return new MarketFeedHealth.Snapshot(MarketFeedHealth.State.IDLE);
+        if (closed || active == null || active.socket == null)
+            return new MarketFeedHealth.Snapshot(MarketFeedHealth.State.DISCONNECTED);
+        var cutoff = clock.instant().minusMillis(policy.silenceMs());
+        MarketFeedHealth.State state;
+        if (millis.getAsLong() - active.lastFrame >= policy.silenceMs()) state = MarketFeedHealth.State.STALE;
+        else if (lastTradeAt == null && lastBookAt == null) state = MarketFeedHealth.State.RECOVERING;
+        else if ((lastTradeAt != null && lastTradeAt.isAfter(cutoff))
+                || (lastBookAt != null && lastBookAt.isAfter(cutoff))) state = MarketFeedHealth.State.READY;
+        else state = MarketFeedHealth.State.STALE;
+        return new MarketFeedHealth.Snapshot(state, lastTradeAt, lastBookAt);
+    }
 
     synchronized boolean executionFeedConnected() {
         return executionSnapshot().connected();
@@ -279,6 +295,7 @@ public final class KisMarketProvider implements MarketDataProvider {
     private void detach() {
         var old = active;
         active = null;
+        lastTradeAt = lastBookAt = null;
         pending = null;
         queue.clear();
         charts.disconnected();
@@ -457,6 +474,7 @@ public final class KisMarketProvider implements MarketDataProvider {
             if (accepted) {
                 gapReported = false;
                 var event = new MarketEvent.Trade(key, generation, clock.instant(), status(), tick);
+                lastTradeAt = event.receivedAt();
                 charts.trade(event);
                 if (series != null) series.trade(event);
                 publisher.publishEvent(event);
@@ -471,6 +489,7 @@ public final class KisMarketProvider implements MarketDataProvider {
             if (!current() || !recovery.book(local, book)) return;
             twoSided = book.hasExecutableTop();
             var event = new MarketEvent.Book(key, generation, clock.instant(), status(), book);
+            lastBookAt = event.receivedAt();
             charts.book(event);
             publisher.publishEvent(event);
         }

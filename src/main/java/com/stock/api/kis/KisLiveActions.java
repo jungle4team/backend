@@ -60,7 +60,7 @@ public final class KisLiveActions {
         return account;
     }
 
-    private static View view(Entry entry) {
+    public static View view(Entry entry) {
         return new View(new Review(entry.id(), entry.command(), entry.symbol(), entry.side(), entry.riskPrice(),
                 entry.createdAt().plus(Duration.ofMinutes(5))), entry.state(), entry.preview(),
                 entry.originalReference() == null ? null : entry.originalReference().orderNumber());

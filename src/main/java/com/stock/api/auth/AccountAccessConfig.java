@@ -1,6 +1,9 @@
 package com.stock.api.auth;
 
 import com.stock.api.common.exception.AccessDenied;
+import com.stock.api.kis.KisProfiles;
+import org.springframework.context.annotation.Bean;
+import org.springframework.web.servlet.handler.MappedInterceptor;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.nio.charset.StandardCharsets;
@@ -27,12 +30,21 @@ class AccountAccessConfig implements WebMvcConfigurer {
         this.google = environment.matchesProfiles("google");
     }
 
+    // Covers both MVC requests and the WebSocket handler mapping before the upgrade.
+    @Bean
+    @Profile(KisProfiles.PRODUCTION)
+    MappedInterceptor productionMarketSession() {
+        return new MappedInterceptor(new String[]{"/api/stocks/*/**", "/ws/market"}, new SessionGuard(true));
+    }
+
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(new SessionGuard(true)).addPathPatterns(
                 "/api/accounts", "/api/accounts/**", "/api/trading/status",
-                "/api/watchlists", "/api/watchlists/**", "/api/briefing/**");
-        if (google) registry.addInterceptor(new SessionGuard(false)).addPathPatterns("/api/auth/**");
+                "/api/watchlists", "/api/watchlists/**", "/api/briefing/**",
+                "/api/auth/privacy", "/api/auth/consents/**");
+        if (google) registry.addInterceptor(new SessionGuard(false)).addPathPatterns("/api/auth/**")
+                .excludePathPatterns("/api/auth/privacy", "/api/auth/consents/**");
     }
 
     private final class SessionGuard implements HandlerInterceptor {

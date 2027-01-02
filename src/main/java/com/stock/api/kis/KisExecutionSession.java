@@ -20,11 +20,13 @@ public final class KisExecutionSession implements AutoCloseable {
     private final KisVault vault;
     private final KisAuthenticatedClient client;
     private final ExecutionRecovery recovery;
+    private final DataSource database;
 
     public KisExecutionSession(long userId, Scope scope, KisAccountResolver resolver, KisVault vault,
                                KisAuthenticatedClient client, ObjectMapper json, ApplicationEventPublisher events,
                                DataSource database) {
         this.userId = userId;
+        this.database = database;
         this.scope = Objects.requireNonNull(scope);
         this.resolver = Objects.requireNonNull(resolver);
         this.vault = Objects.requireNonNull(vault);
@@ -46,11 +48,11 @@ public final class KisExecutionSession implements AutoCloseable {
         return new ExecutionRecovery.Page(scope, page.continuation(), page.body().toString());
     }
 
-    public State recover(Entry entry, Runnable checkSession) {
-        return review(entry, checkSession).state();
+    public State recover(RecoveryLease lease, Entry entry, Runnable checkSession) {
+        return review(lease, entry, checkSession).state();
     }
 
-    public ExecutionRecovery.Review review(Entry entry, Runnable checkSession) {
+    public ExecutionRecovery.Review review(RecoveryLease lease, Entry entry, Runnable checkSession) {
         if (userId != entry.userId()) throw new SecurityException("Wrong owner");
         var first = authorize();
         return recovery.review(entry, () -> {
@@ -59,20 +61,30 @@ public final class KisExecutionSession implements AutoCloseable {
             if (!first.owner().equals(current.owner()) || !java.util.Arrays.equals(
                     first.sealed().fingerprint(), current.sealed().fingerprint()))
                 throw new SecurityException("Account changed");
-        });
+        }, () -> lease.check(scope));
     }
 
     /** Reconnects and silent gaps must reconcile even if no new notice arrived. */
     public ExecutionRecovery.Report refresh() {
+        try (var lease = RecoveryLease.acquire(database, scope, RecoveryLease.Trigger.DIRECT)) {
+            return refresh(lease);
+        }
+    }
+
+    public ExecutionRecovery.Report refresh(RecoveryLease lease) {
         authorize();
-        return recovery.refresh();
+        return recovery.refresh(() -> lease.check(scope));
     }
 
     /** A single already decrypted record. Only a mapped order can enter the execution ledger. */
     public ExecutionRecovery.Report onNotice(String plaintext) {
         var owner = authorize();
         var input = vault.open(owner.owner(), owner.sealed());
-        return recovery.onAuthenticatedNotice(KisExecutions.notice(scope, input.accountNumber() + input.productCode(), plaintext));
+        var notice = KisExecutions.notice(scope, input.accountNumber() + input.productCode(), plaintext);
+        // Persist even when another process is doing REST reconciliation.
+        if (!recovery.recordAuthenticatedNotice(notice))
+            return new ExecutionRecovery.Report(java.util.Map.of(), java.util.Set.of(notice.order().id()));
+        return refresh();
     }
 
     @Override public void close() throws IOException { recovery.close(); }

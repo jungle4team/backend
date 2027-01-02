@@ -1,5 +1,6 @@
 package com.stock.api.account;
 
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.auth.AccountSession;
 import com.stock.api.common.response.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -8,7 +9,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 class BalanceController {
     private final BalanceService balances;
 

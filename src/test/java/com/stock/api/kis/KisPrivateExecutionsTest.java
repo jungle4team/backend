@@ -62,7 +62,7 @@ class KisPrivateExecutionsTest {
         var uplink = new MockMarketUplink(client);
         var candles = mock(JdbcCandleStore.class);
         when(candles.source()).thenReturn(MarketDataProvider.Source.LIVE);
-        try (var service = new KisPrivateExecutions(accounts, vault, client, notices, e -> {}, quotes);
+        try (var service = new KisPrivateExecutions(accounts, vault, client, notices, e -> {}, quotes.reservations());
              var access = new KisMarketAccess(quotes, client, candles, e -> {}, Optional.of(service));
              var tasks = Executors.newVirtualThreadPerTaskExecutor()) {
             var opening = tasks.submit(() -> access.authorize(first).orElseThrow());
@@ -88,7 +88,7 @@ class KisPrivateExecutionsTest {
     }
 
     @Test void ownerOnlySocketSurvivesOneTabAndIsRevokedWithoutTouchingOtherMembers() {
-        try (var service = new KisPrivateExecutions(accounts, vault, client, notices, e -> {}, publicQuotes)) {
+        try (var service = new KisPrivateExecutions(accounts, vault, client, notices, e -> {}, publicQuotes.reservations())) {
             var one = login(1, "first");
             var two = login(2, "second");
             var leave = service.join(one);
@@ -112,7 +112,7 @@ class KisPrivateExecutionsTest {
     }
 
     @Test void slowRevalidationDoesNotBlockOtherMembersJoiningChangingOrLeaving() throws Exception {
-        try (var service = new KisPrivateExecutions(accounts, vault, client, notices, e -> {}, publicQuotes);
+        try (var service = new KisPrivateExecutions(accounts, vault, client, notices, e -> {}, publicQuotes.reservations());
              var threads = Executors.newVirtualThreadPerTaskExecutor()) {
             service.join(login(1, "first"));
             var two = login(2, "second");
@@ -141,7 +141,7 @@ class KisPrivateExecutionsTest {
     }
 
     @Test void changedAccountDiscardsLateOwnershipLookupBeforeAttachment() throws Exception {
-        try (var service = new KisPrivateExecutions(accounts, vault, client, notices, e -> {}, publicQuotes);
+        try (var service = new KisPrivateExecutions(accounts, vault, client, notices, e -> {}, publicQuotes.reservations());
              var threads = Executors.newVirtualThreadPerTaskExecutor()) {
             var member = login(1, "first");
             var owner = accounts.requireOwnedAccount(1, 101);
@@ -172,7 +172,7 @@ class KisPrivateExecutionsTest {
     @ParameterizedTest
     @EnumSource(Invalidation.class)
     void invalidationDuringAttachmentCannotPublishOldSocket(Invalidation reason) throws Exception {
-        try (var service = new KisPrivateExecutions(accounts, vault, client, notices, e -> {}, publicQuotes);
+        try (var service = new KisPrivateExecutions(accounts, vault, client, notices, e -> {}, publicQuotes.reservations());
              var threads = Executors.newVirtualThreadPerTaskExecutor()) {
             var member = login(1, "first");
             var leave = service.join(member);
@@ -218,7 +218,7 @@ class KisPrivateExecutionsTest {
     }
 
     @Test void serverKeyAndUnlinkedUsersNeverOpenAnExecutionSocket() {
-        try (var service = new KisPrivateExecutions(accounts, vault, client, notices, e -> {}, publicQuotes)) {
+        try (var service = new KisPrivateExecutions(accounts, vault, client, notices, e -> {}, publicQuotes.reservations())) {
             service.join(login(7, "public"));
             service.join(login(9, "collector-fixture"));
             var unlinked = login(8, "other");
@@ -230,7 +230,7 @@ class KisPrivateExecutionsTest {
     }
 
     @Test void notificationStreamOwnsAnIndependentAccountBoundLease() {
-        try (var service = new KisPrivateExecutions(accounts,vault,client,notices,e -> {}, publicQuotes)) {
+        try (var service = new KisPrivateExecutions(accounts,vault,client,notices,e -> {}, publicQuotes.reservations())) {
             var chart = login(1, "first");
             var stream = login(1, "first");
             var releaseStream = service.subscribe(stream);
@@ -249,7 +249,7 @@ class KisPrivateExecutionsTest {
     }
 
     @Test void notificationLeaseCannotFollowAChangedAccount() {
-        try (var service = new KisPrivateExecutions(accounts,vault,client,notices,e -> {}, publicQuotes)) {
+        try (var service = new KisPrivateExecutions(accounts,vault,client,notices,e -> {}, publicQuotes.reservations())) {
             var member = login(1,"first");
             when(member.permits(101L)).thenReturn(false);
             service.subscribe(member);
