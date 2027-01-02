@@ -9,6 +9,7 @@ import java.io.IOException;
 import javax.sql.DataSource;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.context.annotation.*;
@@ -37,17 +38,22 @@ class ReplayConfiguration implements WebMvcConfigurer {
     AlertAccess replayAccess(ReplayRoom room) { return () -> room.requireOwner().userId(); }
 
     @Override public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(new HandlerInterceptor() {
-            @Override public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object target) {
-                response.setHeader("Cache-Control", "no-store");
-                if (!"127.0.0.1".equals(request.getRemoteAddr()) ||
-                        !("127.0.0.1".equals(request.getServerName()) || "localhost".equals(request.getServerName()))
-                        || ("POST".equals(request.getMethod()) && !"1".equals(request.getHeader("X-Demo-Request")))) {
-                    response.setStatus(403);
-                    return false;
-                }
-                return true;
+        registry.addInterceptor(new ReplayGuard()).addPathPatterns(
+                "/api/virtual-orders/**", "/api/demo/**", "/api/price-alerts/**", "/api/notifications/**");
+    }
+
+    static final class ReplayGuard implements HandlerInterceptor {
+        private static final Set<String> SAFE = Set.of("GET", "HEAD", "OPTIONS");
+
+        @Override public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object target) {
+            response.setHeader("Cache-Control", "no-store");
+            if (!"127.0.0.1".equals(request.getRemoteAddr()) ||
+                    !("127.0.0.1".equals(request.getServerName()) || "localhost".equals(request.getServerName()))
+                    || (!SAFE.contains(request.getMethod()) && !"1".equals(request.getHeader("X-Demo-Request")))) {
+                response.setStatus(403);
+                return false;
             }
-        }).addPathPatterns("/api/virtual-orders/**", "/api/demo/**", "/api/price-alerts/**", "/api/notifications/**");
+            return true;
+        }
     }
 }

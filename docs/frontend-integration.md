@@ -50,9 +50,9 @@
 이하 상대 경로의 접두사는 `/api/accounts/{accountId}`다. `accountId`에는 서비스 내부 계좌 ID를 쓴다. 예시 종목과 가격은 테스트 입력이다.
 
 1. **종목과 수량**. “삼성중공업 1주 사줘”는 종목 마스터에서 확인한 `010140`, `BUY`, `quantity=1`을 유지한다. “1주 사줘”처럼 종목을 생략했을 때만 현재 차트를 사용한다. 종목이 불명확하거나 수량이 빠졌으면 되묻는다. 수량 1주와 가격 1원을 혼동하지 않는다.
-2. **가격**. 지정가를 말했으면 그 값을 유지한다. 가격을 생략했다면 `GET /limit-reference?symbol=010140&side=BUY&quantity=1&venue=SESSION`으로 후보를 조회한다. 선택한 시장이 있으면 `KRX` 또는 `NXT`를 쓴다. `SESSION`은 서버 지원 시간대에 따라 거래소를 고른다. 양 시장 최적가 비교나 SOR는 제공하지 않는다. 응답 거래소를 표시하고 같은 차트 구독을 확인한다. `reason=READY`이며 `expiresAt` 전인 `limitPriceKrw`만 최초 한 번 제안한다. 후보가 없으면 직접 입력을 요청하고 사용자가 편집한 값을 덮어쓰지 않는다.
+2. **가격**. 지정가를 말했으면 그 값을 유지한다. 가격을 생략했다면 `GET /limit-reference?symbol=010140&side=BUY&quantity=1&venue=SESSION`으로 후보를 조회한다. 선택한 시장이 있으면 `KRX` 또는 `NXT`를 쓴다. `SESSION`은 서버 지원 시간대에 따라 거래소를 고른다. 양 시장 최적가 비교나 신규 SOR 주문은 제공하지 않는다. 응답 거래소를 표시하고 같은 차트 구독을 확인한다. `reason=READY`이며 `expiresAt` 전인 `limitPriceKrw`만 최초 한 번 제안한다. 후보가 없으면 직접 입력을 요청하고 사용자가 편집한 값을 덮어쓰지 않는다.
 3. **가능 수량**. `GET /order-capacity?symbol=010140&limitPriceKrw=15860`의 `limitReference.buyableAmountKrw`와 `limitReference.buyableQuantity`를 지정가 매수와 비율 버튼에 사용한다. 최상위 시장가 수량이 0이어도 지정가 수량을 별도로 본다. 매도는 `sellableQuantity`를 쓴다. 건당 상한도 적용하고 계산상 0주를 자동으로 1주로 올리지 않는다.
-4. **검토**. `POST /live-orders/drafts`에 아래 형식으로 보낸다. 아래 NXT 예시는 앞의 KRX 차트에서 NXT로 전환해 구독과 종목 권한을 다시 확인한 경우다. 실제 거래일과 새 `clientOrderId`를 사용한다. `venue`는 구체적인 거래소로 명시한다. #45에서 NXT는 15:40 이상 20:00 미만(한국 시각) 애프터마켓 신규 지정가만 지원한다. NXT 정정·취소는 지원하지 않는다.
+4. **검토**. `POST /live-orders/drafts`에 아래 형식으로 보낸다. 아래 NXT 예시는 앞의 KRX 차트에서 NXT로 전환해 구독과 종목 권한을 다시 확인한 경우다. 실제 거래일과 새 `clientOrderId`를 사용한다. `venue`는 구체적인 거래소로 명시한다. #45에서 NXT는 15:40 이상 20:00 미만(한국 시각) 애프터마켓 신규 지정가만 지원한다. NXT 정정은 지원하지 않는다. [KRX·NXT·SOR 취소](krx-live-frontend.md)는 원주문의 경로를 유지한다.
 5. **제출**. `data.review.terms.venue`와 화면 선택을 대조하고 계좌·종목·방향·수량·가격·총액을 표시한다. 본인이 최종 확인한 경우에만 `POST /live-orders/{id}/submit`에 `review` 원본 전체와 `confirmed=true`를 보낸다. 음성 인식이나 화면 재진입으로 제출하지 않는다.
 
 ```json

@@ -89,6 +89,7 @@ class KisOrderFlowTest {
     }
 
     @Autowired MockMvc mvc;
+    @Autowired LiveRecoveryController recoveryApi;
     @Autowired LiveExecutionRecovery recovery;
     @Autowired StreamLease lease;
 
@@ -147,6 +148,14 @@ class KisOrderFlowTest {
             public java.util.function.Supplier<Market> prepareMarketPrice(long user, BrokerAccount broker, MarketKey key) {
                 return () -> market(user, broker, key, 0);
             }
+            public java.util.function.Supplier<KisLiveOrders.CancelWindow> prepareCancellation(
+                    long user, BrokerAccount broker, MarketKey key) {
+                var sampled = marketClock.instant();
+                return () -> {
+                    onMarket.run();
+                    return new KisLiveOrders.CancelWindow(key, sampled, NOW.plusSeconds(300));
+                };
+            }
             public boolean tradingLocked(long user, BrokerAccount broker) { return locked; }
             public InstrumentLimits draftLimits(long user, BrokerAccount broker, MarketKey key, long price) {
                 return new LiveOrderController.Limits(true,100,100);
@@ -180,6 +189,7 @@ class KisOrderFlowTest {
     }
 
     @AfterEach void cleanup() {
+        db.update("DELETE FROM live_receipt_cancels WHERE user_id=?",owner);
         db.update("DELETE FROM live_trading_permissions WHERE user_id=?",owner);
         if (addedStock != null) db.update("DELETE FROM stocks WHERE id=?",addedStock);
         for (String table : List.of("live_order_alerts", "live_execution_notices", "live_executions", "live_order_events"))
@@ -290,6 +300,52 @@ class KisOrderFlowTest {
         assertTrue(inbox.list(owner, account).isEmpty());
     }
 
+    @Test void sellWithoutReceiptStaysLockedEvenWhenOnlyBuyExists() throws Exception {
+        var sell = new LimitOrder(new Key(account, UUID.randomUUID()), order.symbol(), DAY, Side.SELL, 70000, 1);
+        var draft = service.draft(sell);
+        assertTrue(journal.claim(draft, NOW));
+        journal.unknown(sell.key());
+        kis.reply(200, page("00012", 10), "D");
+        recover(draft.id()).andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("UNKNOWN"))
+                .andExpect(jsonPath("$.data.manualReviewRequired").value(true))
+                .andExpect(jsonPath("$.data.reason").value("NO_MATCH"));
+        db.update("""
+                INSERT INTO live_pending_notices VALUES (?,'00012','0000000008','','RECEIVED','10:00:01',0,NULL)
+                """, draft.id());
+        kis.reply(200, page("00012", 10), "D");
+        recover(draft.id()).andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("UNKNOWN"))
+                .andExpect(jsonPath("$.data.reason").value("PENDING_NOTICE"));
+        assertFalse(journal.claim(draft, NOW));
+        assertNull(journal.find(owner, draft.id()).orElseThrow().brokerOrderNo());
+        assertEquals(2, kis.requests.size());
+        assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ") && r.contains("TTTC0081R")));
+    }
+
+    @Test void lostJournalWriteRestoresExactCachedReceiptAndVerifiesDailyWithoutResubmit() throws Exception {
+        var draft = service.draft(order);
+        assertTrue(journal.claim(draft, NOW));
+        accepted(7);
+        try (var channel = wired.channels().forUser(owner).channel(account)) {
+            synchronized (channel.monitor()) {
+                channel.prepare().run();
+                assertInstanceOf(LiveOrderSender.Accepted.class, channel.send().apply(order));
+            }
+        }
+        journal.unknown(order.key());
+        var changed = new LimitOrder(order.key(), order.symbol(), DAY, Side.BUY, 70000, 1);
+        assertTrue(wired.channels().acceptedCashReceipt(owner, new com.stock.api.order.kis.KisOrder.Cash(changed)).isEmpty());
+        kis.reset();
+        kis.reply(200, page("00013", 10), "D");
+        recover(draft.id()).andExpect(jsonPath("$.data.state").value("UNKNOWN"))
+                .andExpect(jsonPath("$.data.reason").value("RECEIPT_MISMATCH"));
+        assertEquals("00012", journal.find(owner,draft.id()).orElseThrow().brokerBranch());
+        kis.reply(200, page("00012", 10), "D");
+        recover(draft.id()).andExpect(jsonPath("$.data.state").value("FILLED"))
+                .andExpect(jsonPath("$.data.manualReviewRequired").value(false));
+        assertEquals(2, kis.requests.size());
+        assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ") && r.contains("TTTC0081R")));
+    }
+
     @Test void recoveryNeverBindsASimilarOrderWhenTheReceiptWasLost() throws Exception {
         var draft = service.draft(order);
         assertTrue(journal.claim(draft, NOW));
@@ -306,7 +362,8 @@ class KisOrderFlowTest {
         db.update("UPDATE live_orders SET created_at=? WHERE id=?", java.sql.Timestamp.from(NOW.minusSeconds(361)), draft.id());
         kis.reply(200, page("00012", 10), "D");
         recover(draft.id()).andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("UNKNOWN"))
-                .andExpect(jsonPath("$.data.manualReviewRequired").value(true));
+                .andExpect(jsonPath("$.data.manualReviewRequired").value(true))
+                .andExpect(jsonPath("$.data.reason").value("BROKER_CANDIDATE"));
         assertNull(journal.find(owner, draft.id()).orElseThrow().brokerOrderNo());
         assertEquals(1300000, journal.buyLimits(owner, new MarketKey(order.symbol(), MarketKey.Venue.KRX, DAY)).dailyRemaining());
         assertTrue(inbox.list(owner, account).isEmpty());
@@ -899,7 +956,7 @@ class KisOrderFlowTest {
 
         var cancel = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.CANCEL,
                 order.symbol(), Side.SELL, 10, null, parent, MarketKey.Venue.KRX, "0000000007");
-        quote("20");
+        sessionWithOldBook("20");
         var review = controller.draft(request, account.id(), cancel).data().review();
         var confirmed = new LiveOrderController.Confirmation(review, true);
         kis.reset();
@@ -908,14 +965,67 @@ class KisOrderFlowTest {
         assertTrue(kis.requests.isEmpty());
 
         db.update("UPDATE live_trading_permissions SET locked=false WHERE user_id=?", owner);
-        quote("20");
-        quote("20");
+        sessionWithOldBook("20");
         possible(10);
         accepted(8);
         assertEquals(State.OPEN, controller.submit(request, account.id(), review.id(), confirmed).data().state());
         assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST ")).count());
         assertTrue(kis.requests.getLast().contains("\"RVSE_CNCL_DVSN_CD\":\"02\""));
         assertTrue(kis.requests.getLast().contains("\"ORGN_ODNO\":\"0000000007\""));
+    }
+
+    private void sessionWithOldBook(String phase) {
+        kis.reply("""
+                {"rt_cd":"0","output1":{"new_mkop_cls_code":"%s","aspr_acpt_hour":"095950"},
+                "output2":{"stck_shrn_iscd":"0001A0"}}
+                """.formatted(phase));
+    }
+
+    @Test void cancelDoesNotNeedRecentOrderBookAtDispatch() {
+        openParent(Side.SELL);
+        var request = new MockHttpServletRequest("POST", "/");
+        var controller = viController(request, Optional.empty());
+        var cancel = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.CANCEL,
+                order.symbol(), Side.SELL, 1, null, order.key().clientOrderId(), MarketKey.Venue.KRX, "0000000007");
+        sessionWithOldBook("20");
+        var review = controller.draft(request, account.id(), cancel).data().review();
+        kis.reset();
+        sessionWithOldBook("20");
+        possible(10);
+        accepted(8);
+        var confirmation = new LiveOrderController.Confirmation(review, true);
+        assertEquals(State.OPEN, controller.submit(request, account.id(), review.id(), confirmation).data().state());
+        assertEquals(3, kis.requests.size());
+        assertTrue(kis.requests.get(1).contains("TTTC0084R"));
+        assertThrows(IllegalStateException.class, () -> controller.submit(request, account.id(), review.id(), confirmation));
+        assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST ")).count());
+    }
+
+    @Test void cancelStillNeedsRegularSessionAndExactBrokerMatch() {
+        openParent(Side.SELL);
+        var request = new MockHttpServletRequest("POST", "/");
+        var controller = viController(request, Optional.empty());
+        var cancel = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.CANCEL,
+                order.symbol(), Side.SELL, 1, null, order.key().clientOrderId(), MarketKey.Venue.KRX, "0000000007");
+        sessionWithOldBook("20");
+        var review = controller.draft(request, account.id(), cancel).data().review();
+        var confirmation = new LiveOrderController.Confirmation(review, true);
+        kis.reset();
+        sessionWithOldBook("30");
+        var closed = assertThrows(com.stock.api.order.guard.OrderBlock.class,
+                () -> controller.submit(request, account.id(), review.id(), confirmation));
+        assertEquals("CANCEL_SESSION_UNAVAILABLE", closed.reason().name());
+        assertEquals(1, kis.requests.size());
+        sessionWithOldBook("20");
+        kis.reply(200, """
+                {"rt_cd":"0","output":[{"ord_gno_brno":"00012","odno":"0000000008",
+                "excg_id_dvsn_cd":"KRX","psbl_qty":"1"}]}
+                """, "D");
+        var missing = assertThrows(com.stock.api.order.guard.OrderBlock.class,
+                () -> controller.submit(request, account.id(), review.id(), confirmation));
+        assertEquals("CHANGE_CAPACITY_UNAVAILABLE", missing.reason().name());
+        assertBlocked(review.id());
+        assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST ")));
     }
 
     @Test void cancelRequiresTheSelectedBrokerNumberBeforeMarketReads() {
@@ -930,6 +1040,588 @@ class KisOrderFlowTest {
                     () -> controller.draft(request, account.id(), cancel));
         }
         assertTrue(kis.requests.isEmpty());
+    }
+
+    private static final String EMPTY_CANCEL_ROW = """
+            {"ord_dt":"20261224","ord_gno_brno":"00012","odno":"%s","orgn_odno":"%s","ord_tmd":"%s",
+             "pdno":"0001A0","sll_buy_dvsn_cd":"01","ord_qty":"1","ord_unpr":"%s","ord_dvsn_cd":"00",
+             "tot_ccld_qty":"0","tot_ccld_amt":"0","rmn_qty":"0","rjct_qty":"0","cncl_cfrm_qty":"0",
+             "cncl_yn":"","excg_id_dvsn_cd":"KRX"}
+            """;
+    private static final String ORIGINAL = EMPTY_CANCEL_ROW.formatted("0000000007", "0000000000", "134220", "70000");
+    private static final String CANCELLATION = EMPTY_CANCEL_ROW.formatted("0000000008", "0000000007", "135632", "0");
+
+    private void dailyReceipt(String rows) {
+        kis.reply(200, "{\"rt_cd\":\"0\",\"output1\":[" + rows + "]}", "D");
+    }
+
+    private void receiptSession(String row) {
+        dailyReceipt(row);
+        kis.reply("""
+                {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"Y"}]}
+                """);
+        sessionWithOldBook("20");
+    }
+
+    private void receiptPossible(String row) {
+        kis.reply(200, "{\"rt_cd\":\"0\",\"output\":[" + row.replace("rmn_qty", "psbl_qty") + "]}", "D");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"KRX","NXT","SOR","LOCAL_NXT"})
+    void receiptCancelRequiresBothReceiptsAndKeepsRoute(String source) {
+        boolean local = source.equals("LOCAL_NXT");
+        String venue = local ? "NXT" : source;
+        if (local) {
+            acceptedSell();
+            db.update("UPDATE live_orders SET venue='NXT' WHERE user_id=?", owner);
+        }
+        var request = new MockHttpServletRequest("POST", "/");
+        var controller = viController(request, Optional.empty());
+        kis.reset();
+        var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.CANCEL,
+                order.symbol(), Side.SELL, 1, null, local ? order.key().clientOrderId() : null,
+                LiveOrderController.Route.valueOf(venue), "0000000007");
+        var row = ORIGINAL.replace("KRX", venue).replace("\"rmn_qty\":\"0\"", "\"rmn_qty\":\"1\"");
+        dailyReceipt(row);
+        var review = controller.draft(request, account.id(), terms).data().review();
+        assertEquals(terms,review.terms());
+        assertEquals(review,controller.draft(request, account.id(), terms).data().review());
+        assertThrows(IllegalStateException.class, () -> controller.submit(request, account.id(), review.id(),
+                new LiveOrderController.Confirmation(review,false)));
+        receiptSession(row);
+        receiptPossible(row);
+        accepted(8);
+        var confirmed = new LiveOrderController.Confirmation(review,true);
+        assertEquals(State.OPEN, controller.submit(request,account.id(),review.id(),confirmed).data().state());
+        assertThrows(IllegalStateException.class, () -> controller.submit(request,account.id(),review.id(),confirmed));
+        assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST ")).count());
+        var posted = kis.requests.getLast();
+        assertTrue(posted.contains("TTTC0013U"));
+        assertTrue(posted.contains("\"EXCG_ID_DVSN_CD\":\""+venue+"\""));
+        assertTrue(posted.contains("\"RVSE_CNCL_DVSN_CD\":\"02\""));
+        assertTrue(posted.contains("\"ORGN_ODNO\":\"0000000007\""));
+        dailyReceipt(row);
+        assertEquals(State.OPEN,controller.get(request,account.id(),review.id()).data().state());
+        dailyReceipt((ORIGINAL + "," + CANCELLATION).replace("KRX",venue));
+        assertEquals(State.CANCELED,controller.get(request,account.id(),review.id()).data().state());
+    }
+
+    @Test void receiptCancelNeverDispatchesDifferentRouteOrStaleRemaining() {
+        var request = new MockHttpServletRequest("POST", "/");
+        var controller = viController(request, Optional.empty());
+        kis.reset();
+        var terms = new LiveOrderController.Terms(UUID.randomUUID(),DAY,LiveOrderController.Kind.CANCEL,
+                order.symbol(),Side.SELL,1,null,null,LiveOrderController.Route.SOR,"0000000007");
+        var row = ORIGINAL.replace("KRX","SOR").replace("\"rmn_qty\":\"0\"", "\"rmn_qty\":\"1\"");
+        dailyReceipt(row.replace("SOR","KRX"));
+        assertThrows(IllegalStateException.class, () -> controller.draft(request,account.id(),terms));
+        dailyReceipt(row);
+        var review = controller.draft(request,account.id(),terms).data().review();
+        var confirmed = new LiveOrderController.Confirmation(review,true);
+        dailyReceipt(row.replace("70000","70100"));
+        assertThrows(IllegalStateException.class, () -> controller.submit(request,account.id(),review.id(),confirmed));
+        receiptSession(row);
+        receiptPossible(row.replace("SOR","NXT"));
+        assertThrows(IllegalStateException.class, () -> controller.submit(request,account.id(),review.id(),confirmed));
+        assertTrue(kis.requests.stream().noneMatch(r -> r.startsWith("POST ")));
+        assertEquals(State.REJECTED,controller.get(request,account.id(),review.id()).data().state());
+    }
+
+    @Test void unrelatedBlankCountersAfterReconnectNeverHideSorOrImplyCancellation() {
+        String open = ORIGINAL.replace("KRX","SOR").replace("0000000007","0000000009")
+                .replace("\"rmn_qty\":\"0\"", "\"rmn_qty\":\"1\"");
+        dailyReceipt(CANCELLATION + "," + ORIGINAL + "," + open);
+        var history = reads.executeRead(owner, account.id(), new KisReadRequest.DailyOrders(DAY));
+        var rows = new com.stock.api.order.OrderHistoryLinks(db).attach(owner, account.id(), history).orders();
+        assertEquals(KisOrderHistory.Status.UNKNOWN,rows.getFirst().status());
+        assertEquals(KisOrderHistory.Status.UNKNOWN,rows.get(1).status());
+        assertFalse(rows.get(1).cancelable());
+        assertEquals(KisOrderHistory.OrderVenue.SOR,rows.getLast().venue());
+        assertTrue(rows.getLast().cancelable());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"SOR","NXT"})
+    void afterHoursPartialBuyCancellationCannotRetryAmbiguousResponse(String venue) throws Exception {
+        var request = new MockHttpServletRequest("POST", "/");
+        viController(request, Optional.empty());
+        kis.reset();
+        var clock = Clock.fixed(Instant.parse("2026-12-24T08:00:00Z"), ZoneOffset.UTC);
+        var schedule = new KrxSessions(Map.of(DAY,
+                new KrxSessions.Hours(LocalTime.of(9,0),LocalTime.of(15,30))));
+        try (var channels = kis.channels(resolver, vault, tokens, json, clock)) {
+            var server = new LiveOrderController.Server(new LiveTradingRules(db, clock), clock, Duration.ofSeconds(3), channels);
+            var market = new KrxOrderMarket(new KisQuoteSource(quotes, schedule), schedule, Optional.empty());
+            var controller = new LiveOrderController(server,market,resolver,journal,database,reads);
+            var terms = new LiveOrderController.Terms(UUID.randomUUID(),DAY,LiveOrderController.Kind.CANCEL,
+                    order.symbol(), Side.BUY,1,null,null,LiveOrderController.Route.valueOf(venue),"0000000007");
+            var row = ORIGINAL.replace("KRX",venue).replace("\"01\"","\"02\"")
+                    .replace("\"ord_qty\":\"1\"","\"ord_qty\":\"3\"")
+                    .replace("\"tot_ccld_qty\":\"0\"","\"tot_ccld_qty\":\"1\"")
+                    .replace("\"tot_ccld_amt\":\"0\"","\"tot_ccld_amt\":\"70000\"")
+                    .replace("\"rmn_qty\":\"0\"","\"rmn_qty\":\"2\"");
+            dailyReceipt(row);
+            var review = controller.draft(request,account.id(),terms).data().review();
+            var confirmation = new LiveOrderController.Confirmation(
+                    json.readValue(json.writeValueAsBytes(review),LiveOrderController.Review.class),true);
+            receiptSession(row);
+            receiptPossible(row);
+            kis.reply(504,"","");
+            assertThrows(OutcomeUnknown.class,()->controller.submit(request,account.id(),review.id(),confirmation));
+            assertTrue(kis.requests.getLast().contains("\"QTY_ALL_ORD_YN\":\"N\""));
+            assertEquals(State.UNKNOWN,controller.get(request,account.id(),review.id()).data().state());
+            assertThrows(IllegalStateException.class,()->controller.submit(request,account.id(),review.id(),confirmation));
+            var duplicate = new LiveOrderController.Terms(UUID.randomUUID(),DAY,terms.kind(),terms.symbol(),
+                    terms.side(),1,null,null,terms.venue(),terms.originalOrderNo());
+            dailyReceipt(row);
+            assertThrows(IllegalStateException.class,()->controller.draft(request,account.id(),duplicate));
+            assertEquals(1,kis.requests.stream().filter(r->r.startsWith("POST ")).count());
+        }
+    }
+
+    private void sellableForExit(int qty) {
+        kis.reply("""
+                {"rt_cd":"0","output":{"pdno":"0001A0","ord_psbl_qty":"%d"}}
+                """.formatted(qty));
+    }
+
+    private String shares(int held) {
+        return PORTFOLIO.replace("\"hldg_qty\":\"5\"", "\"hldg_qty\":\""+held+"\"")
+                .replace("350000", String.valueOf(held*70000));
+    }
+
+    private void position(String daily, int held, int sellable) {
+        dailyReceipt(daily);
+        kis.reply(shares(held));
+        if (held > 0) sellableForExit(sellable);
+    }
+
+    private static final String OPEN_SOR = ORIGINAL.replace("KRX","SOR")
+            .replace("\"rmn_qty\":\"0\"","\"rmn_qty\":\"1\"");
+    private static final String CANCELED_SOR = (ORIGINAL+","+CANCELLATION).replace("KRX","SOR");
+
+    private List<KisOrderHistory.Entry> linkedHistory(String rows) {
+        dailyReceipt(rows);
+        var history = reads.executeRead(owner, account.id(), new KisReadRequest.DailyOrders(DAY));
+        return new com.stock.api.order.OrderHistoryLinks(db).attach(owner, account.id(), history).orders();
+    }
+
+    @Test void unresolvedLocalReceiptCannotBecomeAnExternalCancellation() {
+        order = new LimitOrder(nextKey(), order.symbol(), DAY, Side.SELL, 70000, 1);
+        var original = service.draft(order);
+        assertTrue(journal.claim(original, NOW));
+        failOpenAfterReceipt(original.id());
+        var request = new MockHttpServletRequest("POST", "/");
+        var controller = viController(request);
+        kis.reset();
+        var row = OPEN_SOR.replace("SOR", "KRX");
+        var linked = linkedHistory(row).getFirst();
+        assertEquals(order.key().clientOrderId(), linked.clientOrderId());
+        assertFalse(linked.cancelable());
+        assertFalse(linkedHistory(row.replace("00012", "00013")).getFirst().cancelable());
+        var cancel = new LiveOrderController.Terms(UUID.randomUUID(),DAY,LiveOrderController.Kind.CANCEL,
+                order.symbol(), Side.SELL,1,null,null,LiveOrderController.Route.KRX,"0000000007");
+        dailyReceipt(row);
+        assertThrows(IllegalStateException.class, () -> controller.draft(request, account.id(), cancel));
+        db.update("UPDATE live_orders SET state='SUBMITTING' WHERE id=?", original.id());
+        var submitting = linkedHistory(row).getFirst();
+        assertEquals(original.id(), submitting.orderId());
+        assertFalse(submitting.cancelable());
+        dailyReceipt(row);
+        assertThrows(IllegalStateException.class, () -> controller.draft(request, account.id(), cancel));
+        assertFalse(kis.requests.stream().anyMatch(r -> r.startsWith("POST ")));
+    }
+
+    @Test void cancellationCannotRollBackAnEarlierFill() {
+        var request = new MockHttpServletRequest("POST", "/");
+        var controller = viController(request);
+        kis.reset();
+        var partial = OPEN_SOR.replace("\"ord_qty\":\"1\"", "\"ord_qty\":\"2\"")
+                .replace("\"tot_ccld_qty\":\"0\"", "\"tot_ccld_qty\":\"1\"")
+                .replace("\"tot_ccld_amt\":\"0\"", "\"tot_ccld_amt\":\"70000\"");
+        var cancel = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.CANCEL,
+                order.symbol(), Side.SELL, 1, null, null, LiveOrderController.Route.SOR, "0000000007");
+        dailyReceipt(partial);
+        var review = controller.draft(request, account.id(), cancel).data().review();
+        receiptSession(partial);
+        receiptPossible(partial);
+        accepted(8);
+        controller.submit(request, account.id(), review.id(), new LiveOrderController.Confirmation(review, true));
+        var child = CANCELLATION.replace("KRX", "SOR").replace("\"cncl_cfrm_qty\":\"0\"", "\"cncl_cfrm_qty\":\"1\"")
+                .replace("\"cncl_yn\":\"\"", "\"cncl_yn\":\"Y\"");
+        var parent = partial.replace("\"cncl_cfrm_qty\":\"0\"", "\"cncl_cfrm_qty\":\"1\"")
+                .replace("\"cncl_yn\":\"\"", "\"cncl_yn\":\"Y\"");
+        var regressed = parent.replace("\"tot_ccld_qty\":\"1\"", "\"tot_ccld_qty\":\"0\"")
+                .replace("\"tot_ccld_amt\":\"70000\"", "\"tot_ccld_amt\":\"0\"");
+        assertFalse(linkedHistory(regressed + "," + child).getFirst().cancelable());
+        assertEquals("OPEN", db.queryForObject("SELECT state FROM live_receipt_cancels WHERE id=?", String.class, review.id()));
+        linkedHistory(parent.replace("\"rmn_qty\":\"1\"", "\"rmn_qty\":\"0\"") + "," + child);
+        assertEquals("CANCELED", db.queryForObject("SELECT state FROM live_receipt_cancels WHERE id=?", String.class, review.id()));
+    }
+
+    @Test void uncertainHistoryBlocksOnlyThatSymbolsSellAll() {
+        var request = new MockHttpServletRequest("POST", "/");
+        var controller = viController(request);
+        kis.reset();
+        var intent = new SellAll.Intent(UUID.randomUUID(), DAY, order.symbol(), LiveOrderController.Kind.LIMIT,
+                LiveOrderController.Route.KRX, 3, 70000L, null);
+        position(ORIGINAL, 3, 3);
+        assertEquals(SellAll.Step.CHECK_REQUIRED, controller.sellAllPlan(request, account.id(), order.symbol()).data().step());
+        position(ORIGINAL, 3, 3);
+        assertThrows(IllegalStateException.class, () -> controller.sellAllDraft(request, account.id(), intent));
+        position(ORIGINAL.replace("0001A0","005930"), 3, 3);
+        assertEquals(SellAll.Step.REVIEW_SELL, controller.sellAllPlan(request, account.id(), order.symbol()).data().step());
+        assertFalse(kis.requests.stream().anyMatch(r -> r.startsWith("POST ")));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "SOR,false,cncl_cfrm_qty", "KRX,true,cncl_cfrm_qty",
+            "KRX,false,cnc_cfrm_qty", "KRX,true,cnc_cfrm_qty"})
+    void missingCancelReceiptKeepsHistoryUsableAndRecoveryExplicit(
+            String venue, boolean market, String cancellationField) {
+        var request = new MockHttpServletRequest("POST", "/");
+        var controller = viController(request);
+        kis.reset();
+        var parent = ORIGINAL.replace("KRX", venue);
+        if (market) parent = parent.replace("\"ord_dvsn_cd\":\"00\"", "\"ord_dvsn_cd\":\"01\"")
+                .replace("\"ord_unpr\":\"70000\"", "\"ord_unpr\":\"0\"");
+        var open = parent.replace("\"rmn_qty\":\"0\"", "\"rmn_qty\":\"1\"");
+        var cancel = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.CANCEL,
+                order.symbol(), Side.SELL, 1, null, null, LiveOrderController.Route.valueOf(venue), "0000000007");
+        dailyReceipt(open);
+        var review = controller.draft(request, account.id(), cancel).data().review();
+        receiptSession(open);
+        receiptPossible(open);
+        kis.reply(504, "", "");
+        assertThrows(OutcomeUnknown.class, () -> controller.submit(request, account.id(), review.id(),
+                new LiveOrderController.Confirmation(review, true)));
+        String otherSymbol = venue.equals("SOR") ? order.symbol() : "005930";
+        var other = OPEN_SOR.replace("0000000007", "0000000009").replace("0001A0", otherSymbol);
+        var daily = (parent + "," + CANCELLATION.replace("KRX", venue) + "," + other)
+                .replace("cncl_cfrm_qty", cancellationField);
+        var linked = linkedHistory(daily);
+        assertEquals(3, linked.size());
+        for (var row : linked.subList(0, 2)) {
+            assertEquals(KisOrderHistory.Status.UNKNOWN, row.status());
+            assertEquals(0, row.cancelledQuantity());
+            assertFalse(row.cancelable());
+        }
+        assertEquals(otherSymbol, linked.getLast().symbol());
+        assertEquals(KisOrderHistory.Status.PENDING, linked.getLast().status());
+        assertEquals(1, linked.getLast().remainingQuantity());
+        assertTrue(linked.getLast().cancelable());
+        position(daily, 3, 3);
+        assertEquals(SellAll.Step.CHECK_REQUIRED, controller.sellAllPlan(request, account.id(), order.symbol()).data().step());
+        var intent = new SellAll.Intent(UUID.randomUUID(), DAY, order.symbol(), LiveOrderController.Kind.LIMIT,
+                LiveOrderController.Route.KRX, 3, 70000L, null);
+        position(daily, 3, 3);
+        assertThrows(IllegalStateException.class, () -> controller.sellAllDraft(request, account.id(), intent));
+        int beforeRecovery = kis.requests.size();
+        var result = recoveryApi.recover(request, account.id(), review.id()).data();
+        assertEquals(beforeRecovery, kis.requests.size());
+        assertTrue(result.manualReviewRequired());
+        assertEquals(State.UNKNOWN, result.state());
+        assertEquals("CANCEL_RECEIPT_MISSING", result.reason().name());
+        assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST ")).count());
+    }
+
+    @Test void sellAllRequiresConfirmedCancelAndIndependentConfirmationThenVerifiesFlatPosition() throws Exception {
+        var request = new MockHttpServletRequest("POST","/");
+        var controller = viController(request);
+        kis.reset();
+        String symbol = order.symbol();
+        long id = account.id();
+        var cancel = new SellAll.Intent(UUID.randomUUID(),DAY,symbol,LiveOrderController.Kind.CANCEL,
+                LiveOrderController.Route.SOR,1,null,"0000000007");
+        var sell = new SellAll.Intent(UUID.randomUUID(),DAY,symbol,LiveOrderController.Kind.LIMIT,
+                LiveOrderController.Route.KRX,3,70000L,null);
+        position(OPEN_SOR,3,2);
+        assertThrows(IllegalStateException.class,()->controller.sellAllDraft(request,id,sell));
+        position(OPEN_SOR,3,2);
+        dailyReceipt(OPEN_SOR);
+        var first = controller.sellAllDraft(request,id,cancel).data().review();
+        assertEquals(1,first.terms().quantity());
+        assertTrue(kis.requests.stream().noneMatch(r->r.startsWith("POST ")));
+        receiptSession(OPEN_SOR);
+        receiptPossible(OPEN_SOR);
+        accepted(8);
+        assertEquals(State.OPEN,controller.submit(request,id,first.id(),
+                new LiveOrderController.Confirmation(first,true)).data().state());
+        // A disappearing order and a restored sellable quantity alone are insufficient.
+        position("",3,3);
+        assertEquals(SellAll.Step.WAIT_FOR_CANCEL,controller.sellAllPlan(request,id,symbol).data().step());
+        position(CANCELED_SOR,3,2);
+        assertEquals(SellAll.Step.CHECK_REQUIRED,controller.sellAllPlan(request,id,symbol).data().step());
+        assertEquals(State.CANCELED,controller.get(request,id,first.id()).data().state());
+        position(CANCELED_SOR,3,3);
+        price();
+        kis.reply(shares(3));
+        var review = controller.sellAllDraft(request,id,sell).data().review();
+        assertEquals(3,review.terms().quantity());
+        assertEquals(Side.SELL,review.terms().side());
+        assertThrows(IllegalStateException.class,()->controller.submit(request,id,review.id(),
+                new LiveOrderController.Confirmation(first,true)));
+        assertEquals(1,kis.requests.stream().filter(r->r.startsWith("POST ")).count());
+        position(CANCELED_SOR,3,3);
+        quote("20");
+        sellableForExit(3);
+        quote("20");
+        accepted(9);
+        var confirm = new LiveOrderController.Confirmation(review,true);
+        assertEquals(State.OPEN,controller.submit(request,id,review.id(),confirm).data().state());
+        assertTrue(kis.requests.getLast().contains("\"ORD_QTY\":\"3\""));
+        assertThrows(IllegalStateException.class,()->controller.submit(request,id,review.id(),confirm));
+        position(CANCELED_SOR,3,3);
+        assertEquals(SellAll.Step.WAIT_FOR_SELL,controller.sellAllPlan(request,id,symbol).data().step());
+        var fill = ORIGINAL.replace("0000000007","0000000009")
+                .replace("\"ord_qty\":\"1\"","\"ord_qty\":\"3\"")
+                .replace("\"tot_ccld_qty\":\"0\"","\"tot_ccld_qty\":\"3\"")
+                .replace("\"tot_ccld_amt\":\"0\"","\"tot_ccld_amt\":\"210000\"");
+        dailyReceipt(CANCELED_SOR+","+fill);
+        assertTrue(recovery.reconcile(new LiveExecutionRecovery.Target(owner,id,DAY)));
+        assertEquals(State.FILLED,controller.get(request,id,review.id()).data().state());
+        position(CANCELED_SOR+","+fill,0,0);
+        assertEquals(SellAll.Step.NO_POSITION,controller.sellAllPlan(request,id,symbol).data().step());
+        assertEquals(1,kis.requests.stream().filter(r->r.contains("TTTC0013U")).count());
+        assertEquals(1,kis.requests.stream().filter(r->r.contains("TTTC0011U")).count());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints={2,3,4})
+    void sellAllMarketRechecksEvenAfterPositionRead(int lastQuantity) {
+        var request = new MockHttpServletRequest("POST","/");
+        var controller = viController(request);
+        kis.reset();
+        long id = account.id();
+        var sell = new SellAll.Intent(UUID.randomUUID(),DAY,order.symbol(),LiveOrderController.Kind.MARKET,
+                LiveOrderController.Route.KRX,3,null,null);
+        position("",3,3);
+        kis.reply("""
+                {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"Y"}]}
+                """);
+        quote("20",true);
+        kis.reply(shares(3));
+        var review = controller.sellAllDraft(request,id,sell).data().review();
+        var confirm = new LiveOrderController.Confirmation(review,true);
+        position("",3,3);
+        quote("20",true);
+        sellableForExit(lastQuantity);
+        if (lastQuantity != 3) {
+            assertThrows(IllegalStateException.class,()->controller.submit(request,id,review.id(),confirm));
+            assertTrue(kis.requests.stream().noneMatch(r->r.startsWith("POST ")));
+            return;
+        }
+        quote("20",true);
+        accepted(9);
+        assertEquals(State.OPEN,controller.submit(request,id,review.id(),confirm).data().state());
+        String posted = kis.requests.getLast();
+        assertTrue(posted.contains("TTTC0011U") && posted.contains("\"ORD_QTY\":\"3\"")
+                && posted.contains("\"ORD_DVSN\":\"01\"") && posted.contains("\"ORD_UNPR\":\"0\""));
+    }
+
+    @Test void sellAllRechecksPositionAfterDraftAndRefusesDifferentQuantity() {
+        var request = new MockHttpServletRequest("POST","/");
+        var controller = viController(request);
+        kis.reset();
+        var sell = new SellAll.Intent(UUID.randomUUID(),DAY,order.symbol(),LiveOrderController.Kind.LIMIT,
+                LiveOrderController.Route.KRX,3,70000L,null);
+        position("",2,2);
+        assertThrows(IllegalStateException.class,()->controller.sellAllDraft(request,account.id(),sell));
+        position("",3,3);
+        openDayAndPrice();
+        kis.reply(shares(3));
+        var review=controller.sellAllDraft(request,account.id(),sell).data().review();
+        for (int actual : List.of(0,2,4)) {
+            position("",actual,actual);
+            assertThrows(IllegalStateException.class,()->controller.submit(request,account.id(),review.id(),
+                    new LiveOrderController.Confirmation(review,true)));
+        }
+        assertTrue(kis.requests.stream().noneMatch(r->r.startsWith("POST ")));
+    }
+
+    @Test void sellAllApiRequiresCsrfAndExactOrderAndPreservesExternalRoute() throws Exception {
+        allowInstrument();
+        var login = new AccountSession(owner,true);
+        var http = new MockHttpSession();
+        http.setAttribute(AccountSession.ATTRIBUTE,login);
+        var url="/api/accounts/"+account.id()+"/live-orders/sell-all";
+        var cancel = new SellAll.Intent(UUID.randomUUID(),DAY,order.symbol(),LiveOrderController.Kind.CANCEL,
+                LiveOrderController.Route.SOR,1,null,"0000000007");
+        mvc.perform(post(url+"/drafts").session(http).contentType("application/json").content(json.writeValueAsBytes(cancel)))
+                .andExpect(status().isForbidden());
+        position(OPEN_SOR,3,2);
+        mvc.perform(get(url).param("symbol",order.symbol()).session(http)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.heldQuantity").value(3))
+                .andExpect(jsonPath("$.data.sellableQuantity").value(2))
+                .andExpect(jsonPath("$.data.step").value("REVIEW_CANCEL"))
+                .andExpect(jsonPath("$.data.pendingSells[0].venue").value("SOR"));
+        position(OPEN_SOR,3,2);
+        dailyReceipt(OPEN_SOR);
+        mvc.perform(post(url+"/drafts").session(http).header("X-CSRF-TOKEN",login.csrfToken())
+                .contentType("application/json").content(json.writeValueAsBytes(cancel)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("DRAFT"))
+                .andExpect(jsonPath("$.data.review.terms.venue").value("SOR"))
+                .andExpect(jsonPath("$.data.review.terms.originalOrderNo").value("0000000007"));
+        assertTrue(kis.requests.stream().noneMatch(r->r.startsWith("POST ")));
+    }
+
+    private void acceptedSell() {
+        order = new LimitOrder(nextKey(), order.symbol(), DAY, Side.SELL, 70000, 1);
+        var original = service.draft(order);
+        assertTrue(journal.claim(original, NOW));
+        journal.record(new LiveOrderSender.Accepted(order, "00012", "0000000007"));
+    }
+
+    private void acceptedSellAndCancel() {
+        acceptedSell();
+        var actions = new JdbcLiveActions(database);
+        var child = actions.draft(owner, new KisOrder.Cancel(nextKey(), DAY, order.key(), 1), 0, NOW);
+        assertTrue(actions.claim(child, NOW));
+        actions.requireDispatch(child, NOW, 1);
+        actions.record(child, new KisOrderAdapter.Accepted(new Reference(account, DAY, "00012", "0000000008")));
+        kis.reset();
+    }
+
+    private void cancelPages() {
+        kis.reply(200, """
+                {"rt_cd":"0","output1":[%s],"ctx_area_fk100":"cursor","ctx_area_nk100":"second"}
+                """.formatted(CANCELLATION), "F");
+        var other = ORIGINAL.replace("0000000007", "0000000006").replace("\"rmn_qty\":\"0\"", "\"rmn_qty\":\"1\"");
+        kis.reply(200, """
+                {"rt_cd":"0","output1":[%s,%s]}
+                """.formatted(other, ORIGINAL), "D");
+    }
+
+    @Test void zeroCounterCancelKeepsOtherOpenSellInDailyHistory() {
+        acceptedSellAndCancel();
+        cancelPages();
+        var history = reads.executeRead(owner, account.id(), new KisReadRequest.DailyOrders(DAY));
+        var rows = history.orders();
+        assertEquals(3, rows.size());
+        assertEquals(KisOrderHistory.Status.CANCELLED, rows.getFirst().status());
+        assertEquals(KisOrderHistory.Status.PENDING, rows.get(1).status());
+        assertEquals(1, rows.get(1).remainingQuantity());
+        assertEquals(KisOrderHistory.Status.CANCELLED, rows.getLast().status());
+        assertEquals(1, rows.getLast().cancelledQuantity());
+        assertEquals(0, rows.getLast().filledQuantity());
+        assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ")));
+    }
+
+    @Test void zeroCounterCancelReconcilesBothReceiptsOnceWithoutFillAlerts() throws Exception {
+        acceptedSellAndCancel();
+        try (var active = session(owner)) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                cancelPages();
+                var result = active.refresh();
+                assertTrue(result.missing().isEmpty());
+                assertEquals(2, result.results().size());
+            }
+        }
+        assertEquals(2, db.queryForObject("SELECT count(*) FROM live_orders WHERE account_id=? AND state='CANCELED'",
+                Integer.class, account.id()));
+        assertEquals(2, db.queryForObject("""
+                SELECT count(*) FROM live_executions e JOIN live_orders o ON o.id=e.order_id
+                WHERE o.account_id=? AND e.canceled=1 AND e.filled=0
+                """, Integer.class, account.id()));
+        assertTrue(inbox.list(owner, account).isEmpty());
+        assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ")));
+    }
+
+    @Test void confirmedCancelNoticeClearsOnlyWithProvenDailyParentAndChild() throws Exception {
+        acceptedSellAndCancel();
+        var fields = new String[26];
+        Arrays.fill(fields, "");
+        fields[1]="0012345601"; fields[2]="0000000008"; fields[3]="0000000007";
+        fields[4]="01"; fields[5]="2"; fields[8]="0001A0"; fields[11]="135632";
+        fields[12]="0"; fields[13]="1"; fields[14]="2"; fields[15]="00012"; fields[16]="1";
+        try (var active = session(owner)) {
+            cancelPages();
+            assertTrue(active.onNotice(String.join("^", fields)).complete());
+        }
+        try (var restarted = session(owner)) {
+            cancelPages();
+            assertTrue(restarted.refresh().complete());
+            fields[14]="9"; // Unknown event must still block the report.
+            cancelPages();
+            assertFalse(restarted.onNotice(String.join("^", fields)).complete());
+        }
+        assertEquals(2, db.queryForObject("""
+                SELECT count(*) FROM live_executions e JOIN live_orders o ON o.id=e.order_id
+                WHERE o.account_id=? AND e.canceled=1 AND e.filled=0
+                """, Integer.class, account.id()));
+        assertTrue(inbox.list(owner, account).isEmpty());
+        assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ")));
+    }
+
+    @Test void zeroCounterCancelRequiresBothAcceptedReceipts() throws Exception {
+        acceptedSell();
+        kis.reset();
+        cancelPages();
+        var history = reads.executeRead(owner, account.id(), new KisReadRequest.DailyOrders(DAY));
+        var linked = new com.stock.api.order.OrderHistoryLinks(db).attach(owner, account.id(), history).orders();
+        assertEquals(KisOrderHistory.Status.UNKNOWN, linked.getLast().status());
+        assertFalse(linked.getLast().cancelable());
+        assertTrue(linked.get(1).cancelable());
+        try (var active = session(owner)) {
+            cancelPages();
+            assertThrows(IllegalArgumentException.class, active::refresh);
+        }
+        assertEquals(State.OPEN, journal.find(owner, order.key()).orElseThrow().state());
+    }
+
+    @Test void legacyZeroCountersDoNotProveCancellationEvenWithBothReceipts() throws Exception {
+        acceptedSellAndCancel();
+        var rows = (ORIGINAL + "," + CANCELLATION).replace("cncl_cfrm_qty", "cnc_cfrm_qty");
+        var history = linkedHistory(rows);
+        assertEquals(2, history.size());
+        assertTrue(history.stream().allMatch(row -> row.status() == KisOrderHistory.Status.UNKNOWN
+                && row.cancelledQuantity() == 0 && !row.cancelable()));
+        try (var active = session(owner)) {
+            dailyReceipt(rows);
+            assertThrows(IllegalArgumentException.class, active::refresh);
+        }
+        assertEquals(2, db.queryForObject("SELECT count(*) FROM live_orders WHERE account_id=? AND state='OPEN'",
+                Integer.class, account.id()));
+    }
+
+    @Test void zeroCounterCancelDoesNotOverrideConflictsOrUnrelatedRows() throws Exception {
+        acceptedSellAndCancel();
+        try (var active = session(owner)) {
+            for (String invalid : List.of(
+                    ORIGINAL, CANCELLATION, ORIGINAL + "," + CANCELLATION + "," + CANCELLATION,
+                    ORIGINAL + "," + CANCELLATION.replace("0000000007", "0000000006"),
+                    ORIGINAL + "," + CANCELLATION.replace("0000000008", "0000000009"),
+                    ORIGINAL + "," + CANCELLATION.replace("135632", "120000"),
+                    ORIGINAL + "," + CANCELLATION.replace("00012", "00013"),
+                    ORIGINAL + "," + CANCELLATION.replace("KRX", "NXT"),
+                    ORIGINAL + "," + CANCELLATION.replace("0001A0", "005930"),
+                    ORIGINAL + "," + CANCELLATION.replace("\"ord_qty\":\"1\"", "\"ord_qty\":\"2\""),
+                    ORIGINAL + "," + CANCELLATION.replace("\"cncl_yn\":\"\"", "\"cncl_yn\":\"\",\"cnc_cfrm_qty\":\"1\""),
+                    ORIGINAL.replace("70000", "69900") + "," + CANCELLATION)) {
+                kis.reply(200, "{\"rt_cd\":\"0\",\"output1\":[" + invalid + "]}", "D");
+                assertThrows(IllegalArgumentException.class, active::refresh);
+            }
+        }
+        assertEquals(2, db.queryForObject("SELECT count(*) FROM live_orders WHERE account_id=? AND state='OPEN'",
+                Integer.class, account.id()));
+        assertTrue(inbox.list(owner, account).isEmpty());
+        assertTrue(kis.requests.stream().allMatch(r -> r.startsWith("GET ")));
+    }
+
+    @Test void cancelSessionMustStillBeFreshAfterWaitingForPermit() {
+        openParent(Side.SELL);
+        try (var channels = kis.channels(resolver, vault, tokens, json, fixed)) {
+            var actions = new KisLiveActions(policy, resolver, new JdbcLiveActions(database),
+                    () -> marketClock.instant(), Duration.ofSeconds(3), reads, channels);
+            var review = actions.draft(new KisOrder.Cancel(nextKey(), DAY, order.key(), 1)).review();
+            possible(10);
+            onMarket = () -> onMarket = () -> marketClock = InstantSource.fixed(NOW.plusSeconds(3));
+            var stale = assertThrows(com.stock.api.order.guard.OrderBlock.class, () -> actions.submit(review, true));
+            assertEquals("CANCEL_SESSION_UNAVAILABLE", stale.reason().name());
+            assertBlocked(review.id());
+        }
     }
 
     @Test void cancelDraftRechecksAccountLockAfterMarketReads() {
@@ -1483,8 +2175,8 @@ class KisOrderFlowTest {
     // Direct construction deliberately skips Spring startup to retain the original 1/s failure
     // as a regression test for the independent, last-moment freshness checks.
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(ints = {1, 3})
-    void newLimitBuyWithSharedRestBudget(int calls) {
+    @org.junit.jupiter.params.provider.CsvSource({"1,1", "3,1", "3,2"})
+    void newLimitBuyWithSharedRestBudget(int calls, int quantity) {
         allowInstrument();
         var request = new MockHttpServletRequest("POST", "/");
         var login = new AccountSession(owner, true);
@@ -1505,7 +2197,7 @@ class KisOrderFlowTest {
                         clock, Duration.ofSeconds(3), channels);
                 var controller = new LiveOrderController(server, market, resolver, journal, database, client);
                 var terms = new LiveOrderController.Terms(UUID.randomUUID(), DAY, LiveOrderController.Kind.LIMIT,
-                        order.symbol(), Side.BUY, 1, 70000L, null);
+                        order.symbol(), Side.BUY, quantity, 70000L, null);
                 openDayAndPrice();
                 kis.reply(PORTFOLIO);
                 var review = controller.draft(request, account.id(), terms).data().review();
@@ -1514,10 +2206,11 @@ class KisOrderFlowTest {
                 quote("20", false, clock);
                 for (int unit : new int[]{90000,70000}) {
                     kis.reply("""
-                            {"rt_cd":"0","output":{"nrcvb_buy_amt":"80000","ord_psbl_cash":"80000",
+                            {"rt_cd":"0","output":{"nrcvb_buy_amt":"%d","ord_psbl_cash":"%d",
                             "nrcvb_buy_qty":"%d","psbl_qty_calc_unpr":"%d"}}
-                            """.formatted(unit == 90000 ? 0 : 1, unit));
+                            """.formatted(quantity * 80000, quantity * 80000, unit == 90000 ? quantity - 1 : quantity, unit));
                 }
+                if (quantity > 1) quote("20", false, clock);
                 accepted(7);
                 if (calls == 1) {
                     var stale = assertThrows(IllegalStateException.class,
@@ -1527,7 +2220,8 @@ class KisOrderFlowTest {
                     assertBlocked(review.id());
                 } else {
                     assertEquals(State.OPEN, controller.submit(request, account.id(), review.id(), confirmed).data().state());
-                    assertEquals(4, kis.requests.stream().filter(r -> r.startsWith("GET")).count());
+                    assertTrue(kis.requests.getLast().contains("\"ORD_QTY\":\"" + quantity + "\""));
+                    assertEquals(quantity == 1 ? 4 : 6, kis.requests.stream().filter(r -> r.startsWith("GET")).count());
                     assertEquals(1, kis.requests.stream().filter(r -> r.startsWith("POST")).count());
                 }
             }
@@ -1535,6 +2229,10 @@ class KisOrderFlowTest {
     }
 
     private LiveOrderController viController(MockHttpServletRequest request) {
+        return viController(request, Optional.of(new Wiring().testFeed()));
+    }
+
+    private LiveOrderController viController(MockHttpServletRequest request, Optional<LiveMarketHealth> feed) {
         allowInstrument();
         var login = new AccountSession(owner, true);
         request.getSession().setAttribute(AccountSession.ATTRIBUTE, login);
@@ -1542,7 +2240,7 @@ class KisOrderFlowTest {
         // Do not share the cached trading day with other tests.
         var schedule = new KrxSessions(Map.of(DAY,
                 new KrxSessions.Hours(LocalTime.of(9, 0), LocalTime.of(15, 30))));
-        var market = new KrxOrderMarket(new KisQuoteSource(quotes, schedule), schedule, Optional.of(new Wiring().testFeed()));
+        var market = new KrxOrderMarket(new KisQuoteSource(quotes, schedule), schedule, feed);
         kis.reply("""
                 {"rt_cd":"0","output":[{"bass_dt":"20261224","opnd_yn":"Y"}]}
                 """);
@@ -1822,7 +2520,9 @@ class KisOrderFlowTest {
                 .andExpect(jsonPath("$.data.orderEnabled").value(false))
                 .andExpect(jsonPath("$.data.executionFeedConnected").value(false));
         allowInstrument();
-        org.mockito.Mockito.when(feed.connected(owner, account.id())).thenReturn(true);
+        org.mockito.Mockito.when(feed.snapshot(owner, account.id())).thenReturn(
+                new ExecutionFeedStatus.Snapshot(ExecutionFeedStatus.Phase.SUBSCRIBED,
+                        ExecutionFeedStatus.Rest.INCOMPLETE, NOW));
         ticker.set(Duration.ofMinutes(29).toNanos());
         mvc.perform(get(path).session(session)).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
@@ -1830,12 +2530,41 @@ class KisOrderFlowTest {
                 .andExpect(jsonPath("$.data.reason").value("READY"))
                 .andExpect(jsonPath("$.data.orderEnabled").value(true))
                 .andExpect(jsonPath("$.data.orderLocked").value(false))
-                .andExpect(jsonPath("$.data.executionFeedConnected").value(true));
+                .andExpect(jsonPath("$.data.executionFeedConnected").value(true))
+                .andExpect(jsonPath("$.data.executionFeed.phase").value("SUBSCRIBED"))
+                .andExpect(jsonPath("$.data.executionFeed.reconciliation").value("INCOMPLETE"))
+                .andExpect(jsonPath("$.data.executionFeed.lastNoticeAt").exists());
         ticker.set(Duration.ofMinutes(30).toNanos());
         mvc.perform(get(path).session(session)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.reason").value("ORDER_LOCKED"))
                 .andExpect(jsonPath("$.data.orderLocked").value(true))
                 .andExpect(jsonPath("$.data.orderEnabled").value(false));
+        assertTrue(kis.requests.isEmpty());
+    }
+
+    @Test void privateStatusChangeUsesNoInboxCursorAndNeverTurnsIntoAFill(
+            @Autowired ExecutionFeedStatus feed) throws Exception {
+        var http = new MockHttpSession();
+        http.setAttribute(AccountSession.ATTRIBUTE, new AccountSession(owner, true));
+        var subscribed = new ExecutionFeedStatus.Snapshot(ExecutionFeedStatus.Phase.SUBSCRIBED,
+                ExecutionFeedStatus.Rest.INCOMPLETE, NOW);
+        org.mockito.Mockito.when(feed.snapshot(owner,account.id())).thenReturn(
+                ExecutionFeedStatus.Snapshot.IDLE, subscribed, subscribed);
+        var stream = mvc.perform(get("/api/accounts/" + account.id() + "/live-notifications/stream")
+                .session(http)).andExpect(request().asyncStarted()).andReturn();
+        try {
+            for (int n=0; n<100 && !stream.getResponse().getContentAsString().contains("SUBSCRIBED"); n++)
+                Thread.sleep(50);
+        } finally {
+            http.invalidate();
+            stream.getAsyncResult(5000);
+        }
+        var data = stream.getResponse().getContentAsString();
+        assertTrue(data.indexOf("IDLE") >= 0 && data.indexOf("SUBSCRIBED") > data.indexOf("IDLE"));
+        assertTrue(data.contains("INCOMPLETE"));
+        assertEquals(2, data.lines().filter("event:execution-feed"::equals).count());
+        assertFalse(data.contains("id:"));
+        assertFalse(data.contains("live-notification"));
         assertTrue(kis.requests.isEmpty());
     }
 
@@ -2326,7 +3055,7 @@ class KisOrderFlowTest {
                 assertTrue(session.refresh().complete());
             }
             var result = controller.get(request, account.id(), review.id()).data();
-            assertEquals(MarketKey.Venue.NXT, result.review().terms().venue());
+            assertEquals(LiveOrderController.Route.NXT, result.review().terms().venue());
             assertEquals(State.FILLED, result.state());
             assertEquals(1, inbox.list(owner, account).size());
             var http = new MockHttpSession();

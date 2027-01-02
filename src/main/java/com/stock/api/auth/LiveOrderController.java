@@ -46,20 +46,26 @@ public final class LiveOrderController {
     public record Limits(boolean allowed, long tickSize, long maxQuantity) implements InstrumentLimits {}
     public record Server(Rules rules, Clock clock, Duration maxAge, KisOrderChannels channels) {}
     public enum Kind { LIMIT, MARKET, REVISE_LIMIT, REVISE_MARKET, CANCEL }
+    // SOR identifies an existing broker order. It must never become a market-data subscription.
+    public enum Route { KRX, NXT, SOR, INTEGRATED }
     public record Terms(@NotNull UUID clientOrderId, @NotNull LocalDate tradingDay, @NotNull Kind kind,
                         @NotNull @Pattern(regexp="[0-9A-Z]{6}") String symbol, @NotNull Side side,
                         @Positive long quantity, @Positive Long limitPrice, UUID originalClientOrderId,
-                        Venue venue,
-                        @Schema(description = "KRX 취소 시 선택한 당일 내역의 orderNo 원문. 앞자리 0 유지")
+                        Route venue,
+                        @Schema(description = "취소 시 선택한 당일 내역의 orderNo 원문. 앞자리 0 유지")
                         String originalOrderNo) {
         public Terms(UUID clientOrderId, LocalDate tradingDay, Kind kind, String symbol, Side side,
                      long quantity, Long limitPrice, UUID originalClientOrderId, Venue venue) {
             this(clientOrderId, tradingDay, kind, symbol, side, quantity, limitPrice, originalClientOrderId, venue, null);
         }
 
+        public Terms(UUID clientOrderId, LocalDate tradingDay, Kind kind, String symbol, Side side,
+                     long quantity, Long limitPrice, UUID originalClientOrderId, Venue venue, String originalOrderNo) {
+            this(clientOrderId, tradingDay, kind, symbol, side, quantity, limitPrice, originalClientOrderId,
+                    venue == null ? Route.KRX : Route.valueOf(venue.name()), originalOrderNo);
+        }
         public Terms {
-            // Existing clients that omit the venue use the original KRX contract.
-            if (venue == null) venue = Venue.KRX;
+            if (venue == null) venue = Route.KRX;
         }
 
         public Terms(UUID clientOrderId, LocalDate tradingDay, Kind kind, String symbol, Side side,
@@ -83,6 +89,8 @@ public final class LiveOrderController {
     private final JdbcLiveOrderJournal limits;
     private final JdbcLiveActions actions;
     private final KisAuthenticatedClient reads;
+    private final KisReceiptCancels receipts;
+    private final SellAll sellAll;
 
     LiveOrderController(Server server, KrxOrderMarket marketData, KisAccountResolver accounts, JdbcLiveOrderJournal limits,
                         DataSource database, KisAuthenticatedClient reads) {
@@ -92,6 +100,8 @@ public final class LiveOrderController {
         this.limits = limits;
         this.actions = new JdbcLiveActions(database);
         this.reads = reads;
+        this.receipts = new KisReceiptCancels(database, reads, server);
+        this.sellAll = new SellAll(database, reads, server.clock());
     }
 
     @PostConstruct
@@ -100,6 +110,8 @@ public final class LiveOrderController {
     }
 
     private final class Request implements KisLiveOrders.Policy {
+        private boolean exactSell;
+        public boolean requireExactSell() { return exactSell; }
         final HttpServletRequest http;
         final AccountSession login;
         final BrokerAccount account;
@@ -139,6 +151,11 @@ public final class LiveOrderController {
             if (!account.equals(target) || userId != currentUserId()) throw new SecurityException();
             return marketData.prepareChange(userId, target, key, price, server);
         }
+        public Supplier<KisLiveOrders.CancelWindow> prepareCancellation(long user, BrokerAccount target, MarketKey key) {
+            if (!account.equals(target) || user != currentUserId()) throw new SecurityException();
+            return marketData.prepareCancellation(key, server.clock());
+        }
+
         public Supplier<Market> prepareNewLimit(long userId, BrokerAccount target, MarketKey key, long price) {
             if (!account.equals(target) || userId != currentUserId()) throw new SecurityException();
             return marketData.prepare(userId, target, key, price, server);
@@ -168,9 +185,35 @@ public final class LiveOrderController {
     private void requireRoute(HttpServletRequest http, Terms terms) {
         var headers = http.getHeaders("X-Order-Venue");
         if ((headers.hasMoreElements() && (!terms.venue().name().equals(headers.nextElement()) || headers.hasMoreElements()))
-                || terms.venue() == Venue.INTEGRATED
-                || terms.venue() == Venue.NXT && (terms.kind() != Kind.LIMIT || !server.rules().manualLimits()))
+                || terms.venue() == Route.INTEGRATED
+                || terms.venue() == Route.SOR && terms.kind() != Kind.CANCEL
+                || terms.venue() != Route.KRX && (!server.rules().manualLimits()
+                    || terms.kind() != Kind.LIMIT && terms.kind() != Kind.CANCEL
+                    || terms.kind() == Kind.CANCEL && terms.originalOrderNo() == null))
             throw new OrderBlock(Reason.ROUTE_UNAVAILABLE);
+    }
+
+    @GetMapping("/sell-all")
+    ApiResponse<SellAll.Plan> sellAllPlan(HttpServletRequest http, @PathVariable long accountId,
+                                          @RequestParam String symbol) {
+        var request = new Request(http, accountId);
+        var plan = sellAll.read(request.currentUserId(), accountId, symbol);
+        if (request.tradingLocked(request.currentUserId(), request.account))
+            plan = new SellAll.Plan(accountId, plan.tradingDay(), symbol, plan.heldQuantity(),
+                    plan.sellableQuantity(), plan.pendingSells(), SellAll.Step.LOCKED);
+        return new ApiResponse<>(plan);
+    }
+
+    @PostMapping("/sell-all/drafts")
+    ApiResponse<Status> sellAllDraft(HttpServletRequest http, @PathVariable long accountId,
+                                     @Valid @RequestBody SellAll.Intent input) {
+        var request = new Request(http, accountId);
+        long user = request.currentUserId();
+        if (request.tradingLocked(user, request.account)) throw new SecurityException();
+        var terms = sellAll.next(sellAll.read(user, accountId, input.symbol()), input);
+        var result = draft(http, accountId, terms, request);
+        if (terms.kind() != Kind.CANCEL) sellAll.mark(user, accountId, result.data().review().id());
+        return result;
     }
 
     @PostMapping("/drafts")
@@ -180,14 +223,19 @@ public final class LiveOrderController {
             description = LIMIT_CONFLICT + VI_CONFLICT + " 주문 조건 충돌 시 ORDER_UNAVAILABLE.",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class)))
     ApiResponse<Status> draft(HttpServletRequest http, @PathVariable long accountId, @Valid @RequestBody Terms terms) {
-        var request = new Request(http, accountId);
+        return draft(http, accountId, terms, new Request(http, accountId));
+    }
+
+    private ApiResponse<Status> draft(HttpServletRequest http, long accountId, Terms terms, Request request) {
         requireRoute(http, terms);
         var key = new Key(request.account, terms.clientOrderId());
         var day = terms.tradingDay();
         long qty = terms.quantity();
         boolean limit = terms.kind() == Kind.LIMIT || terms.kind() == Kind.REVISE_LIMIT;
         boolean change = terms.kind() != Kind.LIMIT && terms.kind() != Kind.MARKET;
-        if (limit != (terms.limitPrice() != null) || change != (terms.originalClientOrderId() != null))
+        boolean receiptCancel = terms.kind() == Kind.CANCEL
+                && (terms.venue() != Route.KRX || terms.originalClientOrderId() == null);
+        if (limit != (terms.limitPrice() != null) || !receiptCancel && change != (terms.originalClientOrderId() != null))
             throw new IllegalArgumentException();
         if ((terms.kind() == Kind.CANCEL) != (terms.originalOrderNo() != null))
             throw new OrderBlock(Reason.REVIEW_MISMATCH);
@@ -201,10 +249,17 @@ public final class LiveOrderController {
             if (!terms.equals(result.data().review().terms())) throw new OrderBlock(Reason.REVIEW_MISMATCH);
             return result;
         }
+        var prior = receipts.byClient(user, accountId, terms.clientOrderId());
+        if (prior.isPresent()) {
+            if (!prior.get().review().terms().equals(terms)) throw new OrderBlock(Reason.REVIEW_MISMATCH);
+            return new ApiResponse<>(prior.get());
+        }
+        if (receiptCancel) return new ApiResponse<>(receipts.draft(request, accountId, terms));
+        var venue = Venue.valueOf(terms.venue().name());
         if (terms.kind() == Kind.LIMIT) {
-            var order = new LimitOrder(key, terms.symbol(), day, terms.side(), terms.limitPrice(), qty, terms.venue());
+            var order = new LimitOrder(key, terms.symbol(), day, terms.side(), terms.limitPrice(), qty, venue);
             if (request.manualLimits()) {
-                var market = new MarketKey(terms.symbol(), terms.venue(), day);
+                var market = new MarketKey(terms.symbol(), venue, day);
                 request.draftLimits(user, request.account, market, order.limitPrice()).requireLimit(order);
                 marketData.validateManualDraft(market, order.limitPrice(), server.clock());
             }
@@ -214,7 +269,7 @@ public final class LiveOrderController {
                 terms.side(), KisOrder.Market.INSTANCE, qty)));
         var original = new Key(request.account, terms.originalClientOrderId());
         var parent = actions.find(request.currentUserId(), original).orElseThrow(SecurityException::new);
-        if (parent.command().venue() != terms.venue()) throw new OrderBlock(Reason.ROUTE_UNAVAILABLE);
+        if (parent.command().venue() != venue) throw new OrderBlock(Reason.ROUTE_UNAVAILABLE);
         // The selected KIS row must independently identify the same target as the local client ID.
         if (terms.kind() == Kind.CANCEL && (parent.reference() == null
                 || !terms.originalOrderNo().equals(parent.reference().orderNumber())))
@@ -228,7 +283,9 @@ public final class LiveOrderController {
 
     @GetMapping("/{id}")
     ApiResponse<Status> get(HttpServletRequest http, @PathVariable long accountId, @PathVariable UUID id) {
-        return response(new Request(http, accountId).load(id));
+        var request = new Request(http, accountId);
+        var receipt = receipts.find(request.currentUserId(), accountId, id, true);
+        return receipt.isPresent() ? new ApiResponse<>(receipt.get()) : response(request.load(id));
     }
 
     @PostMapping("/{id}/submit")
@@ -240,6 +297,11 @@ public final class LiveOrderController {
     ApiResponse<Status> submit(HttpServletRequest http, @PathVariable long accountId,
                                @PathVariable UUID id, @Valid @RequestBody Confirmation input) {
         var request = new Request(http, accountId);
+        var receipt = receipts.find(request.currentUserId(), accountId, id, false);
+        if (receipt.isPresent()) {
+            requireRoute(http, receipt.get().review().terms());
+            return new ApiResponse<>(receipts.submit(request, accountId, id, input));
+        }
         var saved = request.load(id);
         var reviewed = response(saved).data().review();
         if (saved.state() != State.DRAFT) throw new OrderBlock(Reason.ORDER_STATE_CHANGED);
@@ -247,6 +309,7 @@ public final class LiveOrderController {
         if (!input.confirmed() || !reviewed.equals(input.review())
                 || (reviewed.terms().kind() != Kind.CANCEL && reviewed.estimatedPrice() == null))
             throw new OrderBlock(Reason.REVIEW_MISMATCH);
+        request.exactSell = sellAll.recheck(request.currentUserId(), accountId, id, reviewed.terms());
         if (saved.review().command() instanceof KisOrder.Cash cash && cash.price() instanceof KisOrder.Limit price) {
             request.orders.submit(id, new LimitOrder(cash.key(), cash.symbol(), cash.tradingDay(), cash.side(),
                     price.won(), cash.quantity(), cash.venue()), true);

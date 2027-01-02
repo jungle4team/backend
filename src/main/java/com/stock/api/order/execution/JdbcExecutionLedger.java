@@ -8,6 +8,8 @@ import com.stock.api.order.execution.ExecutionRecovery.Alert;
 import com.stock.api.order.execution.ExecutionRecovery.EventKey;
 import com.stock.api.order.execution.ExecutionRecovery.Kind;
 import com.stock.api.order.execution.ExecutionRecovery.Report;
+import com.stock.api.order.execution.ExecutionRecovery.Review;
+import com.stock.api.order.execution.ExecutionRecovery.ReviewReason;
 import com.stock.api.order.execution.KisExecutions.*;
 import com.stock.api.order.port.OrderGateway.Side;
 import com.stock.api.order.port.OrderGateway.State;
@@ -17,6 +19,8 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import tools.jackson.databind.JsonNode;
+
 import javax.sql.DataSource;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -25,7 +29,8 @@ import java.util.*;
 
 /** The live journal owns order identity. Neither WebSocket notices nor lookups can create orders. */
 final class JdbcExecutionLedger {
-    private record Mapping(UUID key, Order order, Long limit, boolean cancel, State state, String venue) {}
+    private record Mapping(UUID key, Order order, Long limit, boolean cancel, State state, String venue,
+                           UUID parent, Long canceledBefore) {}
     private record Pending(UUID order, long sequence) {}
 
     private final JdbcTemplate db;
@@ -34,11 +39,16 @@ final class JdbcExecutionLedger {
     private final JdbcLiveActions journal;
     private static final String MAPPINGS = """
             SELECT id, symbol, side, quantity, limit_price, venue, broker_branch, broker_order_no, state, action_kind,
+                   original_id, parent_canceled_before,
                    (SELECT p.broker_order_no FROM live_orders p WHERE p.id=live_orders.original_id) AS original_no
               FROM live_orders WHERE account_id = ? AND trading_day = ?
                AND broker_branch IS NOT NULL AND broker_order_no IS NOT NULL
                AND state IN ('OPEN', 'PARTIALLY_FILLED', 'FILLED', 'CANCELED', 'REJECTED')
             """;
+
+    VerifiedCancellations cancellations(List<JsonNode> rows) {
+        return VerifiedCancellations.resolve(db, scope.account().id(), scope.day(), rows);
+    }
 
     JdbcExecutionLedger(DataSource database, Scope scope) {
         this.scope = scope;
@@ -54,7 +64,8 @@ final class JdbcExecutionLedger {
         var order = new Order(id, Optional.ofNullable(rs.getString("original_no")), rs.getString("symbol"),
                 Side.valueOf(rs.getString("side")), rs.getLong("quantity"));
         return new Mapping(rs.getObject("id", UUID.class), order, rs.getObject("limit_price", Long.class),
-                "CANCEL".equals(rs.getString("action_kind")), State.valueOf(rs.getString("state")), rs.getString("venue"));
+                "CANCEL".equals(rs.getString("action_kind")), State.valueOf(rs.getString("state")), rs.getString("venue"),
+                rs.getObject("original_id", UUID.class), rs.getObject("parent_canceled_before", Long.class));
     }
 
     static final class Unmapped extends IllegalArgumentException {
@@ -173,24 +184,34 @@ final class JdbcExecutionLedger {
         return journal.find(entry.userId(), entry.id()).orElseThrow();
     }
 
-    State recover(Entry entry, long token, Map<Id, Snapshot> rows, Runnable authorize) {
+    Review recover(Entry entry, long token, Map<Id, Snapshot> rows, Runnable authorize) {
         return tx.execute(status -> {
             var current = lockRecovery(entry);
             authorize.run();
-            if (current.state().confirmed()) return current.state();
+            if (current.state().confirmed()) return new Review(current.state(), null);
             if (!entry.equals(current) || token != db.queryForObject("""
                     SELECT max(id) FROM live_order_events WHERE order_id=? AND event_type='RECOVERY_STARTED'
                     """, Long.class, entry.id())) throw new IllegalStateException("Superseded lookup");
 
             var ref = entry.reference();
-            if (ref == null) return unresolved(entry);
+            if (ref == null) {
+                boolean notice = db.queryForObject("""
+                        SELECT EXISTS (SELECT 1 FROM live_pending_notices WHERE candidate_id=?
+                                       UNION ALL SELECT 1 FROM live_execution_notices WHERE order_id=?)
+                        """, Boolean.class, entry.id(), entry.id());
+                if (notice) return unresolved(entry, ReviewReason.PENDING_NOTICE);
+                // A same-side order may have been placed outside this service. Never bind by similarity.
+                boolean candidate = rows.values().stream().map(Snapshot::order)
+                        .anyMatch(o -> o.symbol().equals(entry.symbol()) && o.side() == entry.side());
+                return unresolved(entry, candidate ? ReviewReason.BROKER_CANDIDATE : ReviewReason.NO_MATCH);
+            }
             var id = new Id(scope, ref.branch(), ref.orderNumber());
             var order = new Order(id, Optional.ofNullable(entry.originalReference()).map(r -> r.orderNumber()),
                     entry.symbol(), entry.side(), entry.command().quantity());
             var row = rows.get(id);
             if (row == null || !row.order().equals(order) || !entry.command().venue().name().equals(row.exchange())) return unresolved(entry);
             // Check the locked order's notices first. confirmParent can advance the parent and publish an alert.
-            var mapped = new Mapping(entry.id(), order, null, entry.command() instanceof KisOrder.Cancel, entry.state(), entry.command().venue().name());
+            var mapped = new Mapping(entry.id(), order, null, entry.command() instanceof KisOrder.Cancel, entry.state(), entry.command().venue().name(), null, null);
             var history = read(mapped);
             var result = ExecutionReconciler.restore(history).accept(row);
             if (result.change() != ExecutionReconciler.Change.FIRST || !supportsRecovery(result, history))
@@ -201,15 +222,19 @@ final class JdbcExecutionLedger {
             append(mapped, row, ExecutionRecovery.alertFor(row, 0));
             db.update("INSERT INTO live_order_events(order_id,event_type) VALUES (?,?)",
                     entry.id(), "RECOVERED_" + row.state());
-            return row.state();
+            return new Review(row.state(), null);
         });
     }
 
-    private State unresolved(Entry entry) {
+    private Review unresolved(Entry entry) {
+        return unresolved(entry, ReviewReason.RECEIPT_MISMATCH);
+    }
+
+    private Review unresolved(Entry entry, ReviewReason reason) {
         if (entry.state() == State.SUBMITTING)
             db.update("UPDATE live_orders SET state='UNKNOWN' WHERE id=?", entry.id());
         db.update("INSERT INTO live_order_events(order_id,event_type) VALUES (?, 'MANUAL_REVIEW')", entry.id());
-        return State.UNKNOWN;
+        return new Review(State.UNKNOWN, reason);
     }
 
     private static boolean supportsRecovery(ExecutionReconciler.Result result, ExecutionReconciler.History history) {
@@ -259,9 +284,11 @@ final class JdbcExecutionLedger {
             var mapped = db.query(MAPPINGS + " ORDER BY id FOR UPDATE", this::mapping, scope.account().id(), scope.day());
             var missing = new HashSet<Id>();
             var index = new HashMap<Id, Mapping>();
+            var byKey = new HashMap<UUID, Mapping>();
             for (var item : mapped) {
                 var id = item.order().id();
                 index.put(id, item);
+                byKey.put(item.key(), item);
                 var row = rows.get(id);
                 if (row == null) missing.add(id);
                 else if (!item.venue().equals(row.exchange()) || !item.order().equals(row.order()) || item.cancel() && row.filled() > 0)
@@ -270,6 +297,7 @@ final class JdbcExecutionLedger {
             if (!missing.isEmpty()) return new Report(Map.of(), Set.copyOf(missing));
 
             var results = new LinkedHashMap<Id, ExecutionReconciler.Result>();
+            var confirmations = new ArrayList<Mapping>();
             for (var row : rows.values()) {
                 Id id = row.order().id();
                 var item = index.get(id);
@@ -277,6 +305,10 @@ final class JdbcExecutionLedger {
                 var history = read(item);
                 var result = ExecutionReconciler.restore(history).accept(row);
                 results.put(id, result);
+                if (item.cancel() && item.canceledBefore() != null && result.current()
+                        && result.coverage() == ExecutionReconciler.Coverage.UNRESOLVED
+                        && row.canceled() == item.order().quantity() && supportsRecovery(result, history))
+                    confirmations.add(item);
                 switch (result.change()) {
                     case FIRST, ADVANCED -> {
                         long previous = history.confirmed() == null ? 0 : history.confirmed().filled();
@@ -284,6 +316,17 @@ final class JdbcExecutionLedger {
                     }
                     default -> { }
                 }
+            }
+            // A cancellation acknowledgement has no quantity. Only resolve it after BOTH rows
+            // were checked against the same complete day, independently of page/arrival order.
+            for (var child : confirmations) {
+                var parent = byKey.get(child.parent());
+                if (parent == null || parent.cancel() || !parent.venue().equals(child.venue())) continue;
+                var source = results.get(parent.order().id());
+                if (!source.complete() || source.confirmed().orElseThrow().canceled() - child.canceledBefore()
+                        < child.order().quantity()) continue;
+                results.computeIfPresent(child.order().id(), (id, r) -> new ExecutionReconciler.Result(
+                        r.change(), ExecutionReconciler.Coverage.MATCHED, r.confirmed()));
             }
             return new Report(Map.copyOf(results), Set.of());
         });

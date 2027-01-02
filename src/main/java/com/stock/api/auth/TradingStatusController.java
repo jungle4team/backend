@@ -26,7 +26,8 @@ record TradingStatusController(Optional<Live> live) {
     enum Reason { LIVE_DISABLED, ACCOUNT_REQUIRED, MULTIPLE_ACCOUNTS, ORDER_LOCKED, NO_PERMISSION, READY }
 
     record TradingStatus(Mode mode, Long accountId, boolean accountConnected, boolean orderEnabled,
-                         boolean orderLocked, boolean executionFeedConnected, Reason reason,
+                         boolean orderLocked, boolean executionFeedConnected, ExecutionFeedStatus.Snapshot executionFeed,
+                         Reason reason,
                          @JsonInclude(JsonInclude.Include.NON_NULL) InstrumentPermission instrument) {}
 
     @Schema(description = "당일 종목·거래소 권한과 주문당 수량 상한. 장 운영 여부와 실제 주문 가능 수량은 별도 확인")
@@ -49,13 +50,13 @@ record TradingStatusController(Optional<Live> live) {
             var ids = accounts.activeCandidates(user);
             boolean idle = member.ordersLocked();
             if (ids.size() > 1)
-                return new TradingStatus(Mode.LIVE, null, true, false, idle, false, Reason.MULTIPLE_ACCOUNTS, instrument);
+                return new TradingStatus(Mode.LIVE, null, true, false, idle, false, ExecutionFeedStatus.Snapshot.IDLE, Reason.MULTIPLE_ACCOUNTS, instrument);
             if (ids.isEmpty() || !accounts.active(user, ids.getFirst()))
-                return new TradingStatus(Mode.LIVE, null, false, false, idle, false, Reason.ACCOUNT_REQUIRED, instrument);
+                return new TradingStatus(Mode.LIVE, null, false, false, idle, false, ExecutionFeedStatus.Snapshot.IDLE, Reason.ACCOUNT_REQUIRED, instrument);
 
             long id = ids.getFirst();
             var account = new BrokerAccount(id);
-            boolean connected = feed.map(status -> status.connected(user, id)).orElse(false);
+            var snapshot = feed.map(status -> status.snapshot(user, id)).orElse(ExecutionFeedStatus.Snapshot.IDLE);
             Reason reason = idle ? Reason.ORDER_LOCKED
                     : server.rules().locked(user, account) ? Reason.NO_PERMISSION : Reason.READY;
             if (reason == Reason.READY && instrument != null && instrument.venue() != Venue.INTEGRATED
@@ -66,7 +67,7 @@ record TradingStatusController(Optional<Live> live) {
                 if (limits.allowed() && limits.maxQuantity() > 0)
                     instrument = new InstrumentPermission(key.symbol(), key.venue(), true, limits.maxQuantity());
             }
-            return new TradingStatus(Mode.LIVE, id, true, reason == Reason.READY, idle, connected, reason, instrument);
+            return new TradingStatus(Mode.LIVE, id, true, reason == Reason.READY, idle, snapshot.connected(), snapshot, reason, instrument);
         }
     }
 
@@ -84,7 +85,7 @@ record TradingStatusController(Optional<Live> live) {
         var instrument = InstrumentPermission.requested(symbol, venue);
         if (live.isEmpty() || live.get().server().rules().mode() != LiveOrderGuard.Mode.LIVE)
             return new ApiResponse<>(new TradingStatus(Mode.DISABLED, null, false, false, false, false,
-                    Reason.LIVE_DISABLED, instrument));
+                    ExecutionFeedStatus.Snapshot.IDLE, Reason.LIVE_DISABLED, instrument));
         return new ApiResponse<>(live.get().read(member, instrument));
     }
 }

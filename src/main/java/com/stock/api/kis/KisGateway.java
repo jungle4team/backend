@@ -40,7 +40,7 @@ class KisGateway {
     private static final DateTimeFormatter EXPIRY = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss")
             .withResolverStyle(java.time.format.ResolverStyle.STRICT);
     private final HttpClient client = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NEVER).build();
+            .connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build();
     private final ObjectMapper json;
     private final URI origin;
     private final KisRestTransport rest;
@@ -208,7 +208,7 @@ class KisGateway {
     }
 
     private HttpRequest.Builder request(URI uri) {
-        return HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(6))
+        return HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(9))
                 .header("Content-Type", "application/json; charset=utf-8");
     }
 

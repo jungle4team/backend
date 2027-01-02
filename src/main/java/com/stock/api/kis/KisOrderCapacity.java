@@ -56,7 +56,11 @@ public final class KisOrderCapacity implements AccountReader {
         boolean covered = price > 1 && price <= upperPrice && limit.unitPrice() == price && limit.quantity() >= 1
                 && cash.compareTo(BigDecimal.valueOf(price)) >= 0
                 && market.unitPrice() > 0 && (market.quantity() >= 1 || pricedAtCeiling);
-        return new Capacity(cash, covered ? 1 : 0, 0, started);
+        // The market quote may assume the upper price. Use the exact limit quantity,
+        // bounded independently by the cash available in both responses.
+        long quantity = covered ? cash.divideToIntegralValue(BigDecimal.valueOf(price))
+                .min(BigDecimal.valueOf(limit.quantity())).longValueExact() : 0;
+        return new Capacity(cash, quantity, 0, started);
     }
 
     private long sellable(long userId, long accountId, MarketKey key) {

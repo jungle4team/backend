@@ -22,6 +22,32 @@ import static org.mockito.Mockito.*;
 
 @Timeout(15)
 class KisOrderHttpTest {
+    @Test void diagnosticsDistinguishTimeoutAndBrokerLimitsWithoutPayloads() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(KisOrderHttp.class);
+        var sink = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        sink.start();
+        logger.addAppender(sink);
+        try {
+            long start = System.nanoTime();
+            KisOrderHttp.diagnostic("TTTC0011U", start, 0, "12345678", "TRANSPORT",
+                    new java.util.concurrent.CompletionException(new java.net.http.HttpConnectTimeoutException("secret")));
+            KisOrderHttp.diagnostic("TTTC0011U", start, 0, null, "TRANSPORT", new java.net.http.HttpTimeoutException("secret"));
+            var rate = assertThrows(com.stock.api.kis.ratelimit.KisRestExecutor.RateLimited.class,
+                    () -> com.stock.api.kis.ratelimit.KisRestExecutor.RateLimited.check(500, "EGW00215"));
+            KisOrderHttp.diagnostic("TTTC0011U", start, 0, null, "TRANSPORT", rate);
+            assertTrue(sink.list.get(0).getFormattedMessage().contains("stage=CONNECT_TIMEOUT"));
+            assertTrue(sink.list.get(1).getFormattedMessage().contains("stage=RESPONSE_TIMEOUT"));
+            assertTrue(sink.list.get(2).getFormattedMessage().contains("stage=RATE_LIMIT http=500 msg_cd=EGW00215"));
+            for (var event : sink.list) {
+                assertNull(event.getThrowableProxy());
+                assertFalse(event.getFormattedMessage().matches(".*(secret|12345678).*"));
+            }
+        } finally {
+            logger.detachAppender(sink);
+            sink.stop();
+        }
+    }
+
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-24T01:20:00Z"), ZoneOffset.UTC);
     private static final LocalDate DAY = LocalDate.now(CLOCK);
     private static final BrokerAccount ACCOUNT = new BrokerAccount(12);
