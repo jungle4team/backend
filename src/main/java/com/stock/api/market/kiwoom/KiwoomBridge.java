@@ -1,5 +1,6 @@
 package com.stock.api.market.kiwoom;
 
+import com.stock.api.alert.MarketAlertEngine;
 import com.stock.api.market.candle.CandleHistory;
 import com.stock.api.order.guard.OrderBlock;
 import com.stock.api.market.model.*;
@@ -20,6 +21,7 @@ import static com.stock.api.market.stream.MarketDataProvider.KST;
 
 /** One authenticated writer, many independent tabs. Replays only affect durable history. */
 final class KiwoomBridge implements KiwoomCollector {
+    private final java.util.function.Consumer<MarketAlertEngine.Frame> watches;
     private final KiwoomStore store;
     private final Clock clock;
     private final long ttl;
@@ -66,6 +68,12 @@ final class KiwoomBridge implements KiwoomCollector {
     }
 
     KiwoomBridge(KiwoomStore store, Clock clock, long ttl, ApplicationEventPublisher events, KiwoomTradingDay days) {
+        this(store,clock,ttl,events,days,ignored -> {});
+    }
+
+    KiwoomBridge(KiwoomStore store, Clock clock, long ttl, ApplicationEventPublisher events,
+                 KiwoomTradingDay days, java.util.function.Consumer<MarketAlertEngine.Frame> watches) {
+        this.watches=watches;
         this.days=days;
         this.store=store;
         this.shares = new KiwoomListedShares(store.history.directory());
@@ -89,6 +97,7 @@ final class KiwoomBridge implements KiwoomCollector {
         checks = null;
         witnessed = false;
         riskWatermark.clear();
+        if (real()) watches.accept(MarketAlertEngine.Frame.offline());
         tail = false;
         operation = null;
         trades.clear();
@@ -145,6 +154,7 @@ final class KiwoomBridge implements KiwoomCollector {
             checks = controls == null ? null : controls.monotonic(riskWatermark);
             return ack;
         } catch (RuntimeException failure) {
+            if (real()) watches.accept(MarketAlertEngine.Frame.offline());
             checks = null;
             throw failure;
         } finally {
@@ -204,6 +214,13 @@ final class KiwoomBridge implements KiwoomCollector {
         }
         boolean idle = phase==MarketPhase.PRE_OPEN || phase==MarketPhase.AFTER_HOURS;
         status = new Status(feed,day,idle ? Phase.IDLE : Phase.STREAMING,heartbeat,lastTrade,lastBook);
+        if (real() && controls != null) {
+            if (phase == MarketPhase.REGULAR) {
+                var prints = commit.added().stream().filter(row -> row.trade()!=null)
+                        .map(row -> new MarketAlertEngine.Print(row.trade(),row.received())).toList();
+                watches.accept(new MarketAlertEngine.Frame(feed,controls.pulse(),prints));
+            } else watches.accept(MarketAlertEngine.Frame.offline());
+        }
         return commit.ack();
     }
 

@@ -11,6 +11,7 @@ import org.springframework.web.server.ResponseStatusException;
 import static com.stock.api.alert.AlertRoom.*;
 import static org.springframework.http.HttpStatus.UNAUTHORIZED;
 
+@org.springframework.context.annotation.Profile("!prod")
 @RestController
 @RequestMapping("/api")
 public class AlertController {

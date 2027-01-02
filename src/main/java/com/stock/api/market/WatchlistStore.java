@@ -1,6 +1,7 @@
 package com.stock.api.market;
 
 import java.time.Instant;
+import org.springframework.context.ApplicationEventPublisher;
 import java.util.List;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -15,7 +16,11 @@ public class WatchlistStore {
 
     private final JdbcTemplate db;
 
-    WatchlistStore(JdbcTemplate db) {
+    public record MembershipChanged(long userId) {}
+    private final ApplicationEventPublisher events;
+
+    WatchlistStore(JdbcTemplate db, ApplicationEventPublisher events) {
+        this.events = events;
         this.db = db;
     }
 
@@ -45,14 +50,17 @@ public class WatchlistStore {
         // Hold the listing's active state through insertion while the master can refresh concurrently.
         if (db.queryForList("SELECT id FROM stocks WHERE id = ? AND is_active FOR SHARE",
                 Long.class, stockId).isEmpty()) return false;
-        db.update("""
+        int inserted = db.update("""
                 INSERT INTO watchlists (user_id, stock_id) VALUES (?, ?)
                 ON CONFLICT (user_id, stock_id) DO NOTHING
                 """, userId, stockId);
+        if (inserted > 0) events.publishEvent(new MembershipChanged(userId));
         return true;
     }
 
+    @Transactional
     void remove(long userId, long stockId) {
-        db.update("DELETE FROM watchlists WHERE user_id = ? AND stock_id = ?", userId, stockId);
+        if (db.update("DELETE FROM watchlists WHERE user_id = ? AND stock_id = ?", userId, stockId)>0)
+            events.publishEvent(new MembershipChanged(userId));
     }
 }

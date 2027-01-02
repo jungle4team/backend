@@ -35,7 +35,8 @@ class AccountAccessConfig implements WebMvcConfigurer {
     @Bean
     @Profile(KisProfiles.PRODUCTION)
     MappedInterceptor productionMarketSession() {
-        return new MappedInterceptor(new String[]{"/api/stocks/*/**", "/ws/market"}, new SessionGuard(true));
+        return new MappedInterceptor(new String[]{"/api/stocks/*/**", "/ws/market",
+                "/api/price-alerts", "/api/price-alerts/**", "/api/notifications", "/api/notifications/**"}, new SessionGuard(true));
     }
 
     @Bean

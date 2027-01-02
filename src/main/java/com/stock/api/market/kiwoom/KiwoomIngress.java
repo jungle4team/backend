@@ -1,6 +1,7 @@
 package com.stock.api.market.kiwoom;
 
 import com.stock.api.kis.KisProfiles;
+import com.stock.api.alert.MarketAlertEngine;
 import com.stock.api.market.KiwoomReference;
 import java.nio.file.Path;
 import com.stock.api.market.quote.KrxSessions;
@@ -45,13 +46,13 @@ class KiwoomIngress {
 
         @Bean KiwoomBridge kiwoomBridge(@Value("${market.collector.id}") String id,
                 @Value("${market.collector.timeout-ms:10000}") long timeout, JdbcTemplate db,
-                TransactionTemplate tx,ObjectMapper json,ApplicationEventPublisher events, KrxSessions sessions,
+                TransactionTemplate tx,ObjectMapper json,ApplicationEventPublisher events, KrxSessions sessions, MarketAlertEngine engine,
                 @Value("${market.collector.history-directory:}") String history,
                 @Value("${market.collector.live-token:}") String liveToken) {
             Path daily = history.isBlank() ? null : Path.of(history).resolve(liveToken.isEmpty() ? "mock" : "live");
             if (!liveToken.isEmpty()) {
                 var store = new KiwoomStore("live:"+id,db,tx,json,daily);
-                return new KiwoomBridge(store,Clock.systemUTC(),timeout,events,new KiwoomTradingDay(sessions,store));
+                return new KiwoomBridge(store,Clock.systemUTC(),timeout,events,new KiwoomTradingDay(sessions,store),engine::onFrame);
             }
             return new KiwoomBridge(new KiwoomStore(id,db,tx,json,daily),Clock.systemUTC(),timeout,events);
         }

@@ -34,6 +34,11 @@ class MarketRuntimeMigrationTest {
             assertEquals(6, upgrade.migrate().migrationsExecuted);
             upgrade.validate();
             assertEquals(0, upgrade.migrate().migrationsExecuted);
+            var watches=config.target("36").load();
+            assertEquals(1,watches.migrate().migrationsExecuted);
+            watches.validate();
+            assertEquals(0,watches.migrate().migrationsExecuted);
+            assertEquals(0,db.queryForObject("SELECT count(*) FROM "+schema+".member_market_watches",Integer.class));
             assertEquals(ref, db.queryForObject("SELECT account_ref FROM " + schema
                     + ".broker_accounts WHERE id=? AND user_id=?", UUID.class, account, user));
             assertEquals(6, db.queryForObject("SELECT count(*) FROM " + schema

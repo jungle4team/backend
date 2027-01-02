@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | [Flyway V1~V29](../src/main/resources/db/migration) | 기본 스키마에 테이블 37개, 외래키 42개 | 애플리케이션 테이블만 집계한다. V28에서 선택 기록 테이블을 추가하고 V29에서 일일 사용액을 보존한다. |
 | [시세·거래 V30~V35](production-runtime.md#db-이력-확인) | 주문 대조 실행권, 키움 수신, 종목 초기 적재, 거래일, 분봉 조회 인덱스, 거래 권한 이력 | V29 적용 후 순서대로 적용한다. |
+| [회원 감시 V36](market-alerts.md) | member_market_watches, member_market_notices | 회원별 단일 종목·관심종목 감시와 알림 커서. 증권 계좌 연결과 무관하다. |
 | 녹화용 V1~V3 | 테이블 7개, 외래키 5개 | [가상 주문](../src/main/resources/db/order/virtual_orders.sql) 3개, [알림](../src/main/resources/db/migration/V7__alerts.sql) 2개, [매수 이유](../src/main/resources/db/replay/V3__create_trade_reasons.sql) 2개. 기본 스키마와 분리한다. |
 
 특정 DB에 적용된 버전은 해당 DB의 `flyway_schema_history`에서 확인한다. 앞의 두 물리 ERD에서 연결선은 SQL 외래키를 나타낸다. [팀 논리 설계](#팀-논리-설계와-구현-후보)에는 구현 후보와 업무상 연결도 포함된다.
@@ -211,6 +212,7 @@ V20까지 적용된 DB에서는 V21 자산 스냅샷, V22 주문 취소 요청, 
 | [V33](../src/main/resources/db/migration/V33__kiwoom_trading_days.sql) | 키움 실전 개장 근거 |
 | [V34](../src/main/resources/db/migration/V34__kiwoom_history_lookup.sql) | 키움 분봉의 수집기·종목·날짜·분 조회 인덱스 |
 | [V35](../src/main/resources/db/migration/V35__live_permission_audit.sql) | 운영 주문 권한 변경 이력 |
+| [V36](../src/main/resources/db/migration/V36__member_market_alerts.sql) | 회원별 시세 감시와 알림 이력 |
 
 ```mermaid
 erDiagram
