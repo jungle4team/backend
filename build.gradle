@@ -15,8 +15,12 @@ repositories { mavenCentral() }
 dependencies {
     implementation platform(org.springframework.boot.gradle.plugin.SpringBootPlugin.BOM_COORDINATES)
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    implementation 'org.springframework:spring-websocket'
+    implementation 'org.springframework.boot:spring-boot-starter-security-oauth2-client'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
     implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
     implementation 'org.springframework.boot:spring-boot-starter-flyway'
+    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.3.1'
     runtimeOnly 'org.flywaydb:flyway-database-postgresql'
     runtimeOnly 'org.postgresql:postgresql'
 
@@ -24,4 +28,37 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
-tasks.named('test') { useJUnitPlatform() }
+tasks.named('test') {
+    useJUnitPlatform()
+
+    // 녹화 파일은 로컬에서만 읽고 빌드 캐시에 포함하지 않는다.
+    def replay = providers.environmentVariable('KIS_TICKS').isPresent()
+    inputs.property('replayEnabled', replay)
+    def live = providers.environmentVariable("KIS_LIVE_QUOTE_FILE").isPresent()
+    inputs.property("liveQuoteEnabled", live)
+    def demo = providers.environmentVariable('KIS_DEMO_TAPE').isPresent()
+    inputs.property('demoEnabled', demo)
+    if (replay || live || demo) {
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf('Local KIS tests') { true }
+    }
+}
+
+// Give the standalone replay profile its own schema and migration history.
+// Package the canonical order SQL once more under a Flyway versioned name.
+tasks.named('processResources') {
+    // V8 depends on the account module. Standalone market worktrees have no V1/V2.
+    def accounts = file('src/main/resources/db/migration/V2__create_broker_accounts.sql').isFile()
+    inputs.property('accountSchema', accounts)
+    if (!accounts) exclude 'db/migration/V8__live_account_ownership.sql'
+    from('src/main/resources/db/migration') {
+        include 'V7__alerts.sql'
+        into 'db/replay'
+        rename 'V7__alerts.sql', 'V2__replay_alerts.sql'
+    }
+    from('src/main/resources/db/order') {
+        include 'virtual_orders.sql'
+        into 'db/replay'
+        rename 'virtual_orders.sql', 'V1__virtual_orders.sql'
+    }
+}

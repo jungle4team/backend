@@ -1,0 +1,121 @@
+package com.stock.api.common.config;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+
+@SpringBootTest
+@AutoConfigureMockMvc(addFilters = false)
+@ActiveProfiles("local")
+class OpenApiTests {
+    @Test void assetSnapshotsDocumentLocalReads(@Autowired MockMvc mvc) throws Exception {
+        String route = "/api/accounts/{accountId}/asset-snapshots";
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk());
+        for (String path : java.util.List.of(route, route + "/{tradingDate}")) {
+            var responses = "$.paths['" + path + "'].get.responses";
+            for (String status : java.util.List.of("200", "400", "401", "403", "404"))
+                result.andExpect(jsonPath(responses + "['" + status + "']").exists());
+            result.andExpect(jsonPath(responses + "['502']").doesNotExist());
+        }
+        result.andExpect(jsonPath("$.components.schemas.AssetSnapshotList.properties.snapshots.type").value("array"))
+                .andExpect(jsonPath("$.components.schemas.AssetSnapshotDetail.properties.positions.type").value("array"));
+    }
+
+    @Test
+    void watchlistsUseStockIdsAndRequireCsrfForWrites(@Autowired MockMvc mvc) throws Exception {
+        String item = "$.paths['/api/watchlists/{stockId}']";
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths['/api/watchlists'].get.responses['401']").exists())
+                .andExpect(jsonPath("$.components.schemas.WatchlistItem.properties.stockId").exists())
+                .andExpect(jsonPath(item + ".put.responses['204']").exists())
+                .andExpect(jsonPath(item + ".put.responses['404']").exists())
+                .andExpect(jsonPath(item + ".delete.responses['204']").exists())
+                .andExpect(jsonPath(item + ".put.parameters[?(@.name == 'X-CSRF-TOKEN' && @.required)]").isNotEmpty())
+                .andExpect(jsonPath(item + ".delete.parameters[?(@.name == 'X-CSRF-TOKEN' && @.required)]").isNotEmpty());
+    }
+
+    @Test
+    void accountDocumentation(@Autowired MockMvc mvc) throws Exception {
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths['/api/stocks'].get.responses['200'].content").exists())
+                .andExpect(jsonPath("$.paths['/api/stocks'].get.responses['400']").exists())
+                .andExpect(jsonPath("$.paths['/api/stocks'].get.responses['503']").exists())
+                .andExpect(jsonPath("$.components.schemas.Stock.properties.stockType").exists())
+                .andExpect(jsonPath("$.components.schemas.Stock.properties.sector").exists())
+                .andExpect(jsonPath("$.components.schemas.Stock.properties.etf").exists())
+                .andExpect(jsonPath("$.components.schemas.EtfProfile.properties.multiplier.type").value("number"))
+                .andExpect(jsonPath("$.components.schemas.EtfProfile.properties.needsReview.type").value("boolean"))
+                .andExpect(jsonPath("$.components.schemas.Sector.properties.needsReview").exists())
+                .andExpect(jsonPath("$.paths['/api/trading/status'].get.responses['400']").exists())
+                .andExpect(jsonPath("$.components.schemas.TradingStatus.properties.instrument").exists())
+                .andExpect(jsonPath("$.components.schemas.InstrumentPermission.properties.permitted.type").value("boolean"))
+                .andExpect(jsonPath("$.components.schemas.Entry.properties.venue.enum[1]").value("NXT"))
+                .andExpect(jsonPath("$.components.schemas.Entry.properties.unfilledAmountKrw.type").value("number"))
+                .andExpect(jsonPath("$.components.schemas.Entry.properties.orderRole.enum[1]").value("AMEND_OR_CANCEL"))
+                .andExpect(jsonPath("$.components.schemas.OrderCapacityResponse.properties.limitReference").exists())
+                .andExpect(jsonPath("$.components.schemas.LimitReference.properties.buyableQuantity.type").value("integer"))
+                .andExpect(jsonPath("$.paths['/api/accounts'].post.responses['403'].description")
+                        .value(org.hamcrest.Matchers.containsString("KIS_AUTH_FAILED")))
+                .andExpect(jsonPath("$.components.schemas.KisCredentials.properties.environment.enum[0]").value("REAL"))
+                .andExpect(jsonPath("$.paths['/api/accounts'].post.summary").value("한투 실전계좌 연결"))
+                .andExpect(jsonPath("$.paths['/api/accounts'].post.responses['201'].content").exists())
+                .andExpect(jsonPath("$.paths['/api/accounts'].post.responses['200'].content").exists())
+                .andExpect(jsonPath("$.paths['/api/accounts'].post.responses['403'].content['application/json'].schema['$ref']")
+                        .value("#/components/schemas/ApiError"))
+                .andExpect(jsonPath("$.paths['/api/accounts'].get.responses['401']").exists())
+                .andExpect(jsonPath("$.components.schemas.BalanceResponse.properties.totalAssetsKrw.type").value("number"))
+                .andExpect(jsonPath("$.components.schemas.BalanceResponse.properties.netAssetsKrw.type")
+                        .value(org.hamcrest.Matchers.containsInAnyOrder("number", "null")))
+                .andExpect(jsonPath("$.components.schemas.BalanceResponse.properties.totalPurchaseAmountKrw.type").value("number"))
+                .andExpect(jsonPath("$.components.schemas.Holding.properties.purchaseAmountKrw.type").value("number"))
+                .andExpect(jsonPath("$.components.schemas.Holding.properties.weightPct.type").value("number"))
+                .andExpect(jsonPath("$.components.schemas.BalanceResponse.properties.d2EstimatedDepositKrw.type")
+                        .value("number"))
+                .andExpect(jsonPath("$.components.schemas.BalanceResponse.properties.d2EstimatedDepositKrw.description")
+                        .value(org.hamcrest.Matchers.containsString("D+2 추정 예수금")))
+                .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['404']").exists())
+                .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['502']").exists())
+                .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['503']").exists())
+                .andExpect(jsonPath("$.paths['/api/accounts/{accountId}/balance'].get.responses['504']").exists());
+    }
+
+    @Test
+    void priceAlertSchemaMustNotResolveToVirtualOrder(@Autowired MockMvc mvc) throws Exception {
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.components.schemas.ApiResponseListAlertView.properties.data.items['$ref']")
+                        .value("#/components/schemas/AlertView"))
+                .andExpect(jsonPath("$.components.schemas.AlertView.properties.rule['$ref']")
+                        .value("#/components/schemas/Rule"))
+                .andExpect(jsonPath("$.components.schemas.AlertView.properties.terms").doesNotExist());
+    }
+
+    @Test
+    void readOnlyAccountPaths(@Autowired MockMvc mvc) throws Exception {
+        for (String suffix : new String[]{"orders/today", "order-capacity"}) {
+            String path = "$.paths['/api/accounts/{accountId}/" + suffix + "']";
+            var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                    .andExpect(jsonPath(path + ".post").doesNotExist());
+            for (int code : new int[]{200, 400, 401, 403, 404, 500, 502, 503, 504}) {
+                result.andExpect(jsonPath(path + ".get.responses['" + code + "']").exists());
+            }
+        }
+    }
+
+    @Test
+    void localDocumentation(@Autowired MockMvc mvc) throws Exception {
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths['/api/health'].get.summary").value("서버 상태 확인"))
+                .andExpect(jsonPath("$.paths['/api/health'].get.responses['500'].content['application/json'].schema['$ref']")
+                        .value("#/components/schemas/ApiError"))
+                .andExpect(jsonPath("$.components.schemas.ApiError.properties.code.type").value("string"))
+                .andExpect(jsonPath("$.components.schemas.ApiResponseHealthResponse.properties.data['$ref']").value("#/components/schemas/HealthResponse"))
+                .andExpect(jsonPath("$.components.schemas.HealthResponse.properties.status.type").value("string"));
+        mvc.perform(get("/swagger-ui/index.html")).andExpect(status().isOk());
+    }
+}

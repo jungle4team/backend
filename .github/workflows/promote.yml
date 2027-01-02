@@ -1,0 +1,93 @@
+name: Promote existing image
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  release-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      source: ${{ steps.source.outputs.sha }}
+    steps:
+      - name: Require the exact develop tree and a successful publish
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = jungle4team/backend
+          repo="repos/$GITHUB_REPOSITORY"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            sha=$(jq -er --arg repo "$GITHUB_REPOSITORY" '.pull_request |
+              select(.base.ref=="main" and .head.ref=="develop" and .head.repo.full_name==$repo) |
+              .head.sha' "$GITHUB_EVENT_PATH")
+          else
+            test "$GITHUB_REF" = refs/heads/main
+            merge=$(gh api "$repo/git/commits/$GITHUB_SHA")
+            sha=$(jq -er --arg base "$(jq -r .before "$GITHUB_EVENT_PATH")" '
+              select((.parents|length)==2 and .parents[0].sha==$base) | .parents[1].sha' <<< "$merge")
+            gh api "$repo/commits/$GITHUB_SHA/pulls" | jq -e --arg repo "$GITHUB_REPOSITORY" \
+              --arg merge "$GITHUB_SHA" --arg head "$sha" '
+              any(.[]; .merged_at != null and .base.ref=="main" and .merge_commit_sha==$merge
+                and .head.ref=="develop" and .head.repo.full_name==$repo and .head.sha==$head)' >/dev/null
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          source_tree=$(gh api "$repo/git/commits/$sha" --jq '.tree.sha')
+          # GITHUB_SHA is the synthetic merge for a PR and the actual merge on main.
+          test "$source_tree" = "$(gh api "$repo/git/commits/$GITHUB_SHA" --jq '.tree.sha')"
+          run=$(gh api "$repo/actions/workflows/ci.yml/runs?branch=develop&event=push&head_sha=$sha&per_page=1" |
+            jq -er --arg sha "$sha" '.workflow_runs[0] | select(.head_sha==$sha and .conclusion=="success") | .id')
+          [[ "$run" =~ ^[0-9]+$ ]]
+          gh api "$repo/actions/runs/$run/jobs" | jq -e '
+            [.jobs[] | select(.conclusion=="success") | .name] | contains(["check","publish"])' >/dev/null
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  # Keep the same mandatory CI context on both PR types. No application build on main.
+  check:
+    if: always() && github.event_name == 'pull_request'
+    needs: release-source
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.release-source.result }}" = success
+
+  resolve-image:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: release-source
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ROLE: ${{ vars.ECR_RESOLVE_ROLE_ARN }}
+      SOURCE: ${{ needs.release-source.outputs.source }}
+    steps:
+      - name: Limit the lookup to this service
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ROLE" =~ ^arn:aws:iam::([0-9]{12}):role/jay-load-resolve-backend$ ]]
+          echo "ACCOUNT=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ap-northeast-2
+          role-to-assume: ${{ vars.ECR_RESOLVE_ROLE_ARN }}
+          allowed-account-ids: ${{ env.ACCOUNT }}
+          mask-aws-account-id: true
+      - name: Fail if the exact SHA is absent from ECR
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest=$(aws ecr describe-images --repository-name jay-backend --image-ids "imageTag=$SOURCE" \
+            --query 'imageDetails[0].imageDigest' --output text)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'Source `%s` · ECR `%s` · pending infra sync\n' "$SOURCE" "$digest" >> "$GITHUB_STEP_SUMMARY"

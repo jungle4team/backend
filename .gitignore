@@ -1,7 +1,10 @@
 .gradle/
 build/
 .env
+stock-kis-keys.properties
 .idea/
 *.iml
 .vscode/
 .DS_Store
+.env.*
+!.env.example
