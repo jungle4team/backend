@@ -2,6 +2,8 @@
 
 [DB 설계와 ERD](docs/database.md) · [환경변수와 오류 응답](docs/runtime.md) · [다중 종목·시장 구독](docs/market-subscriptions.md) · [실시간 시세 복구](docs/market-recovery.md) · [가상 주문과 잔고 계약](docs/virtual-order-contract.md) · [브리핑 뉴스·공시 조회](docs/briefing-news.md)
 
+[운영 프로필·배포 및 주문 복구](docs/production-runtime.md) · [로컬 시연](docs/local-web.md)
+
 ## 협업 기준
 
 - [팀 기능명세서](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b)에서 사용자 흐름과 기능 범위를 관리한다. 로그인 방식이나 온보딩 순서가 바뀌면 이 페이지를 갱신한다.
@@ -129,6 +131,10 @@ docker run --rm --network infra_default -p 127.0.0.1:8080:8080 \
 - [구글 로그인 설정과 API](docs/google-login.md)를 참고해 `local,google` 또는 `prod,google`로 실행한다. 프론트의 Google 버튼은 `/oauth2/authorization/google`로 이동한다.
 - [마이그레이션 순서](#flyway-마이그레이션-순서)에 따라 V13과 V14를 적용한다. 운영에는 HTTPS 콜백과 `TERMS_VERSION`을 설정한다. `GET /api/auth/me`의 `termsVersion`에 맞는 약관을 보여 주고 `POST /api/auth/signup`으로 동의와 프로필을 저장한다.
 
+## 공용 시세와 개인 거래
+
+[운영 프로필](docs/production-runtime.md)은 키움 KRX 시세와 한투 개인 계좌를 분리한다. Windows 수집기 전송 어댑터는 아직 제공하지 않는다. 기본 설정에서는 시세 수신과 실전 주문 전송이 꺼져 있다. 로컬 한투 시세 설정은 아래와 같다.
+
 ## 한투 서버 시세
 
 `local` 프로필에서 [환경설정 예시](.env.example)의 다음 항목을 로컬 `.env`에 설정한다. 시세 공유 권한이 있는 서버 전용 키를 사용하고 실제 키는 커밋하지 않는다.
@@ -166,7 +172,7 @@ java scripts/SetupKisKeys.java
 - [성과 리포트](docs/performance-reports.md)는 매도 원가·비용을 대조해 기간별 실현 수익률과 종목별 기여도를 계산한다. 계좌 전체 성과와 회원의 날짜별 매수 한도 기록을 구분하고, 근거가 부족한 지표에는 사유를 제공한다.
 - [계좌별 하루 손실 한도](docs/accounts.md#계좌별-하루-손실-한도)는 설정 변경 이력과 관측 당시 사용액을 보관한다. `LOSS_LIMIT_OBSERVATION_ENABLED=true`로 켜면 한도가 있는 계좌의 주문·매매손익을 개인 인증으로 조회한다. 기본값은 꺼짐이다. [성과 리포트](docs/performance-reports.md#손실-한도-근접일과-도달일)에 사용하며 실전 주문 권한을 변경하지 않는다.
 - 주문 테스트용 [가상 계좌 초기값](docs/accounts.md#주문-테스트용-가상-계좌)은 `local,order-mock`에서만 제공한다. 주문 테스트는 실전 조회와 별도 경로를 사용한다.
-- [장마감 자동 저장](docs/accounts.md#장마감-자동-저장)은 기본으로 꺼져 있다. 활성화하면 [서버 시세 인증](#한투-서버-시세)으로 KRX 개장일을 확인하고, 정규장 마감 후 개인 계좌 인증으로 조회한 잔고와 보유 종목을 하루 한 번 저장한다.
+- [장마감 자동 저장](docs/accounts.md#장마감-자동-저장)은 기본으로 꺼져 있다. 활성화하면 [공용 시세 공급자](docs/production-runtime.md)로 KRX 개장일을 확인하고, 정규장 마감 후 개인 계좌 인증으로 조회한 잔고와 보유 종목을 하루 한 번 저장한다.
 - [장마감 스냅샷 조회](docs/accounts.md#장마감-스냅샷-조회)는 저장된 기간별 계좌 요약과 날짜별 보유 종목을 제공한다. 자동 저장이 꺼져 있어도 기존 기록을 조회할 수 있다.
 
 ## 담당 범위
@@ -237,6 +243,14 @@ java scripts/SetupKisKeys.java
 | `V27` | 동연 · `analysis` | [계좌별 하루 손실 한도 버전과 사용액 관측 기록](src/main/resources/db/migration/V27__account_loss_limits.sql) |
 | `V28` | 동연 · `auth` | [계좌별 과거 거래 동의와 선택 활동 자료](src/main/resources/db/migration/V28__account_privacy.sql) |
 | `V29` | 동연 · `order` | [계좌 해제 후 당일 매수 한도 유지](src/main/resources/db/migration/V29__preserve_daily_buy_budget.sql) |
+| `V30` | 민희 · 운영 | [계좌·거래일별 주문 대조 실행권](src/main/resources/db/migration/V30__live_reconciliation_leases.sql) |
+| `V31` | 민희 · 운영 | [키움 수신 순번·분봉](src/main/resources/db/migration/V31__kiwoom_ingest.sql) |
+| `V32` | 민희 · 운영 | [키움 종목 초기 적재와 ISIN 검증](src/main/resources/db/migration/V32__kiwoom_stock_seed.sql) |
+| `V33` | 민희 · 운영 | [키움 실전 개장 근거](src/main/resources/db/migration/V33__kiwoom_trading_days.sql) |
+| `V34` | 민희 · 운영 | [키움 종목별 과거 차트 조회 인덱스](src/main/resources/db/migration/V34__kiwoom_history_lookup.sql) |
+| `V35` | 운영 | [실전 주문 권한 변경 이력](src/main/resources/db/migration/V35__live_permission_audit.sql) · [운영 도구](docs/trading-operations.md) |
+
+V29까지 적용한 뒤 V30~V35를 순서대로 적용한다. 공유 DB 반영 전 [배포 순서](docs/production-runtime.md#db-이력-확인)를 확인한다.
 
 공유 DB에는 [주문·시세 통합 PR #45](https://github.com/jungle4team/backend/pull/45)의 V17~V20을 먼저 적용하고, [장마감 잔고 PR #48](https://github.com/jungle4team/backend/pull/48)의 V21을 거쳐 [주문 복구 PR #49](https://github.com/jungle4team/backend/pull/49)의 V22·V23을 순서대로 적용한다.
 

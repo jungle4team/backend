@@ -69,6 +69,22 @@ class KisStockMasterTests {
         assertThrows(IOException.class, () -> parse(m, archive(m.file(), row(m, "005930", "오류", "ST", '?'))));
     }
 
+    @Test void kiwoomRequiresGroupNameAndCodeAndRejectsConflicts() throws Exception {
+        var data = new Snapshot(Market.KOSPI,LocalDate.of(2024,1,2),List.of(
+                new Listing("005930","KR7005930003","삼성전자",StockType.COMMON),
+                new Listing("005935","KR7005931001","삼성전자우",StockType.PREFERRED),
+                new Listing("069500","KR7069500007","KODEX 200",StockType.ETF)));
+        var reference = new KiwoomReference(data);
+        assertEquals("COMMON",reference.match("005930","KOSPI","삼성전자").orElseThrow().type());
+        assertEquals("PREFERRED",reference.match("005935","KOSPI","삼성전자우").orElseThrow().type());
+        assertEquals("ETF",reference.match("069500","ETF","KODEX200").orElseThrow().type());
+        assertTrue(reference.match("069500","KOSPI","KODEX200").isEmpty());
+        assertTrue(reference.match("005930","KOSDAQ","삼성전자").isEmpty());
+        assertTrue(reference.match("005930","KOSPI","삼성전자우").isEmpty());
+        assertTrue(reference.match("005930","ETN","삼성전자").isEmpty());
+        assertThrows(IOException.class,()->new KiwoomReference(data,data));
+    }
+
     @Test void missingOrUnrelatedIssuerCannotSupplySector() throws Exception {
         var mappings = new StockSectors();
         var preferred = new Listing("005935", "KR7005931001", "삼성전자우", StockType.PREFERRED);

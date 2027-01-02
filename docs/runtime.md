@@ -23,7 +23,7 @@ cp -n .env.example .env
 | TRADE_HISTORY_BACKFILL_DAYS | 366 | 계좌 연결 후 처음 수집할 달력 일수. 1 이상이며 줄여도 기존 기록은 삭제하지 않는다 |
 | LOSS_LIMIT_OBSERVATION_ENABLED | false | [계좌 손실 한도 관측](accounts.md#계좌별-하루-손실-한도). `local` 전용이며 `prod`, `demo`, `order-mock`, `mock-orders`에서 동작하지 않는다. 활성화하면 등록된 정규장 시작부터 종료 5분 뒤까지 5분마다 개인 인증으로 한투 주문·매매손익을 조회한다 |
 
-배포 시 `SPRING_PROFILES_ACTIVE=prod`를 지정하고 DB 변수 세 개를 모두 배포 환경에서 주입한다. 로컬 프로필을 함께 켜지 않는다. HTTPS에서 Secure 세션 쿠키를 사용한다.
+[운영 시세·거래 프로필](production-runtime.md)은 `SPRING_PROFILES_ACTIVE=prod,google`을 지정하고 DB 변수 세 개를 모두 배포 환경에서 주입한다. 로컬 프로필을 함께 켜지 않는다. HTTPS에서 Secure 세션 쿠키를 사용한다.
 
 [구글 로그인](google-login.md)은 `local,google` 또는 `prod,google`에서 사용한다. `demo`와 함께 켜면 비활성화된다. 백엔드에만 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`을 주입한다. `GOOGLE_REDIRECT_URI` 기본값은 `http://localhost:5173/login/oauth2/code/google`이며 prod에서는 HTTPS 주소를 명시한다. `prod,google`의 `TERMS_VERSION`은 필수다. `/api/auth/me`는 `data.termsVersion`으로 가입 약관 버전을 제공한다.
 
@@ -110,8 +110,8 @@ public ApiResponse<HealthResponse> health() {
 | 409 | KRX_DISCONNECTED, NXT_DISCONNECTED | 선택한 거래소의 시세 연결 또는 구독이 끊겼다. 연결과 재구독을 확인한다 |
 | 409 | KRX_WRONG_VIEW, NXT_WRONG_VIEW | 본인 차트의 종목·거래소 선택이나 활성 호가 구독이 주문과 일치하지 않는다. 등록 거절·만료 시 다시 구독한다 |
 | 409 | KRX_TRADE_UNSAFE, NXT_TRADE_UNSAFE | 체결 누계 복구 중이거나 거래 정지 등으로 체결 채널의 거래 가능 상태가 확인되지 않았다. 동기화와 거래 재개를 기다린다 |
-| 409 | VI_ACTIVE | KRX 시장가 신규·정정의 초안 생성 또는 제출 시 VI 발동 중으로 확인돼 전송 차단 |
-| 409 | VI_UNCONFIRMED | 같은 시장가 요청에서 당일 VI 이력이 비었거나(`output=[]`) 조회 실패·불완전한 응답 등으로 해제를 확인하지 못해 전송 차단. [주문 화면 처리](live-order-preview.md#프론트-연동-시-시장가-제한) |
+| 409 | VI_ACTIVE | KRX 지정가·시장가 신규 및 정정에서 VI 발동 중으로 확인돼 전송 차단 |
+| 409 | VI_UNCONFIRMED | KRX 지정가·시장가 모두 조회 실패·불완전한 응답을 차단한다. 정상 빈 배열(`output=[]`)은 시장가만 차단한다. [주문 화면 처리](live-order-preview.md#프론트-연동-시-시장가-제한) |
 | 415 | UNSUPPORTED_MEDIA_TYPE | 요청 Content-Type 오류 |
 | 500 | INTERNAL_SERVER_ERROR | 처리하지 못한 서버 오류, 저장 키 누락·복호화 검증 실패 |
 | 502 | BAD_GATEWAY | 한투 통신·업무 실패, 필수 응답 누락 또는 형식 오류(예수금·D+2 추정 예수금·총평가금액·매입금액 합계·종목별 매입금액 포함), 순자산금액 형식 오류(누락·null·공백 허용), 현재가 응답의 종목코드 누락·공백·불일치, 당일 주문 날짜 불일치·중복 주문번호, 매매 가능량 응답의 종목 불일치·잘못된 수량, 반복 커서, 무효·만료 토큰으로 재시도 후 재거부 |

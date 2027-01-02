@@ -15,6 +15,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
@@ -26,6 +27,7 @@ final class KisExecutionFeed implements AutoCloseable {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(KisExecutionFeed.class);
     private static final int WIDTH = 26;
     private static final long INTERVAL_MS = 30_000;
+    private static final long RECOVERY_MS = 4_000;
     private final String htsId;
     private final KisExecutionSession session;
     private final BooleanSupplier active;
@@ -36,6 +38,8 @@ final class KisExecutionFeed implements AutoCloseable {
     private volatile Keys keys;
     private volatile boolean closed;
     private volatile boolean refreshing;
+    // Worker and socket can both signal a gap. Only poll owns the provider clock.
+    private final AtomicLong deferredMs = new AtomicLong(Long.MAX_VALUE);
     private boolean pending;
     private volatile Rest reconciliation = Rest.NOT_CHECKED;
     private volatile Instant lastNoticeAt;
@@ -49,11 +53,25 @@ final class KisExecutionFeed implements AutoCloseable {
     }
 
     private void checked(ExecutionRecovery.Report report, String stage) {
-        reconciliation = report == null ? Rest.FAILED : report.complete() ? Rest.COMPLETE : Rest.INCOMPLETE;
-        if (reconciliation != Rest.COMPLETE)
+        Rest result = report == null ? Rest.FAILED : report.complete() ? Rest.COMPLETE : Rest.INCOMPLETE;
+        if (result != Rest.COMPLETE) {
+            defer(RECOVERY_MS);
             log.warn("KIS executions stage={} reason={} missing={}", stage,
                     report == null ? "NO_REPORT" : report.diagnostic(), report == null ? 0 : report.missing().size());
+        }
+        reconciliation = result;
     }
+
+    private void defer(long delay) {
+        deferredMs.accumulateAndGet(delay, Math::min);
+    }
+
+    private void noticeGap(Keys generation, String reason) {
+        if (generation != keys || !current()) return;
+        defer(RECOVERY_MS);
+        failure(reason);
+    }
+
     private long retryAt = Long.MIN_VALUE, refreshAt = Long.MIN_VALUE;
 
     KisExecutionFeed(String htsId, KisExecutionSession session, BooleanSupplier active, Clock clock) {
@@ -119,6 +137,8 @@ final class KisExecutionFeed implements AutoCloseable {
 
     /** REST remains available during a socket outage or a rejected subscription. */
     void poll(long now) {
+        long delay = deferredMs.getAndSet(Long.MAX_VALUE);
+        if (delay != Long.MAX_VALUE) refreshAt = Math.min(refreshAt, now + delay);
         if (refreshing || now < refreshAt) return;
         refreshing = true;
         try {
@@ -133,7 +153,10 @@ final class KisExecutionFeed implements AutoCloseable {
         try {
             if (!current()) return;
             checked(session.refresh(), "REST_INCOMPLETE");
+        } catch (RecoveryLease.Busy busy) {
+            defer(1_000);
         } catch (RuntimeException unavailable) {
+            defer(RECOVERY_MS);
             reconciliation = Rest.FAILED;
             log.warn("KIS executions stage=REST_FAILED type={}", unavailable.getClass().getSimpleName());
         } finally {
@@ -143,9 +166,12 @@ final class KisExecutionFeed implements AutoCloseable {
 
     void receive(String count, String payload) {
         var generation = keys;
-        if (generation == null || !count.matches("[0-9]{1,4}") || !current()) return;
-        int records = Integer.parseInt(count);
-        if (records < 1 || records > 1000 || payload.length() > 2048 * records) return;
+        if (generation == null || !current()) return;
+        int records = count.matches("[0-9]{1,4}") ? Integer.parseInt(count) : 0;
+        if (records < 1 || records > 1000 || payload.length() > 2048 * records) {
+            noticeGap(generation, "NOTICE_FORMAT");
+            return;
+        }
         try {
             worker.execute(() -> decode(generation, records, payload));
         } catch (RejectedExecutionException full) {
@@ -159,23 +185,33 @@ final class KisExecutionFeed implements AutoCloseable {
             if (generation != keys || !current()) return;
             var fields = generation.decrypt(payload).split("\\^", -1);
             int expected = records * WIDTH;
-            if (fields.length != expected && !(fields.length == expected + 1 && fields[expected].isEmpty())) return;
+            if (fields.length != expected && !(fields.length == expected + 1 && fields[expected].isEmpty())) {
+                noticeGap(generation, "NOTICE_WIDTH");
+                return;
+            }
             for (int i = 0; i < expected; i += WIDTH) {
                 if (generation != keys || !current()) return;
+                var receivedAt = clock.instant();
                 try {
-                    var receivedAt = clock.instant();
                     var report = session.onNotice(String.join("^", Arrays.asList(fields).subList(i, i + WIDTH)));
                     if (generation != keys || !current()) return;
                     if (report != null) {
                         lastNoticeAt = receivedAt;
                         checked(report, "NOTICE_PENDING");
                     }
+                } catch (RecoveryLease.Busy busy) {
+                    // The notice is durable. Retry only the lookup, never the notice.
+                    if (generation == keys && current()) {
+                        reconciliation = Rest.NOT_CHECKED;
+                        defer(1_000);
+                        lastNoticeAt = receivedAt;
+                    }
                 } catch (RuntimeException invalidOrUnavailable) {
-                    failure("NOTICE_UNMAPPED_OR_UNAVAILABLE");
+                    noticeGap(generation, "NOTICE_UNMAPPED_OR_UNAVAILABLE");
                 }
             }
         } catch (GeneralSecurityException | IOException | IllegalArgumentException malformed) {
-            failure("DECODE_FAILED");
+            noticeGap(generation, "DECODE_FAILED");
         }
     }
 

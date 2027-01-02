@@ -1,8 +1,9 @@
 package com.stock.api.auth;
 
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.common.exception.AccessDenied;
 import com.stock.api.market.model.MarketKey.Venue;
-import com.stock.api.market.quote.KisQuoteSource;
+import com.stock.api.market.quote.MarketQuoteSource;
 import com.stock.api.market.quote.QuoteClientProvider;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -14,9 +15,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
 @Component
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 record SessionQuoteProvider(HttpServletRequest request, HttpServletResponse response,
-                            KisQuoteSource source) implements QuoteClientProvider {
+                            MarketQuoteSource source) implements QuoteClientProvider {
     @Override public Optional<Client> forCurrentUser(String symbol, Venue venue) {
         response.setHeader("Cache-Control", "no-store");
         var session = request.getSession(false);

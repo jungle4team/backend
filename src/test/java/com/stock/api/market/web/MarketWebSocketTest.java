@@ -82,6 +82,7 @@ class MarketWebSocketTest {
 
     private class Tab {
         final WebSocketSession socket = mock(WebSocketSession.class);
+        final BlockingQueue<PingMessage> pings = new LinkedBlockingQueue<>();
         final BlockingQueue<JsonNode> frames = new LinkedBlockingQueue<>();
 
         Tab(String name, String query) throws Exception {
@@ -90,8 +91,8 @@ class MarketWebSocketTest {
             when(socket.isOpen()).thenReturn(true);
             if (name != null) when(socket.getPrincipal()).thenReturn(() -> name);
             doAnswer(call -> {
-                TextMessage frame = call.getArgument(0);
-                frames.add(JSON.readTree(frame.getPayload()));
+                if (call.getArgument(0) instanceof PingMessage ping) pings.add(ping);
+                else frames.add(JSON.readTree(((TextMessage) call.getArgument(0)).getPayload()));
                 return null;
             }).when(socket).sendMessage(any());
             handler.afterConnectionEstablished(socket);
@@ -118,6 +119,24 @@ class MarketWebSocketTest {
             next("status");
             next("history");
         }
+    }
+
+    @Test void stalePongDoesNotKeepADeadTabOrItsSubscriptionAlive() throws Exception {
+        handler = new MarketWebSocket(user -> Optional.of(new MarketAccess.Scope(42, REPLAY, DAY,
+                provider.clock(), 10000, provider::openChart, history, authorized::get)), 1);
+        var tab = new Tab();
+        tab.subscribe(SUB);
+        var first = tab.pings.poll(4, TimeUnit.SECONDS);
+        assertNotNull(first);
+        handler.handleMessage(tab.socket, new PongMessage(first.getPayload().duplicate()));
+        var second = tab.pings.poll(4, TimeUnit.SECONDS);
+        assertNotNull(second);
+        assertNotEquals(first.getPayload(), second.getPayload());
+        handler.handleMessage(tab.socket, new PongMessage(first.getPayload().duplicate()));
+        verify(tab.socket, timeout(5000)).close(CloseStatus.SESSION_NOT_RELIABLE);
+        assertEquals(0, handler.activeRoutes());
+        assertTrue(tab.frames.isEmpty());
+        assertTrue(published.isEmpty());
     }
 
     @Test void disabledByDefault() {

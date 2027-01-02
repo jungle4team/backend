@@ -193,12 +193,10 @@ public final class ExecutionRecovery implements AutoCloseable {
     }
 
     /** A notice can beat the order POST response. No matching by symbol, quantity or price alone. */
-    public synchronized Report onAuthenticatedNotice(Notice notice) {
+    public synchronized boolean recordAuthenticatedNotice(Notice notice) {
         checkReady();
         if (ledger == null) throw new IllegalStateException("Live ledger required");
-        if (!ledger.recordAuthenticated(notice))
-            return new Report(Map.of(), Set.of(notice.order().id()));
-        return refresh();
+        return ledger.recordAuthenticated(notice);
     }
 
     /** Recover one durable submission only. No broker call runs under a database lock. */
@@ -209,27 +207,35 @@ public final class ExecutionRecovery implements AutoCloseable {
     public enum ReviewReason { NO_MATCH, BROKER_CANDIDATE, PENDING_NOTICE, RECEIPT_MISMATCH, CANCEL_RECEIPT_MISSING }
     public record Review(State state, ReviewReason reason) {}
 
-    public synchronized Review review(Entry entry, Runnable authorize) {
+    public Review review(Entry entry, Runnable authorize) {
+        return review(entry, authorize, () -> {});
+    }
+
+    public synchronized Review review(Entry entry, Runnable authorize, Runnable checkLease) {
         checkReady();
         if (ledger == null) throw new IllegalStateException("Live ledger required");
         refreshing = true;
         try {
             authorize.run();
-            long token = ledger.beginRecovery(entry);
-            var rows = loadCompleteDay();
-            return ledger.recover(entry, token, rows, authorize);
+            long token = ledger.beginRecovery(entry, checkLease);
+            var rows = loadCompleteDay(checkLease);
+            return ledger.recover(entry, token, rows, authorize, checkLease);
         } finally {
             refreshing = false;
         }
     }
 
-    public synchronized Report refresh() {
+    public Report refresh() {
+        return refresh(() -> {});
+    }
+
+    public synchronized Report refresh(Runnable checkLease) {
         checkReady();
         refreshing = true;
         try {
             Map<Id, Snapshot> rows;
             try {
-                rows = loadCompleteDay();
+                rows = loadCompleteDay(checkLease);
             } catch (RuntimeException failure) {
                 // An independent lookup outage should not strand previously committed alerts.
                 try {
@@ -240,7 +246,7 @@ public final class ExecutionRecovery implements AutoCloseable {
                 throw failure;
             }
             if (ledger != null) {
-                var report = ledger.reconcile(rows);
+                var report = ledger.reconcile(rows, checkLease);
                 publishPending();
                 return report;
             }
@@ -287,12 +293,14 @@ public final class ExecutionRecovery implements AutoCloseable {
         }
     }
 
-    private Map<Id, Snapshot> loadCompleteDay() {
+    private Map<Id, Snapshot> loadCompleteDay(Runnable checkLease) {
         var daily = new ArrayList<JsonNode>();
         var visited = new HashSet<Cursor>();
         var cursor = new Cursor("", "", "");
         for (int pageNo = 0; pageNo < MAX_PAGES; pageNo++) {
+            checkLease.run();
             var page = lookup.fetch(scope, cursor);
+            checkLease.run();
             if (page == null || !scope.equals(page.scope()) || page.trCont() == null) throw incomplete();
             var root = KisExecutions.dailyRoot(mapper, page.json());
             var batch = root.path("output1");

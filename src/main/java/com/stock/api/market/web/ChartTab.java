@@ -1,6 +1,6 @@
 package com.stock.api.market.web;
 
-import com.stock.api.kis.KisChartSubscription;
+import com.stock.api.market.stream.ChartSubscription;
 import com.stock.api.market.candle.MinuteCandle;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.recovery.MarketRecovery.Freshness;
@@ -11,6 +11,7 @@ import com.stock.api.market.stream.MarketEvent;
 import com.stock.api.market.stream.SubscriptionKey;
 import com.stock.api.market.subscription.MarketGap;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.util.HashMap;
@@ -22,9 +23,12 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.PingMessage;
 import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketMessage;
 import org.springframework.web.socket.WebSocketSession;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -38,7 +42,7 @@ final class ChartTab {
                     DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private record Selection(long revision, MarketKey market) {}
     private record Displayed(MinuteCandle row, Instant pushedAt) {}
-    private record State(KisChartSubscription.BookState book, Freshness trade,
+    private record State(ChartSubscription.BookState book, Freshness trade,
                          Instant lastTradeReceivedAt, Instant lastBookReceivedAt) {}
     @FunctionalInterface private interface Task { void run() throws IOException; }
 
@@ -52,7 +56,13 @@ final class ChartTab {
     private final CountDownLatch closing = new CountDownLatch(1);
     private volatile CloseStatus reason;
     private volatile long writeStarted;
-    private volatile KisChartSubscription chart;
+    // Transport time is independent of replay clocks and quote freshness.
+    private final long pingIntervalNanos;
+    private final AtomicLong awaitingPong = new AtomicLong();
+    private long pingSequence;
+    private long pingSentAt;
+    private long lastWrite;
+    private volatile ChartSubscription chart;
     // Keep at most one running lookup and the newest selection waiting behind it.
     private final ThreadPoolExecutor lookups = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(1), Thread.ofVirtual().factory());
@@ -66,7 +76,9 @@ final class ChartTab {
     private State state;
     private boolean recovering;
 
-    ChartTab(WebSocketSession socket, MarketAccess.Scope scope, MarketFanout fanout, Consumer<ChartTab> remove) {
+    ChartTab(WebSocketSession socket, MarketAccess.Scope scope, MarketFanout fanout,
+             long pingIntervalNanos, Consumer<ChartTab> remove) {
+        this.pingIntervalNanos = pingIntervalNanos;
         this.socket = socket;
         this.fanout = fanout;
         this.scope = scope;
@@ -183,12 +195,31 @@ final class ChartTab {
                 if (!authorized()) break;
                 if (task != null) task.run();
                 else if (selected != null) refresh();
+                heartbeat();
             }
         } catch (InterruptedException | IOException | RuntimeException ignored) {
             // Never expose provider exceptions or credentials to the client.
         } finally {
             stop(CloseStatus.SERVER_ERROR);
         }
+    }
+
+    // Both data and control frames go through the same writer and blocked-write watchdog.
+    private void heartbeat() throws IOException {
+        long now = System.nanoTime();
+        long pendingPing = awaitingPong.get();
+        if (pendingPing != 0) {
+            if (now - pingSentAt >= 2 * pingIntervalNanos && awaitingPong.compareAndSet(pendingPing, 0))
+                stop(CloseStatus.SESSION_NOT_RELIABLE);
+        } else if (now - lastWrite >= pingIntervalNanos) {
+            pingSentAt = now;
+            awaitingPong.set(++pingSequence);
+            write(new PingMessage(ByteBuffer.allocate(Long.BYTES).putLong(pingSequence).flip()));
+        }
+    }
+
+    void pong(ByteBuffer payload) {
+        if (payload.remaining() == Long.BYTES) awaitingPong.compareAndSet(payload.getLong(payload.position()), 0);
     }
 
     private void handle(String payload) throws IOException {
@@ -231,6 +262,11 @@ final class ChartTab {
     }
 
     private void subscribe(MarketKey market) throws IOException {
+        if (!scope.venues().contains(market.venue())) {
+            release();
+            error("SUBSCRIPTION_UNAVAILABLE");
+            return;
+        }
         boolean reuse = selected != null && selected.market().symbol().equals(market.symbol());
         if (reuse) cancelHistory();
         else release();
@@ -344,11 +380,15 @@ final class ChartTab {
                 .put("source", scope.source().name()).put("tradingDay", scope.tradingDay().toString());
         if (selected != null) frame.set("market", JSON.valueToTree(selected.market()));
         frame.set("data", JSON.valueToTree(data));
-        var message = new TextMessage(JSON.writeValueAsString(frame));
+        write(new TextMessage(JSON.writeValueAsString(frame)));
+    }
+
+    private void write(WebSocketMessage<?> message) throws IOException {
         if (!authorized()) throw new IOException("Session closed");
         writeStarted = System.nanoTime();
         try {
             socket.sendMessage(message);
+            lastWrite = System.nanoTime();
         } finally {
             writeStarted = 0;
         }

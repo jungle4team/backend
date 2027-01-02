@@ -1,5 +1,6 @@
 package com.stock.api.auth;
 
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.auth.BrokerAccountService.Summary;
 import com.stock.api.common.response.ApiResponse;
 import com.stock.api.kis.KisCredentials;
@@ -13,7 +14,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 @RequestMapping("/api/accounts")
 class BrokerAccountController {
     private final BrokerAccountService accounts;

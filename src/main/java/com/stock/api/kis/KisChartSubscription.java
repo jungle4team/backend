@@ -3,7 +3,7 @@ package com.stock.api.kis;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.MarketKey.Venue;
 import com.stock.api.market.recovery.MarketRecovery.Channel;
-import com.stock.api.market.stream.LatestTickSource;
+import com.stock.api.market.stream.ChartSubscription;
 import com.stock.api.market.stream.MarketEvent;
 import com.stock.api.market.stream.MarketDataProvider;
 import com.stock.api.market.stream.MarketSubscriptions.Lease;
@@ -13,9 +13,7 @@ import java.util.EnumMap;
 import java.util.Optional;
 
 /** One chart tab. All state changes use the same lock as the provider's socket callbacks. */
-public final class KisChartSubscription implements AutoCloseable, LatestTickSource {
-    public enum BookState { WAITING, READY, STALE, NO_CAPACITY, REJECTED, TIMED_OUT }
-    public record View(Venue selected, BookState state, Optional<MarketEvent.Book> book) {}
+public final class KisChartSubscription implements ChartSubscription {
 
     private final MarketDataProvider feed;
     private final KisChartRegistry registry;

@@ -16,8 +16,8 @@ class KisServerQuotesTest {
         assertThrows(IllegalArgumentException.class,
                 () -> new KisServerQuotes(gateway, true, "quotes", "secret", "broken"));
         var grant = new KisServerQuotes(gateway, true, "quotes", "secret", hash);
-        assertFalse(grant.reserved("separate"));
-        var tokens = new KisTokenProvider(gateway, mock(KisVault.class), grant);
+        assertFalse(grant.reservations().reserved("separate"));
+        var tokens = new KisTokenProvider(gateway, mock(KisVault.class), grant.reservations());
         var input = new KisCredentials("REAL", "collector-fixture", "secret", "00123456", "01", "hts");
         assertThrows(ResponseStatusException.class, () -> tokens.get(1, 2, input));
         assertThrows(ResponseStatusException.class, () -> tokens.connect(1, input, x -> null));
@@ -52,7 +52,7 @@ class KisServerQuotesTest {
             for (var result : results) assertSame(token, result.join());
         }
         verify(gateway).issueKey(grant.keys());
-        var personal = new KisTokenProvider(gateway, mock(KisVault.class), grant);
+        var personal = new KisTokenProvider(gateway, mock(KisVault.class), grant.reservations());
         var input = new KisCredentials("REAL", "server", "secret", "00123456", "01", "hts");
         assertThrows(ResponseStatusException.class, () -> personal.get(1, 2, input));
         assertThrows(ResponseStatusException.class, () -> personal.connect(1, input, t -> null));

@@ -1,5 +1,6 @@
 package com.stock.api.order;
 
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.auth.AccountSession;
 import com.stock.api.common.response.ApiResponse;
 import com.stock.api.kis.*;
@@ -9,7 +10,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 class OrderHistoryController {
     record OrderHistoryResponse(long accountId, String environment, KisOrderHistory history) {}
 

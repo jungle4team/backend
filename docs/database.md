@@ -5,6 +5,7 @@
 | 구분 | SQL에 정의된 범위 | 확인 기준 |
 | --- | --- | --- |
 | [Flyway V1~V29](../src/main/resources/db/migration) | 기본 스키마에 테이블 37개, 외래키 42개 | 애플리케이션 테이블만 집계한다. V28에서 선택 기록 테이블을 추가하고 V29에서 일일 사용액을 보존한다. |
+| [시세·거래 V30~V35](production-runtime.md#db-이력-확인) | 주문 대조 실행권, 키움 수신, 종목 초기 적재, 거래일, 분봉 조회 인덱스, 거래 권한 이력 | V29 적용 후 순서대로 적용한다. |
 | 녹화용 V1~V3 | 테이블 7개, 외래키 5개 | [가상 주문](../src/main/resources/db/order/virtual_orders.sql) 3개, [알림](../src/main/resources/db/migration/V7__alerts.sql) 2개, [매수 이유](../src/main/resources/db/replay/V3__create_trade_reasons.sql) 2개. 기본 스키마와 분리한다. |
 
 특정 DB에 적용된 버전은 해당 DB의 `flyway_schema_history`에서 확인한다. 앞의 두 물리 ERD에서 연결선은 SQL 외래키를 나타낸다. [팀 논리 설계](#팀-논리-설계와-구현-후보)에는 구현 후보와 업무상 연결도 포함된다.
@@ -204,6 +205,12 @@ V20까지 적용된 DB에서는 V21 자산 스냅샷, V22 주문 취소 요청, 
 | [V27](../src/main/resources/db/migration/V27__account_loss_limits.sql) | [계좌 손실 한도와 사용액](#계좌-손실-한도와-사용액). V25의 실전계좌 검증 함수를 사용한다. |
 | [V28](../src/main/resources/db/migration/V28__account_privacy.sql) | 과거 거래 동의, 계좌 소유권 복합키, 선택 활동 원본과 파생 결과. 공유 DB에는 V26·V27 선적용 필요 |
 | [V29](../src/main/resources/db/migration/V29__preserve_daily_buy_budget.sql) | 해제 계좌의 당일 사용분을 회원의 일일 한도에 합산한다. 계좌 ID와 주문 원본은 남기지 않는다 |
+| [V30](../src/main/resources/db/migration/V30__live_reconciliation_leases.sql) | 계좌·거래일별 주문 대조 실행권 |
+| [V31](../src/main/resources/db/migration/V31__kiwoom_ingest.sql) | 키움 수신 순번·분봉 |
+| [V32](../src/main/resources/db/migration/V32__kiwoom_stock_seed.sql) | 키움 종목 초기 적재와 ISIN 검증 |
+| [V33](../src/main/resources/db/migration/V33__kiwoom_trading_days.sql) | 키움 실전 개장 근거 |
+| [V34](../src/main/resources/db/migration/V34__kiwoom_history_lookup.sql) | 키움 분봉의 수집기·종목·날짜·분 조회 인덱스 |
+| [V35](../src/main/resources/db/migration/V35__live_permission_audit.sql) | 운영 주문 권한 변경 이력 |
 
 ```mermaid
 erDiagram

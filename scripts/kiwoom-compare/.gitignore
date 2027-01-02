@@ -1,0 +1,5 @@
+captures/
+__pycache__/
+*.p12
+*.pem
+reports/

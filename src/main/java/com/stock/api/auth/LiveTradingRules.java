@@ -9,7 +9,8 @@ import java.time.ZoneId;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /** No cached permissions. Both the draft check and the final dispatch read current server policy. */
-record LiveTradingRules(JdbcTemplate db, Clock clock) implements LiveOrderController.Rules {
+record LiveTradingRules(JdbcTemplate db, Clock clock, boolean krxOnly) implements LiveOrderController.Rules {
+    LiveTradingRules(JdbcTemplate db, Clock clock) { this(db,clock,false); }
     private static final LiveOrderController.Limits DENIED = new LiveOrderController.Limits(false, 0, 0);
     private static final String ACCESS = """
             FROM live_trading_permissions p
@@ -28,7 +29,7 @@ record LiveTradingRules(JdbcTemplate db, Clock clock) implements LiveOrderContro
     }
 
     public LiveOrderController.Limits limits(long user, BrokerAccount account, MarketKey key, long price) {
-        if (key.venue() == MarketKey.Venue.INTEGRATED || !today().equals(key.tradingDay()) || price < 0) return DENIED;
+        if (key.venue() == MarketKey.Venue.INTEGRATED || (krxOnly && key.venue()!=MarketKey.Venue.KRX) || !today().equals(key.tradingDay()) || price < 0) return DENIED;
         var matches = db.queryForList("""
                 SELECT l.max_quantity
                 FROM live_symbol_limits l

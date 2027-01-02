@@ -1,5 +1,6 @@
 package com.stock.api.account;
 
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.kis.KisBalanceClient;
 import com.stock.api.kis.KisCredentials;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -10,7 +11,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 @Service
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 public class BalanceService {
     public record BalanceResponse(
             long accountId, String environment, Instant fetchedAt,

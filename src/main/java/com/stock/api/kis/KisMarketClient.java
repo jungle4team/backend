@@ -19,6 +19,8 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
@@ -27,7 +29,7 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 public final class KisMarketClient implements AutoCloseable {
     private static final URI APPROVAL = URI.create("https://openapi.koreainvestment.com:9443/oauth2/Approval");
-    private static final URI SOCKET = URI.create("ws://ops.koreainvestment.com:21000");
+    private static final URI LOCAL_SOCKET = URI.create("ws://ops.koreainvestment.com:21000");
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
             .version(HttpClient.Version.HTTP_1_1).followRedirects(HttpClient.Redirect.NEVER).build();
     private final ObjectMapper json = new ObjectMapper();
@@ -36,11 +38,48 @@ public final class KisMarketClient implements AutoCloseable {
     private final Set<KisMarketProvider> providers = ConcurrentHashMap.newKeySet();
     private boolean closed;
     private final KisRestTransport transport;
+    private final URI socket;
+    private final HttpClient websocket;
+
+    @Autowired
+    KisMarketClient(Environment env) {
+        this(KisRestTransport.shared(), socketUri(env),
+                env.matchesProfiles(KisProfiles.PRODUCTION) ? env.getProperty("kis.websocket-ca-file","") : "");
+    }
+
+    static URI socketUri(Environment env) {
+        if (!env.matchesProfiles(KisProfiles.PRODUCTION)) return LOCAL_SOCKET;
+        String value = env.getProperty("kis.websocket-uri", "");
+        boolean publicSocket = "kis".equalsIgnoreCase(env.getProperty("market.provider", "kis"))
+                && env.getProperty("market.websocket.enabled", Boolean.class, false);
+        if (value.isBlank() && !publicSocket && !env.getProperty("market.executions.enabled", Boolean.class, false))
+            return null;
+        try {
+            URI uri = URI.create(value);
+            if ("wss".equals(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null
+                    && uri.getRawQuery() == null && uri.getRawFragment() == null
+                    && uri.getPort() != 0 && uri.getPort() <= 65535) return uri;
+        } catch (IllegalArgumentException invalid) {
+            // Do not include a potentially sensitive URI in the startup error.
+        }
+        throw new IllegalStateException("Configure a trusted production wss endpoint via KIS_WEBSOCKET_URI");
+    }
+
+    private URI endpoint() {
+        if (socket == null) throw new IllegalStateException("WebSocket disabled");
+        return socket;
+    }
 
     public KisMarketClient() { this(KisRestTransport.shared()); }
 
     /** Reuse the configured key alias and priority queue across queries and order requests. */
     public KisMarketClient(KisRestTransport transport) {
+        this(transport, LOCAL_SOCKET, "");
+    }
+
+    private KisMarketClient(KisRestTransport transport, URI socket, String caFile) {
+        this.websocket = caFile.isBlank() || socket == null ? http : KisSocketTrust.client(caFile);
+        this.socket = socket;
         this.transport = Objects.requireNonNull(transport);
     }
 
@@ -54,7 +93,7 @@ public final class KisMarketClient implements AutoCloseable {
     void release(KisMarketProvider provider) { providers.remove(provider); }
 
     CompletableFuture<java.net.http.WebSocket> connect(java.net.http.WebSocket.Listener listener) {
-        return http.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(5)).buildAsync(SOCKET, listener);
+        return websocket.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(5)).buildAsync(endpoint(), listener);
     }
 
     CompletableFuture<Long> snapshot(MarketKey market, String appKey, String secret,
@@ -109,7 +148,7 @@ public final class KisMarketClient implements AutoCloseable {
         if (appKey.isBlank() || secret.isBlank()) throw new IllegalArgumentException("Missing KIS credentials");
         Objects.requireNonNull(policy);
         var recovery = new MarketRecovery(policy, () -> System.nanoTime() / 1_000_000, day, KOREA);
-        var session = new KisMarketSession(http, SOCKET, symbol, () -> approval(appKey, secret),
+        var session = new KisMarketSession(websocket, endpoint(), symbol, () -> approval(appKey, secret),
                 recovery, snapshot, events.apply(recovery), sessions::remove);
         sessions.add(session);
         return session;
@@ -133,6 +172,7 @@ public final class KisMarketClient implements AutoCloseable {
         synchronized (this) { closed = true; }
         Set.copyOf(sessions).forEach(KisMarketSession::close);
         Set.copyOf(providers).forEach(KisMarketProvider::close);
+        if (websocket != http) websocket.shutdownNow();
         http.shutdownNow();
     }
 }

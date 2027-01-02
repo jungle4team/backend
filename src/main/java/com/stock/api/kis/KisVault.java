@@ -63,6 +63,8 @@ public class KisVault {
         return new SecretKeySpec(key, algorithm);
     }
 
+    boolean configured() { return active > 0; }
+
     private SecretKeySpec requireKey(int version) {
         SecretKeySpec key = keys.get(version);
         if (key == null) throw new IllegalStateException("한투 저장 키가 없습니다.");

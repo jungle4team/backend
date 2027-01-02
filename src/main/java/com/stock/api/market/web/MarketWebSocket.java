@@ -5,20 +5,29 @@ import com.stock.api.market.stream.MarketEvent;
 import com.stock.api.market.subscription.MarketGap;
 import java.io.IOException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import org.springframework.context.event.EventListener;
 import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.PongMessage;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 final class MarketWebSocket extends TextWebSocketHandler implements AutoCloseable {
     private final MarketAccess access;
+    private final long pingIntervalNanos;
     private boolean closed;
     private final MarketFanout fanout = new MarketFanout();
 
     private final ConcurrentHashMap<String, ChartTab> tabs = new ConcurrentHashMap<>();
 
-    MarketWebSocket(MarketAccess access) { this.access = access; }
+    MarketWebSocket(MarketAccess access) { this(access, 30); }
+
+    MarketWebSocket(MarketAccess access, int pingSeconds) {
+        if (pingSeconds <= 0) throw new IllegalArgumentException("Invalid WebSocket ping interval");
+        this.access = access;
+        this.pingIntervalNanos = TimeUnit.SECONDS.toNanos(pingSeconds);
+    }
 
     int activeRoutes() { return fanout.routes(); }
 
@@ -44,7 +53,7 @@ final class MarketWebSocket extends TextWebSocketHandler implements AutoCloseabl
             var id = session.getId();
             synchronized (this) {
                 if (!closed && session.isOpen() && !tabs.containsKey(id)) {
-                    var tab = new ChartTab(session, scope, fanout, owner -> {
+                    var tab = new ChartTab(session, scope, fanout, pingIntervalNanos, owner -> {
                         tabs.remove(id, owner);
                         access.release(scope);
                     });
@@ -67,6 +76,11 @@ final class MarketWebSocket extends TextWebSocketHandler implements AutoCloseabl
     @Override protected void handleTextMessage(WebSocketSession session, TextMessage message) {
         var tab = tabs.get(session.getId());
         if (tab != null) tab.command(message.getPayload());
+    }
+
+    @Override protected void handlePongMessage(WebSocketSession session, PongMessage message) {
+        var tab = tabs.get(session.getId());
+        if (tab != null) tab.pong(message.getPayload());
     }
 
     // Publishers hold the provider lock. Never call into the chart or write to a socket here.

@@ -1,9 +1,9 @@
 package com.stock.api.auth;
 
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.common.response.ApiResponse;
 import com.stock.api.kis.KisAuthenticatedClient;
 import com.stock.api.kis.KisReadRequest;
-import com.stock.api.kis.KisSettlementCalendar;
 import com.stock.api.order.execution.OrderSettlement.Ledger;
 import com.stock.api.order.execution.OrderSettlement.SettlementReport;
 import com.stock.api.order.port.OrderGateway.Side;
@@ -22,7 +22,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 /** Read-only, including when live order dispatch is disabled. No browser-provided KIS identifiers. */
 @RestController
-@Profile("local & !prod & !demo & !mock-orders")
+@Profile(KisProfiles.TRADING)
 final class LiveSettlementController {
     private final JdbcTemplate db;
     private final KisAuthenticatedClient reads;
@@ -83,8 +83,7 @@ final class LiveSettlementController {
 
     private LocalDate settlementDay(long user, long account, LocalDate day) {
         try {
-            return KisSettlementCalendar.secondDay(day,
-                    reads.executeRead(user, account, KisSettlementCalendar.request(day)));
+            return reads.executeRead(user, account, new KisReadRequest.SettlementDay(day));
         } catch (ResponseStatusException unavailable) {
             if (!unavailable.getStatusCode().is5xxServerError()) throw unavailable;
             return null;

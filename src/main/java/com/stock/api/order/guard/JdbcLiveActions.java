@@ -271,7 +271,11 @@ public final class JdbcLiveActions {
     }
 
     public void blocked(Entry draft) { finish(draft, "BLOCKED", State.REJECTED); }
-    public void unknown(Entry draft) { finish(draft, "UNKNOWN", State.UNKNOWN); }
+    public void unknown(Entry draft) {
+        if (draft.command() instanceof Cash cash && cash.price() instanceof Limit)
+            limits.unknown(cash.key());
+        else finish(draft, "UNKNOWN", State.UNKNOWN);
+    }
 
     private void finish(Entry draft, String reason, State next) {
         tx.executeWithoutResult(status -> {

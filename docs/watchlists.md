@@ -49,3 +49,14 @@
 [Flyway V19](../src/main/resources/db/migration/V19__member_watchlists.sql)가 회원과 종목의 복합 기본키로 중복을 막는다. 사용자 삭제 시 해당 관심종목 행도 삭제한다. 기존 브라우저 로컬 목록을 서버로 자동 이관하지 않는다.
 
 세션 보호가 적용되는 `google` 또는 `local` 프로필에서 사용한다. `demo`에서는 비활성화하며 `prod`에서는 `google`이 필요하다.
+
+## 관심종목 시세 일괄 조회
+
+`GET /api/watchlists/quotes?venue=KRX&offset=0&limit=5`는 현재 로그인한 회원의 목록을 기존 정렬 순서로 읽고 시세를 붙인다. 시세 제공자가 활성화되는 local 또는 prod+google 환경에서 사용한다. 회원 ID를 받지 않는다.
+
+- `venue` 기본값은 KRX다. 키움은 KRX만 제공하고 다른 거래소로 요청해도 KRX 가격을 대신 사용하지 않는다.
+- `offset`은 0부터 시작한다. 키움은 메모리에서 기본 20개, 최대 50개를 읽는다. 한투는 활성 종목마다 REST 호출이 필요해 기본과 최대 모두 5개다. 범위를 벗어나면 400이다.
+- 응답은 `data.venue`, `data.offset`, `data.hasMore`, `data.items[]`다. 다음 페이지는 받은 항목 수만큼 offset을 늘린다. 목록을 추가·삭제하면 첫 페이지부터 다시 조회한다.
+- 항목에는 `stockId`, `symbol`, `name`, `tradingDay`, `fetchedAt`, `status`, `price`(원), `changePercent`(전일 대비 %, 2.5이면 2.5%), `volume`(누적 주수)이 있다. 키움의 전일 대비 값과 부호가 모순되면 등락률만 비워 둔다.
+- `INACTIVE`는 비활성 종목이며 제공자 조회를 건너뛴다. 나머지 [상태와 시간 기준](market-rest.md#ai-응답용-시세)은 AI용 조회와 같다. 개별 종목의 시세 장애는 다른 행에 영향을 주지 않는다. 인증·동의 거절은 요청 전체에 적용한다.
+- 이 API는 조회 시점의 목록을 반환한다. 계속 수신할 종목은 [기존 시세 웹소켓](market-websocket.md)을 사용한다. 목록 조회 자체는 구독을 만들지 않는다.

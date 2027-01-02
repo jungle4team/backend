@@ -15,6 +15,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 @Profile("!demo")
+@ConditionalOnProperty(name = "market.provider", havingValue = "kis", matchIfMissing = true)
 @EnableScheduling
 @ConditionalOnProperty(name = "stock.master.enabled", havingValue = "true", matchIfMissing = true)
 class StockMasterJob implements ApplicationRunner {

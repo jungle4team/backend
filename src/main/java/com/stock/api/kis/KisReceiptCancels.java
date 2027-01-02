@@ -4,6 +4,7 @@ import com.stock.api.auth.LiveOrderController.*;
 import com.stock.api.market.model.MarketKey;
 import com.stock.api.market.model.NxtAfterMarket;
 import com.stock.api.order.OrderHistoryLinks;
+import com.stock.api.order.execution.KisExecutions.Scope;
 import com.stock.api.order.guard.LiveOrderGuard.Mode;
 import com.stock.api.order.guard.OrderBlock;
 import com.stock.api.order.guard.OrderBlock.Reason;
@@ -64,8 +65,14 @@ public final class KisReceiptCancels {
     public Optional<Status> find(long user, long account, UUID id, boolean refresh) {
         return load(user, account, id).map(saved -> {
             if (refresh && saved.status().state() == State.OPEN) {
-                var history = reads.executeRead(user, account, new KisReadRequest.DailyOrders(saved.original().tradingDay()));
-                reconcile(db, user, account, history);
+                var scope = new Scope(new BrokerAccount(account), saved.original().tradingDay());
+                try (var lease = RecoveryLease.acquire(db.getDataSource(), scope, RecoveryLease.Trigger.DIRECT)) {
+                    var history = reads.executeRead(user, account, new KisReadRequest.DailyOrders(scope.day()));
+                    if (scope.day().equals(history.date()))
+                        lease.apply(scope, () -> reconcile(db, user, account, history));
+                } catch (RecoveryLease.Busy busy) {
+                    // Return the persisted status while another worker checks the same account/day.
+                }
                 return load(user, account, id).orElseThrow().status();
             }
             return saved.status();

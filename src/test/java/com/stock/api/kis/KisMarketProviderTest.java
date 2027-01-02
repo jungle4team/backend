@@ -1,7 +1,8 @@
 package com.stock.api.kis;
 
+import com.stock.api.market.stream.LiveMarketHealth;
 import com.stock.api.auth.KisAccountResolver;
-import com.stock.api.kis.KisChartSubscription.BookState;
+import com.stock.api.market.stream.ChartSubscription.BookState;
 import com.stock.api.market.candle.CandleStore;
 import com.stock.api.market.candle.CandleTimeline;
 import com.stock.api.market.candle.MinuteCandle;
@@ -1394,6 +1395,90 @@ class KisMarketProviderTest {
 
     private void receive(String frame) {
         peers.getLast().onText(sockets.getLast(), frame, true);
+    }
+
+    private static void awaitRest(KisExecutionFeed feed, ExecutionFeedStatus.Rest rest) {
+        org.awaitility.Awaitility.await().pollInSameThread().pollInterval(Duration.ofMillis(10))
+                .atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertEquals(rest, feed.snapshot(true).reconciliation()));
+    }
+
+    @Test void subscribedFeedRetriesFailedAndPartialReportsThenReturnsToNormalCadence() throws Exception {
+        var session = session(42);
+        var missing = new com.stock.api.order.execution.KisExecutions.Id(session.scope(), "00012", "0000000007");
+        var complete = new com.stock.api.order.execution.ExecutionRecovery.Report(java.util.Map.of(), java.util.Set.of());
+        when(session.refresh()).thenThrow(new IllegalStateException())
+                .thenReturn(new com.stock.api.order.execution.ExecutionRecovery.Report(
+                        java.util.Map.of(), java.util.Set.of(missing))).thenReturn(complete);
+        try (var stream = new KisExecutionFeed("testHts", session, () -> true, clock)) {
+            stream.subscription("approval", 0);
+            stream.ack(new tools.jackson.databind.ObjectMapper().readTree(noticeAck("testHts", KEY)));
+            stream.poll(0);
+            awaitRest(stream, ExecutionFeedStatus.Rest.FAILED);
+            stream.poll(10);
+            stream.poll(4_009);
+            verify(session).refresh();
+            stream.poll(4_010);
+            awaitRest(stream, ExecutionFeedStatus.Rest.INCOMPLETE);
+            stream.poll(4_020);
+            stream.poll(8_019);
+            verify(session, times(2)).refresh();
+            stream.poll(8_020);
+            awaitRest(stream, ExecutionFeedStatus.Rest.COMPLETE);
+            assertTrue(stream.snapshot(true).connected());
+            assertNull(stream.snapshot(true).lastNoticeAt());
+            stream.poll(8_030);
+            stream.poll(38_019);
+            verify(session, times(3)).refresh();
+            stream.poll(38_020);
+            verify(session, timeout(2000).times(4)).refresh();
+        }
+    }
+
+    @Test void corruptNoticesCoalesceIntoOneReadWithoutInventingAFill() throws Exception {
+        var session = session(42);
+        var complete = new com.stock.api.order.execution.ExecutionRecovery.Report(java.util.Map.of(), java.util.Set.of());
+        when(session.refresh()).thenReturn(complete);
+        try (var stream = new KisExecutionFeed("testHts", session, () -> true, clock)) {
+            stream.subscription("approval", 0);
+            stream.ack(new tools.jackson.databind.ObjectMapper().readTree(noticeAck("testHts", KEY)));
+            stream.poll(0);
+            awaitRest(stream, ExecutionFeedStatus.Rest.COMPLETE);
+            stream.receive("001", encrypted(KEY, "001", "truncated").split("[|]", 4)[3]);
+            stream.receive("001", "!");
+            org.awaitility.Awaitility.await().pollInSameThread().pollInterval(Duration.ofMillis(10))
+                    .atMost(Duration.ofSeconds(3)).untilAsserted(() -> {
+                        stream.poll(100);
+                        stream.poll(4_100);
+                        verify(session, times(2)).refresh();
+                    });
+            assertTrue(stream.subscribed());
+            assertNull(stream.snapshot(true).lastNoticeAt());
+            verify(session, never()).onNotice(any());
+        }
+    }
+
+    @Test void contendedNoticeRetriesOnlyRestAndKeepsPrivateSubscription() throws Exception {
+        var session = session(42);
+        when(session.refresh()).thenReturn(new com.stock.api.order.execution.ExecutionRecovery.Report(
+                java.util.Map.of(), java.util.Set.of()));
+        when(session.onNotice(any())).thenThrow(new RecoveryLease.Busy());
+        try (var privateFeed = new KisExecutionFeed("testHts", session, () -> true, clock)) {
+            privateFeed.subscription("approval",0);
+            privateFeed.ack(new tools.jackson.databind.ObjectMapper().readTree(noticeAck("testHts", KEY)));
+            privateFeed.poll(0);
+            var row = "test" + "^0".repeat(25);
+            privateFeed.receive("001", encrypted(KEY,"001",row).split("[|]",4)[3]);
+            // The single worker has finished the initial refresh when the notice is recorded.
+            for (int i=0; i<100 && privateFeed.snapshot(true).lastNoticeAt()==null; i++) Thread.sleep(20);
+            assertEquals(clock.instant(), privateFeed.snapshot(true).lastNoticeAt());
+            assertTrue(privateFeed.subscribed());
+            assertEquals(ExecutionFeedStatus.Rest.NOT_CHECKED, privateFeed.snapshot(true).reconciliation());
+            privateFeed.poll(10);
+            verify(session, times(1)).refresh();
+            privateFeed.poll(1_110);
+            verify(session, timeout(2000).times(2)).refresh();
+            verify(session, times(1)).onNotice(row);
+        }
     }
 
     @Test void incompleteDailyDoesNotErasePrivateAckAndNoticeCanRestoreCoverage() throws Exception {

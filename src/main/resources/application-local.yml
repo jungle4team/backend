@@ -1,5 +1,7 @@
 spring:
   config:
+    activate:
+      on-profile: "local & !prod"
     import: "optional:file:./.env[.properties]"
 
 server:

@@ -65,6 +65,11 @@ class LiveTradingRulesTest {
         assertFalse(rules.limits(user,broker,key,2000).allowed());
         db.update("INSERT INTO stocks(market,symbol,isin,name,stock_type) VALUES ('KOSPI',?,'KR0000000000','sample','COMMON')",key.symbol());
         assertEquals(new LiveOrderController.Limits(true,5,2),rules.limits(user,broker,key,2000));
+        for (var type : java.util.List.of("ETF","OTHER","REIT","PREFERRED","COMMON")) {
+            db.update("UPDATE stocks SET stock_type=? WHERE symbol=?",type,key.symbol());
+            assertEquals(type.equals("COMMON") || type.equals("PREFERRED"),
+                    rules.limits(user,broker,key,2000).allowed(),type);
+        }
         var nxt = new MarketKey(key.symbol(), MarketKey.Venue.NXT, day);
         assertFalse(rules.limits(user, broker, nxt, 2000).allowed());
         db.update("UPDATE live_symbol_limits SET nxt_enabled=true WHERE user_id=?", user);

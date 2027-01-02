@@ -50,7 +50,7 @@ class ReadinessControllerTest {
     }
 
     @Test void shutdownDuringDatabaseCheckCannotReturnReady() throws Exception {
-        var traffic = traffic("prod");
+        var traffic = traffic("prod", "google");
         var probe = new ReadinessController(traffic, Optional.of(database));
         when(availability.getReadinessState()).thenReturn(ReadinessState.REFUSING_TRAFFIC);
         assertEquals(503, probe.ready().getStatusCode().value());
@@ -69,7 +69,7 @@ class ReadinessControllerTest {
     }
 
     @Test void poolWaitIsBoundedAndConnectionIsClosedEvenAfterTimeout() throws Exception {
-        var probe = new ReadinessController(traffic("prod"), Optional.of(database));
+        var probe = new ReadinessController(traffic("prod", "google"), Optional.of(database));
         var release = new CountDownLatch(1);
         var connection = mock(Connection.class);
         when(connection.isValid(2)).thenReturn(true);
@@ -89,6 +89,8 @@ class ReadinessControllerTest {
         assertEquals(200, new ReadinessController(traffic("demo"), Optional.empty()).ready().getStatusCode().value());
         assertEquals(503, new ReadinessController(traffic("demo", "mock-orders"), Optional.empty()).ready().getStatusCode().value());
         assertEquals(503, new ReadinessController(traffic("prod", "google"), Optional.empty()).ready().getStatusCode().value());
+        assertFalse(traffic("prod").accepting());
+        assertFalse(traffic("prod", "google", "local").accepting());
         assertFalse(traffic("prod", "demo").accepting());
         assertFalse(traffic("prod", "local").accepting());
     }

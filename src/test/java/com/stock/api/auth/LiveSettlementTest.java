@@ -21,14 +21,12 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest(properties={"market.server.sharing-enabled=true", "market.server.app-key=market-key",
-        "market.server.app-secret=market-secret"})
+@SpringBootTest(properties="market.provider=kiwoom")
 @ActiveProfiles("local")
 @Import(MockKisConfig.class)
 @AutoConfigureMockMvc
 class LiveSettlementTest {
     @Autowired MockMvc mvc;
-    @Autowired com.stock.api.kis.KisServerQuotes quotes;
     @Autowired MockKisConfig.Stub kis;
     @Autowired SocialUserService users;
     @Autowired BrokerAccountService accounts;
@@ -310,11 +308,10 @@ class LiveSettlementTest {
         both(purchase,pair.replace("\"410\"", "\"0\"").replace("209870","210280"), "PENDING");
     }
 
-    @Test void rechecksZeroFeeWithFreshOrdersProfitAndServerCalendar() throws Exception {
+    @Test void rechecksZeroFeeWithFreshOrdersProfitAndBrokerSettlementCalendar() throws Exception {
         var tradingDay = day.minusDays(5);
         var fmt = DateTimeFormatter.BASIC_ISO_DATE;
         db.update("UPDATE live_orders SET trading_day=? WHERE id=?", tradingDay, id);
-        MockKisConfig.prepareQuotes(quotes, kis);
         String history = order.replace(date, fmt.format(tradingDay)).replace("cnc_cfrm_qty", "cncl_cfrm_qty")
                 .replace("\"cncl_yn\":\"N\"", "\"cncl_yn\":\"\"");
         String profit = row.replace(date, fmt.format(tradingDay)).replace("\"fee\":\"5\"", "\"fee\":\"0\"");
@@ -332,6 +329,7 @@ class LiveSettlementTest {
             assertEquals(3, kis.requests.size());
             assertTrue(kis.requests.stream().allMatch(q -> q.startsWith("GET ")));
             assertTrue(kis.requests.getLast().contains("chk-holiday"));
+            assertTrue(kis.requests.getLast().contains("Bearer sample-token"));
             if (available) {
                 result.andExpect(jsonPath("$.data.status").value("MATCHED"))
                         .andExpect(jsonPath("$.data.timing").value("RECHECKED"))

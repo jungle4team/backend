@@ -17,12 +17,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest(properties = {
+        "MARKET_EXECUTIONS_ENABLED=false", "KIS_TOKEN_REFRESH_ENABLED=false",
         "GOOGLE_CLIENT_ID=fixture", "GOOGLE_CLIENT_SECRET=fixture",
         "GOOGLE_REDIRECT_URI=https://example.test/login/oauth2/code/google", "TERMS_VERSION=release-2027.1",
         "spring.datasource.url=${DB_URL:jdbc:postgresql://localhost:5432/stock}",
         "spring.datasource.username=${DB_USER:stock}", "spring.datasource.password=${DB_PASSWORD:stock}"})
 @ActiveProfiles({"prod", "google"})
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(com.stock.api.kis.MockKisConfig.class)
 @Transactional
 class ProductionSignupTest {
     @Autowired MockMvc mvc;

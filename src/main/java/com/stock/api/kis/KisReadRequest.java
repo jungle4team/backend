@@ -14,7 +14,7 @@ public sealed interface KisReadRequest<T> {
     T execute(KisReadSession session);
 
     sealed interface MarketRead<T> extends KisReadRequest<T> {
-        T read(KisGateway gateway, KisServerQuotes.Keys keys, KisGateway.Token token);
+        T read(KisGateway gateway, KisGateway.Keys keys, KisGateway.Token token);
         @Override default T execute(KisReadSession session) {
             throw new UnsupportedOperationException("Quote requests require a server grant");
         }
@@ -23,7 +23,7 @@ public sealed interface KisReadRequest<T> {
     record QuotePage(Endpoint endpoint, Map<String, String> query) implements MarketRead<JsonNode> {
         public QuotePage { query = Map.copyOf(query); }
 
-        @Override public JsonNode read(KisGateway gateway, KisServerQuotes.Keys keys, KisGateway.Token token) {
+        @Override public JsonNode read(KisGateway gateway, KisGateway.Keys keys, KisGateway.Token token) {
             var page = gateway.quote(keys, token, this);
             // An incomplete VI page cannot establish which event was last.
             if (endpoint == Endpoint.VI && !Set.of("", "D", "E").contains(page.continuation()))
@@ -44,6 +44,14 @@ public sealed interface KisReadRequest<T> {
 
         @Override public KisOrderHistory execute(KisReadSession session) {
             return session.dailyOrders(date);
+        }
+    }
+
+    record SettlementDay(LocalDate day) implements KisReadRequest<LocalDate> {
+        public SettlementDay { requireDay(day); }
+
+        @Override public LocalDate execute(KisReadSession session) {
+            return session.settlementDay(day);
         }
     }
 
@@ -175,7 +183,7 @@ public sealed interface KisReadRequest<T> {
             if (market == null) throw new IllegalArgumentException("시장을 확인하세요.");
         }
 
-        @Override public Price read(KisGateway gateway, KisServerQuotes.Keys keys, KisGateway.Token token) {
+        @Override public Price read(KisGateway gateway, KisGateway.Keys keys, KisGateway.Token token) {
             return KisReadSession.currentPrice(gateway.currentPrice(keys, token, market, symbol), market, symbol);
         }
     }
@@ -192,7 +200,7 @@ public sealed interface KisReadRequest<T> {
             if (market == null) throw new IllegalArgumentException("시장을 확인하세요.");
         }
 
-        @Override public Quote read(KisGateway gateway, KisServerQuotes.Keys keys, KisGateway.Token token) {
+        @Override public Quote read(KisGateway gateway, KisGateway.Keys keys, KisGateway.Token token) {
             return KisReadSession.detailedQuote(gateway.currentPrice(keys, token, market, symbol), market, symbol);
         }
     }

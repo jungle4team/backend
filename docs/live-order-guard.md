@@ -1,6 +1,6 @@
 # 실전 주문 전 검증
 
-`LiveOrderGuard`는 서버 내부에서만 생성한다. 명시적으로 활성화한 local 환경에서 KisLiveOrders가 가드와 계좌별 전송 채널을 연결한다. 기본 `Checks.mode()`는 DISABLED다. 서버가 인증 세션과 실행 환경을 확인해 명시적으로 LIVE를 반환하는 경우에만 호출한다. 재생·가상 세션은 각 전용 서비스에서 끝내고 실패해도 실전으로 전환하지 않는다. 클라이언트가 모드나 계좌 경로를 지정할 수 없다.
+`LiveOrderGuard`는 서버 내부에서만 생성한다. 명시적으로 주문을 활성화한 로컬 및 운영 환경에서 KisLiveOrders가 가드와 계좌별 전송 채널을 연결한다. 기본 `Checks.mode()`는 DISABLED다. 서버가 인증 세션과 실행 환경을 확인해 명시적으로 LIVE를 반환하는 경우에만 호출한다. 재생·가상 세션은 각 전용 서비스에서 끝내고 실패해도 실전으로 전환하지 않는다. 클라이언트가 모드나 계좌 경로를 지정할 수 없다.
 
 ## NXT 애프터마켓
 
@@ -14,11 +14,11 @@
 [기능명세서의 장 마감 처리](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b#bf416ff2a1144e39bd66518ab0dfab3f)에 따라 실전 주문은 서울 시각과 현재 장 상태를 검사한다. 녹화 시연은 기존 재생 시계를 사용한다. [자동 잠금](https://app.notion.com/p/43fc061d38508015b7fbed7085b4188b#c66b2fbfc3664c03a174c372a90355ce)은 로그인 세션에서 30분 동안 주문 활동이 없으면 작동한다. 인증과 CSRF 검사를 통과한 본인 계좌의 초안·제출 요청을 활동으로 센다. 시세·알림·조회는 시간을 연장하지 않는다. 만료되면 HTTP 403 ORDER_LOCKED를 반환한다. 재인증이 성공하면 로그인 담당 경로에서 새 AccountSession을 발급해야 한다. 계좌의 서버 잠금은 그대로 유지된다.
 
 1. [KrxOrderMarket](../src/main/java/com/stock/api/auth/KrxOrderMarket.java)은 서버 시세 키로 [국내휴장일조회](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/chk_holiday/chk_holiday.py)의 당일 opnd_yn을 검사한다. Y일 때만 다음 단계로 진행한다. 한국 거래일과 주문 거래일도 일치해야 한다.
-2. `local` 프로필에서 [정규장 시간표](../src/main/resources/krx-regular-sessions.properties)를 읽는다. [KRX 정규장](https://regulation.krx.co.kr/contents/RGL/03/03010100/RGL03010100T1.jsp)과 [연말·연초 일정](https://kind.krx.co.kr/external/2026/12/17/000119/20261216003059/99303.htm)을 반영한 기본 설정에는 2026년 12월 28~30일과 2027년 1월 4~6일만 등록돼 있다. 1월 4일 개장 시각은 10시로 설정했다. 추가 거래일에는 확인된 개장·종료 시각을 `market.krx.sessions[날짜].open`과 `market.krx.sessions[날짜].close`에 지정한다. 개장 시각은 포함하고 종료 시각은 제외한다. 시간표에 없는 날은 주문을 차단하고, 다음 개장 시각도 확인할 수 없으면 `null`을 반환한다.
+2. `local`과 `prod,google` 프로필에서 [정규장 시간표](../src/main/resources/krx-regular-sessions.properties)를 읽는다. [KRX 정규장](https://regulation.krx.co.kr/contents/RGL/03/03010100/RGL03010100T1.jsp)과 [연말·연초 일정](https://kind.krx.co.kr/external/2026/12/17/000119/20261216003059/99303.htm)을 반영한 기본 설정에는 2026년 12월 28~30일과 2027년 1월 4~29일 평일이 등록돼 있다. [일정과 거래 권한 관리](trading-operations.md)에서 외부 시간표 적용 및 누락 진단 방법을 확인한다. 1월 4일 개장 시각은 10시로 설정했다. 추가 거래일에는 확인된 개장·종료 시각을 `market.krx.sessions[날짜].open`과 `market.krx.sessions[날짜].close`에 지정한다. 개장 시각은 포함하고 종료 시각은 제외한다. 시간표에 없는 날은 주문을 차단하고, 다음 개장 시각도 확인할 수 없으면 `null`을 반환한다.
 3. 한투 현재가로 일시 정지 여부와 상·하한가를 읽고, [호가 응답](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/inquire_asking_price_exp_ccn/chk_inquire_asking_price_exp_ccn.py)에서 장 운영 코드와 호가 접수 시각을 확인한다. 종목과 응답에 포함된 영업일을 대조한다. 날짜가 생략된 경우에도 당일 같은 종목의 KRX 실시간 체결과 호가 구독이 모두 정상이어야 한다.
 4. 지정가·시장가·정정·취소 제출 시 주문 가능량 등 사전 조회와 함께 시세를 다시 읽는다. 전송 슬롯을 확보한 뒤에는 외부 조회 없이 현시각·시세 경과 시간·공급자 상태·계좌·한도를 재검사한다. 수동 신규 지정가의 신선도는 현재가 요청 시작 시각부터 계산하고 새 장 상태 응답을 확인한다. 그 외 경로는 현재가 요청 시작과 호가 시각 중 이른 쪽을 사용한다. 장 마감, 거래 정지, 단절, 시세 복구 중이거나 응답이 불확실하면 전송하지 않는다.
 
-5. 시장가 신규·정정은 초안, 제출 사전 검사, 가능량 조회 후 전송 준비 단계에서 KRX 종목·영업일에 맞는 VI를 조회한다. 발동이면 409 VI_ACTIVE로 지정가 확인을 안내한다. 미확인·빈 응답·조회 실패는 409 VI_UNCONFIRMED로 차단한다. 실제 장중 빈 결과가 의미하는 바는 검증 대상이다. 취소와 지정가에는 이 VI 검사를 적용하지 않는다.
+5. KRX 신규·정정은 전송 전에 해당 종목·영업일의 한투 VI를 확인한다. 발동 중이면 409 VI_ACTIVE, 조회 실패·불완전 응답·상태 불일치면 409 VI_UNCONFIRMED로 차단한다. 정상 조회에서 당일 이력이 빈 배열이면 지정가는 다음 검사를 계속한다. 시장가는 명시적 해제 기록이 필요하며 빈 이력도 차단한다. 취소에는 VI 검사를 적용하지 않는다.
 
 ## 수동 신규 지정가
 
@@ -28,7 +28,7 @@
 
 ## 서버 정책
 
-[LiveTradingConfiguration](../src/main/java/com/stock/api/auth/LiveTradingConfiguration.java)은 local에서 orders.live.enabled가 true일 때만 등록하며 prod·demo·mock-orders와 함께 실행하지 않는다. 기본은 비활성이다. 계좌마다 전송 채널을 재사용한다. orders.live.max-age 기본값은 3초이며 양수로 최대 5초까지 허용한다. orders.live.refusal-codes에 등록한 명확한 거부 코드만 확정 거부로 해석한다. 기본 목록은 비어 있다.
+[LiveTradingConfiguration](../src/main/java/com/stock/api/auth/LiveTradingConfiguration.java)은 로컬의 실전 활성화 환경과 [운영 프로필](production-runtime.md)에 등록된다. 주문 채널은 `orders.live.enabled=true`로 명시한 경우에만 등록된다. 계좌마다 전송 채널을 재사용한다. orders.live.max-age 기본값은 3초이며 양수로 최대 5초까지 허용한다. orders.live.refusal-codes에 등록한 명확한 거부 코드만 확정 거부로 해석한다. 기본 목록은 비어 있다.
 
 - [V12](../src/main/resources/db/migration/V12__live_trading_permissions.sql)은 권한 데이터를 자동 생성하지 않는다. 내부 운영 정책에서 회원·거래일별 live_buy_limits, 실계좌별 live_trading_permissions와 종목별 live_symbol_limits를 관리한다. 권한이 없거나 locked가 true면 차단한다. 외부 주문 요청으로 잠금과 한도를 변경할 수 없다.
 - 신규 지정가 초안은 한투 잔고 조회 전과 조회 후 저장 직전에 종목 허용 여부·수량 상한·호가 단위를 검사한다. 조건을 벗어나면 초안을 저장하지 않고 HTTP 409 `ORDER_UNAVAILABLE`을 반환한다. 제출 시와 실제 전송 직전에도 최신 정책을 확인한다.
@@ -45,7 +45,7 @@
 ## 연결 계약
 
 - 인증한 사용자의 ID와 서버가 저장소에서 읽은 불변 `Draft`를 전달한다. 사용자가 최종 제출 동작으로 직접 확인한 내용과 확인 여부를 별도로 받는다. AI·음성·자동화 경로에서 확인을 만들어내지 않는다. 계좌, 주문 키, 종목, 거래일, 방향, 지정가, 수량 중 하나라도 바뀌면 새 초안으로 다시 확인한다. 생성 시각부터 5분 미만만 유효하며 실제 서버 시계와 서울 날짜를 쓴다.
-- 공통 지정가 주문에는 거래소가 포함된다. 시장가·정정·취소는 [KisLiveActions](after27-integration.md)에서 별도 검증한다. VI 중에는 시장가 주문을 차단한다. 시장가를 임의의 지정가로 바꾸지 않는다. KRX는 정규장 접속매매 중에만 지정가를 허용한다.
+- 공통 지정가 주문에는 거래소가 포함된다. 시장가·정정·취소는 [KisLiveActions](after27-integration.md)에서 별도 검증한다. KRX에서 VI 발동 중에는 지정가와 시장가 주문을 모두 차단한다. 시장가를 임의의 지정가로 바꾸지 않는다. KRX는 정규장 접속매매 중에만 지정가를 허용한다.
 - `Checks.access`는 사용자 잠금과 계좌 잠금 중 하나라도 있으면 locked로 반환한다. 소유자와 활성 상태를 매번 새로 읽는다. `Checks.market`은 거래일 달력, 세션 종료 시각, 해당 회원이 보고 있는 종목의 실시간 시세 복구 상태, 허용 종목, 가격 범위, 요청 가격의 호가 단위와 수량 상한을 제공한다. 재생·지연·복구 중인 시세는 liveAndFresh가 될 수 없다. 날짜·시각·상태가 불명확하면 차단한다.
 - `AccountReader.requireOwnedCapacity`는 해당 실계좌와 종목·지정가로 한투 주문 가능 금액 및 수량을 새로 조회해야 한다. 일반 매수는 미수 없는 시장가 기준과 지정가 참고값 중 금액과 수량 각각의 작은 값을 적용한다. 사용자가 확인한 KRX·NXT 신규 지정가 1주 매수는 `requireManualBuyCapacity`에서 두 조회의 미수 없는 금액과 주문 가능 현금 중 최솟값, 지정가 단가 일치와 지정가 가능량 1주 이상을 확인한다. 시장가 수량이 0이면 산정 단가가 당일 상한가이고 그 상한가가 시장가 기준 미수 없는 금액보다 큰 경우에만 계속한다. 매도 시에는 매도 가능 수량을 조회한다. 조회 시작부터 경과 시간을 측정한다. 화면 표시용 캐시를 사용하지 않는다. 시세와 잔고의 최대 경과 시간은 서버가 `maxAge`로 지정하며 경계 시각과 미래 시각은 거부한다. 테스트의 3초는 예시다.
 - 매수는 1회 금액, 일 잔여 금액·횟수, 손실 한도를 검사한다. 매수 전용 종목 제한은 해당 종목의 매수 한도를 0으로 반환한다. 매도는 매수 한도와 별도로 매도 가능 수량과 공통 거래 조건을 검사한다.

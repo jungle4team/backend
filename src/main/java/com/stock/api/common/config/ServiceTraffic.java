@@ -1,5 +1,6 @@
 package com.stock.api.common.config;
 
+import com.stock.api.kis.KisProfiles;
 import org.springframework.boot.availability.ApplicationAvailability;
 import org.springframework.boot.availability.ReadinessState;
 import org.springframework.context.event.ContextClosedEvent;
@@ -7,7 +8,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
-/** Observe Boot's traffic signal. A closed context must never report readiness again. */
+/** Observe Boot's traffic signal. A closed context must never reopen for new orders. */
 @Component
 public final class ServiceTraffic {
     private final ApplicationAvailability availability;
@@ -18,7 +19,7 @@ public final class ServiceTraffic {
     public ServiceTraffic(ApplicationAvailability availability, Environment env) {
         this.availability = availability;
         databaseOptional = env.matchesProfiles("demo & !prod & !mock-orders");
-        validProfile = !env.matchesProfiles("prod & (local | demo | mock-orders | order-mock)");
+        validProfile = !env.matchesProfiles("prod") || env.matchesProfiles(KisProfiles.PRODUCTION);
     }
 
     @EventListener(ContextClosedEvent.class)

@@ -51,13 +51,20 @@ public final class KisChartFeed {
 
     /** The legacy verifiedAccountId argument identifies the server feed, never a viewer’s account. */
     public Optional<MarketAccess.Scope> scope(long verifiedAccountId, BooleanSupplier sessionValid) {
+        return scope(verifiedAccountId, sessionValid, chart -> {});
+    }
+
+    Optional<MarketAccess.Scope> scope(long verifiedAccountId, BooleanSupplier sessionValid,
+                                       java.util.function.Consumer<KisChartSubscription> opened) {
         if (provider.accountId() != verifiedAccountId) return Optional.empty();
         BooleanSupplier allowed = () -> available() && sessionValid.getAsBoolean();
         if (!allowed.getAsBoolean()) return Optional.empty();
         return Optional.of(new MarketAccess.Scope(verifiedAccountId, Source.LIVE, day, provider.clock(), channelMs,
                 market -> {
                     if (!allowed.getAsBoolean()) throw new IllegalStateException("Revoked");
-                    return provider.openChart(market);
+                    var chart = provider.openChart(market);
+                    opened.accept(chart);
+                    return chart;
                 }, (market, before, limit) -> {
                     if (!day.equals(market.tradingDay()) || !allowed.getAsBoolean())
                         throw new IllegalStateException("Revoked");
