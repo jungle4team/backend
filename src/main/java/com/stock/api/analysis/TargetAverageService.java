@@ -1,6 +1,7 @@
 package com.stock.api.analysis;
 
 import com.stock.api.account.BalanceService;
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.market.model.StockSymbol;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
@@ -13,7 +14,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 class TargetAverageService {
     enum Status { POSSIBLE, ALREADY_MET, UNREACHABLE, PRICE_UNAVAILABLE }
     enum PriceSource { USER_INPUT, BALANCE }

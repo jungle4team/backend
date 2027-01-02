@@ -12,18 +12,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
 class TradingHistoryJobTest {
-    @Test void automaticCollectionRequiresExplicitLocalOptInAndExcludesMockProfiles() {
+    @Test void automaticCollectionRequiresExplicitOptInAndExcludesMockAndMixedProfiles() {
         var context = new ApplicationContextRunner()
                 .withBean(KisAccountResolver.class, () -> mock(KisAccountResolver.class))
                 .withBean(TradingHistorySync.class, () -> mock(TradingHistorySync.class))
                 .withUserConfiguration(TradingHistoryJob.class);
-        context.withPropertyValues("spring.profiles.active=local")
-                .run(c -> assertThat(c).doesNotHaveBean(TradingHistoryJob.class));
-        var enabled = context.withPropertyValues("trade.history.enabled=true");
-        enabled.withPropertyValues("spring.profiles.active=local")
-                .run(c -> assertThat(c).hasSingleBean(TradingHistoryJob.class));
-        for (var profile : List.of("prod", "demo", "order-mock", "mock-orders")) {
-            enabled.withPropertyValues("spring.profiles.active=local," + profile)
+        for (var profile : List.of("local", "prod,google")) {
+            var active = context.withPropertyValues("spring.profiles.active=" + profile);
+            active.run(c -> assertThat(c).doesNotHaveBean(TradingHistoryJob.class));
+            active.withPropertyValues("trade.history.enabled=true")
+                    .run(c -> assertThat(c).hasSingleBean(TradingHistoryJob.class));
+        }
+        for (var profile : List.of("local,prod", "local,demo", "local,order-mock", "local,mock-orders",
+                "prod", "prod,google,local", "prod,google,demo", "prod,google,order-mock", "prod,google,mock-orders")) {
+            context.withPropertyValues("trade.history.enabled=true", "spring.profiles.active=" + profile)
                     .run(c -> assertThat(c).doesNotHaveBean(TradingHistoryJob.class));
         }
     }

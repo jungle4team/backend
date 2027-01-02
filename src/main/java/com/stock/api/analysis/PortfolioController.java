@@ -4,6 +4,7 @@ import com.stock.api.analysis.PortfolioCalculator.PortfolioResponse;
 import com.stock.api.analysis.PortfolioService.PortfolioRequest;
 import com.stock.api.auth.AccountSession;
 import com.stock.api.common.response.ApiResponse;
+import com.stock.api.kis.KisProfiles;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
@@ -12,7 +13,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 @RequestMapping("/api/accounts/{accountId}/portfolio")
 class PortfolioController {
     private final PortfolioService portfolios;

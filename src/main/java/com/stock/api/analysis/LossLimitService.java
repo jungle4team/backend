@@ -5,6 +5,7 @@ import com.stock.api.analysis.LossLimitUsage.Day;
 import com.stock.api.analysis.LossLimitUsage.Observation;
 import com.stock.api.auth.KisAccountResolver;
 import com.stock.api.auth.KisAccountResolver.Binding;
+import com.stock.api.kis.KisProfiles;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.*;
@@ -22,7 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 class LossLimitService {
     static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     private static final int PAGE_SIZE = 10;

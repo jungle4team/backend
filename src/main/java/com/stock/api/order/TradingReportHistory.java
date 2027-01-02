@@ -1,6 +1,7 @@
 package com.stock.api.order;
 
 import com.stock.api.auth.KisAccountResolver.Binding;
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.order.TradingHistoryStore.ReportDay;
 import java.time.LocalDate;
 import java.util.HashMap;
@@ -11,7 +12,7 @@ import org.springframework.stereotype.Service;
 
 /** The last recorded buy policy is user-wide. Its daily amount is not a loss threshold. */
 @Service
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 public class TradingReportHistory {
     public record UserBuyLimit(long perOrderKrw, long dailyAmountKrw, long dailyOrders, boolean lossLimitReached) {}
     public record Period(Map<LocalDate, ReportDay> days, Map<LocalDate, UserBuyLimit> limits) {}

@@ -8,6 +8,7 @@ import com.stock.api.analysis.RealizedPerformance.SaleAudit;
 import com.stock.api.analysis.RealizedPerformance.SymbolContribution;
 import com.stock.api.auth.KisAccountResolver.Binding;
 import com.stock.api.kis.KisCredentials;
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.market.quote.KrxSessions;
 import com.stock.api.order.TradingReportHistory;
 import com.stock.api.order.TradingReportHistory.UserBuyLimit;
@@ -23,7 +24,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 class PerformanceReportService {
     record PerformanceReport(long accountId, String environment, LocalDate from, LocalDate to,
                              RealizedTotals realized, AccountReturn accountPerformance,

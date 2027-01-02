@@ -2,6 +2,7 @@ package com.stock.api.account;
 
 import com.stock.api.auth.KisAccountResolver;
 import com.stock.api.kis.KisCredentials;
+import com.stock.api.kis.KisProfiles;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -18,7 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 class AssetSnapshotReader {
     record AssetSnapshotList(long accountId, String environment, LocalDate from, LocalDate to,

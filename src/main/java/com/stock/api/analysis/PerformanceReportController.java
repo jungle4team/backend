@@ -2,6 +2,7 @@ package com.stock.api.analysis;
 
 import com.stock.api.auth.AccountSession;
 import com.stock.api.common.response.ApiResponse;
+import com.stock.api.kis.KisProfiles;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import java.time.LocalDate;
@@ -10,7 +11,7 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 class PerformanceReportController {
     private final PerformanceReportService reports;
 

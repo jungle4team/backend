@@ -1,5 +1,6 @@
 package com.stock.api.analysis;
 
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.order.application.PurchaseReader;
 import com.stock.api.order.application.PurchaseReader.Buyer;
 import java.time.Instant;
@@ -17,7 +18,7 @@ import org.springframework.web.server.ResponseStatusException;
 import static org.springframework.http.HttpStatus.*;
 
 @Service
-@Profile({"local & !prod & !demo & !mock-orders", "demo & mock-orders & !prod"})
+@Profile({KisProfiles.PERSONAL_PURCHASES, "demo & mock-orders & !prod"})
 @Transactional
 public class BuyReasonService {
     public record PurchaseItem(UUID orderId, String symbol, LocalDate tradingDay, Instant boughtAt, UUID reasonId) {}

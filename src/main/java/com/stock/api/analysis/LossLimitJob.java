@@ -6,6 +6,7 @@ import com.stock.api.kis.KisAuthenticatedClient;
 import com.stock.api.kis.KisOrderHistory.Entry;
 import com.stock.api.kis.KisOrderHistory.Side;
 import com.stock.api.kis.KisPeriodProfit.Trade;
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.kis.KisReadRequest.*;
 import com.stock.api.market.quote.KrxSessions;
 import com.stock.api.order.TradingHistoryStore.OrderFills;
@@ -27,7 +28,7 @@ import static java.math.BigDecimal.ZERO;
 import static java.math.BigDecimal.valueOf;
 
 @Component
-@Profile("local & !prod & !demo & !order-mock & !mock-orders")
+@Profile(KisProfiles.TRADING)
 @ConditionalOnProperty(name = "loss.limit.observation.enabled", havingValue = "true")
 class LossLimitJob {
     private static final Logger log = LoggerFactory.getLogger(LossLimitJob.class);

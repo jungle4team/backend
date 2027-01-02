@@ -2,7 +2,7 @@
 
 현재 비중만 표시할 때는 GET을 사용한다. 20주와 10주처럼 여러 수량을 비교할 때는 한 POST에 묶어서 보낸다. 각 요청은 [본인의 활성 실전계좌](accounts.md)에서 잔고를 한 번 읽고 종목 분류를 일괄 조회한다. 요청이 다르면 기준 시각도 달라질 수 있다.
 
-두 경로 모두 로그인 세션과 필수 약관 동의가 필요하다. `local`에서 `prod`와 `demo`가 없을 때 등록된다. 응답은 `Cache-Control: no-store`를 사용한다.
+두 경로 모두 로그인 세션과 필수 약관 동의가 필요하다. `local` 또는 [운영 `prod,google`](production-runtime.md)에서 제공한다. 응답은 `Cache-Control: no-store`를 사용한다.
 
 ## 현재 비중
 

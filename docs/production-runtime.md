@@ -13,6 +13,12 @@
 
 운영과 `local`, `demo`, `mock-orders`, `order-mock`을 함께 지정하지 않는다. 로컬 시연 실행기나 저장소의 `.env`를 운영에 사용하지 않는다. 배포 전에 [DB 이력](#db-이력-확인)을 대조한다. 재시작 전후 동일한 암호화 키 세트가 필요하다.
 
+## 회원 계좌와 기록 관리
+
+`prod,google`에서 가입을 마친 회원은 [매수 이유](buy-reasons.md), [매매 이력·실현손익](trading-history.md), [계좌 변동·입출금](accounts.md#계좌-변동), [손실 한도와 성과 리포트](performance-reports.md), [포트폴리오](portfolio.md), [목표 평단](accounts.md#목표-평단-계산), [보유 종목 조건검색](holding-screen.md), [개인정보·기록 관리](account-privacy.md)를 사용할 수 있다. 본인 계좌만 조회하며 변경 요청에는 세션의 최신 `X-CSRF-TOKEN`이 필요하다. 삭제 전에는 안내를 보여 주고 확인값을 받아야 한다.
+
+실전 주문 전송을 끈 상태에서도 이 API를 제공한다. 장마감 저장·매매 이력 자동 저장·손실 한도 관측은 각각 별도로 켠다. 활성화하면 로그인 세션 없이도 실제 한투 조회가 발생한다. 저장 기록이 없으면 성과 리포트에 미확인 항목이 생길 수 있다. 입출금 명세 수집기는 아직 연결되지 않아 근거가 없는 입출금은 `UNVERIFIED`로 표시한다.
+
 ## 시세 공급자와 거래 증권사
 
 운영 기본값은 키움 시세와 한투 개인 거래다. 키움 로그인 정보는 Windows에서 관리한다. [Windows 수집기와 내부 WSS 연결 절차](kiwoom-ingest.md)에 따라 별도 전송 프로그램을 실행해야 한다. 이 저장소의 기본 Windows 전송기는 모의투자 전용이다. 별도 실전용 시세 송신기가 충족해야 할 조건은 [실전 수신 계약](kiwoom-ingest.md#실전-수신-계약)에 정리했다.
@@ -40,6 +46,7 @@
 | 설정 | 적용 방법 |
 | --- | --- |
 | `SPRING_PROFILES_ACTIVE` | `prod,google` |
+| `TERMS_VERSION` | 필수. 최초 운영값은 `v1.0`. 생략하거나 `local-v1`을 지정하면 서버가 기동하지 않는다 |
 | `DB_URL`, `DB_USER`, `DB_PASSWORD` | 운영 전용 PostgreSQL. 수집기나 시연 DB와 분리 |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | 서버에서 주입. 콜백은 HTTPS의 `/login/oauth2/code/google` |
 | `ALB_PROXY_CIDRS` | Tomcat이 전달 헤더를 신뢰할 프록시의 주소 범위. 기본값은 jay-load의 퍼블릭 서브넷 3개(`10.64.0.0/20,10.64.16.0/20,10.64.32.0/20`). 실제 ALB 서브넷이 다르면 해당 CIDR 목록을 지정한다 |
@@ -60,6 +67,9 @@
 | `MARKET_EXECUTIONS_ENABLED` | 운영 기본 true. 개인 체결통보 소켓 등록 여부 |
 | `KIS_WEBSOCKET_URI` | 한투 시세 소켓 또는 개인 통보를 켜면 신뢰할 수 있는 `wss://` 주소 필수. 사용자 입력·인증정보·쿼리·프래그먼트 금지 |
 | `ASSET_SNAPSHOT_ENABLED` | 기본 false. 켜면 연결 계좌를 대상으로 장마감 조회 예약 |
+| `TRADE_HISTORY_ENABLED` | 기본 false. 켜면 연결 계좌별 [주문·실현손익 수집](trading-history.md#과거-매매-이력-자동-저장)을 예약한다. 연결일 전 자료는 별도 동의가 필요하다 |
+| `TRADE_HISTORY_BACKFILL_DAYS` | 기본 366. 동의 범위 내에서 처음 수집할 일수로 1 이상을 지정한다 |
+| `LOSS_LIMIT_OBSERVATION_ENABLED` | 기본 false. 켜면 [하루 손실 한도](accounts.md#계좌별-하루-손실-한도)를 설정한 계좌의 주문·매매손익을 정규장 시작부터 종료 5분 후까지 5분마다 조회한다 |
 | `ORDERS_LIVE_ENABLED` | 기본 false. 시세·개인 통보 설정을 켜고 명시적으로 true로 설정해야 전송 경로가 등록된다. 키움은 운영 프로필의 실전 수신기도 필수 |
 | `KIS_REST_CALLS_PER_SECOND` | 기본 1. 주문 사용 시 허용된 호출 예산을 별도 확인. 기본 스냅샷 유효시간 3초에서 주문 시작 검사는 초당 최소 3건 필요 |
 | `orders.live.recovery-lookback-days` | 기본 7. 한국 날짜 기준 오늘에 더해 이전 0~89일을 시작 시점과 60초마다 검사 |
@@ -113,7 +123,7 @@
 
 ## 회원가입·인증 담당자 확인 사항
 
-- **운영 가입 경로** — 회원가입 PR #57을 반영해 `prod,google`에서도 가입할 수 있다. 운영 약관의 `TERMS_VERSION`을 배포 환경에 명시한다. `local-v1`을 사용하면 운영 기동이 실패한다. 가입 테스트는 모의 계좌 키 저장소를 사용하고 개인 체결통보와 토큰 갱신을 끈다. 실제 배포 전 동의 저장과 `ACTIVE` 전환, 세션 ID·CSRF 토큰 재발급을 확인한다.
+- **운영 가입 경로** — `TERMS_VERSION=v1.0`으로 배포한 뒤 `GET /api/auth/me`의 `data.termsVersion`이 `v1.0`인지 확인한다. 프론트는 사용자가 확인한 약관 버전을 `POST /api/auth/signup`의 `termsVersion`으로 보낸다. [버전이 변경되면 다시 동의를 받는다](google-login.md#운영-가입과-약관-버전). 가입 테스트는 모의 계좌 키 저장소를 사용하고 개인 체결통보와 토큰 갱신을 끈다. 실제 배포 전 동의 저장과 `ACTIVE` 전환, 세션 ID·CSRF 토큰 재발급을 확인한다.
 - **공통 경로 보호** — 이번 변경은 `AccountAccessConfig.productionMarketSession()`에서 `/api/stocks/*/**`와 `/ws/market`의 초기 요청에도 기존 회원·동의 검사를 적용한다. 인증 필터를 바꿀 때 WebSocket 핸드셰이크와 계좌·SSE 경로가 빠지지 않도록 한다. `/api/health`와 두 하위 프로브는 비로그인 상태에서도 접근 가능해야 한다.
 - **로그인과 재접속** — `LoginSecurity`, `AccountSession`, `AccountMarketHandshake`가 사용하는 세션 속성, 쿠키 및 동일 출처 정책을 유지한다. 재시작 후 재로그인과 구독 재연결을 확인한다. 계좌 조회나 SSE 수신이 주문 유휴 잠금을 갱신하지 않게 한다.
 - **탈퇴·동의 철회** — 자동 대조는 운영에서 `ACTIVE` 회원만 대상으로 한다. 탈퇴 시 미체결 주문 안내 및 처리 정책, 계좌 해제 시점과 이미 열린 다른 세션·소켓의 무효화 방식을 함께 확정한다.

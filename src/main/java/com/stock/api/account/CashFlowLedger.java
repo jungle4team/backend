@@ -2,6 +2,7 @@ package com.stock.api.account;
 
 import com.stock.api.auth.KisAccountResolver;
 import com.stock.api.auth.KisAccountResolver.Binding;
+import com.stock.api.kis.KisProfiles;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -16,7 +17,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 @Repository
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 public class CashFlowLedger {
     public enum Direction { DEPOSIT, WITHDRAWAL }
     public record Entry(String transferRef, Instant occurredAt, Direction direction, BigDecimal amountKrw) {}

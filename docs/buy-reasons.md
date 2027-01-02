@@ -6,7 +6,7 @@
 
 | 환경 | 아래 표의 `BASE` | 접근 조건 |
 | --- | --- | --- |
-| 개인 계좌 | `/api/accounts/{accountId}` | `local`에서 `prod`, `demo`, `mock-orders`가 비활성일 때. 로그인 세션, 필수 동의, 본인 명의로 연결된 실전계좌가 필요하다. POST·PUT·DELETE에는 `X-CSRF-TOKEN`을 보낸다. |
+| 개인 계좌 | `/api/accounts/{accountId}` | [운영 `prod,google`](production-runtime.md) 또는 `prod`, `demo`, `mock-orders`가 꺼진 `local`에서 제공한다. 로그인 세션, 필수 동의, 본인 명의로 연결된 실전계좌가 필요하다. POST·PUT·DELETE에는 `X-CSRF-TOKEN`을 보낸다. |
 | [녹화 시연](replay-wts.md) | `/api/virtual-orders` | `demo,mock-orders`에서 `prod`가 비활성일 때. 127.0.0.1에서 localhost 또는 127.0.0.1로 요청한다. POST·PUT·DELETE에는 `X-Demo-Request: 1`을 보낸다. |
 
 시연 서버는 한 방의 모든 탭이 가상 계좌와 기록을 공유한다. 테스트 문구만 사용한다. 재시작 시 가상 계좌 UUID가 바뀌어 이전 방의 기록은 조회되지 않는다. 개인 계좌와 시연은 [별도 스키마](database.md#매수-이유와-버전)를 사용한다.

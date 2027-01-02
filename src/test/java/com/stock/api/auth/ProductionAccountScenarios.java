@@ -8,6 +8,7 @@ import com.stock.api.order.guard.LiveOrderSender;
 import com.stock.api.order.port.OrderGateway.*;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.UUID;
 import com.stock.api.market.web.MarketAccess;
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,65 @@ abstract class ProductionAccountScenarios {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate db;
     @Autowired MockKisConfig.Stub kis;
+
+    @Test @Transactional void accountFeaturesRequireSignupBeforeReadingAnyData() throws Exception {
+        long id = db.queryForObject("INSERT INTO users(status) VALUES ('PENDING') RETURNING id", Long.class);
+        var session = new MockHttpSession();
+        session.setAttribute(AccountSession.ATTRIBUTE, new AccountSession(id, false));
+        for (String path : List.of("/api/auth/privacy", "/api/accounts/1/purchases", "/api/accounts/1/orders",
+                "/api/accounts/1/trade-profits", "/api/accounts/1/asset-snapshots", "/api/accounts/1/asset-changes",
+                "/api/accounts/1/loss-limit", "/api/accounts/1/performance-reports", "/api/accounts/1/portfolio",
+                "/api/accounts/1/target-average", "/api/accounts/1/holdings/screen")) {
+            mvc.perform(get(path)).andExpect(status().isUnauthorized());
+            mvc.perform(get(path).session(session)).andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("CONSENT_REQUIRED"));
+        }
+    }
+
+    @Test @Transactional void ownerCanUseAccountFeaturesWithOrderDispatchDisabled(
+            @Autowired BrokerAccountService accounts) throws Exception {
+        long owner = db.queryForObject("INSERT INTO users(status) VALUES ('ACTIVE') RETURNING id", Long.class);
+        var member = new AccountSession(owner, true);
+        var session = new MockHttpSession();
+        session.setAttribute(AccountSession.ATTRIBUTE, member);
+        kis.reset();
+        try {
+            kis.reply(MockKisConfig.TOKEN);
+            kis.reply(MockKisConfig.EMPTY);
+            var account = accounts.connect(owner, new KisCredentials("REAL",
+                    "fixture-key", "fixture-secret", "00123456", "01", "demo-user")).accountId();
+            var base = "/api/accounts/" + account;
+            var today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+            for (String path : List.of("/portfolio", "/holdings/screen?dayChangePct=gte:0")) {
+                kis.reply(MockKisConfig.EMPTY);
+                mvc.perform(get(base + path).session(session))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.data.accountId").value(account));
+            }
+            mvc.perform(get(base + "/purchases?symbol=005930").session(session)).andExpect(status().isOk());
+            mvc.perform(get(base + "/loss-limit").session(session)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.latestVersion").value(0));
+            for (String path : List.of("/asset-snapshots", "/asset-changes", "/performance-reports")) {
+                mvc.perform(get(base + path).session(session).param("from", today.toString()).param("to", today.toString()))
+                        .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"));
+            }
+            for (String path : List.of("/orders", "/trade-profits", "/asset-changes", "/performance-reports")) {
+                mvc.perform(get(base + path).session(session).param("from", today.minusDays(1).toString())
+                                .param("to", today.toString()))
+                        .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("HISTORY_CONSENT_REQUIRED"));
+            }
+            mvc.perform(put(base + "/loss-limit").session(session))
+                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("CSRF_INVALID"));
+            mvc.perform(put(base + "/loss-limit").session(session).header("X-CSRF-TOKEN", member.csrfToken())
+                            .contentType("application/json").content("{\"limitKrw\":10000,\"expectedVersion\":0}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.current.limitKrw").value(10000));
+            long other = db.queryForObject("INSERT INTO users(status) VALUES ('ACTIVE') RETURNING id", Long.class);
+            var stranger = new MockHttpSession();
+            stranger.setAttribute(AccountSession.ATTRIBUTE, new AccountSession(other, true));
+            mvc.perform(get(base + "/loss-limit").session(stranger)).andExpect(status().isNotFound());
+        } finally {
+            kis.reset();
+        }
+    }
 
     @Test void privateNotificationsAndMarketWebSocketAreWiredWithoutDispatch() throws Exception {
         assertNotNull(context.getBean(MarketAccess.class));

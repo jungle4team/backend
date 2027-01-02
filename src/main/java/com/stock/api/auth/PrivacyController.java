@@ -2,6 +2,7 @@ package com.stock.api.auth;
 
 import com.stock.api.auth.PrivacyService.Choice;
 import com.stock.api.common.response.ApiResponse;
+import com.stock.api.kis.KisProfiles;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
@@ -11,7 +12,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@Profile("local & google & !prod & !demo")
+@Profile(KisProfiles.MEMBER_ACCOUNT)
 @Tag(name = "계좌와 기록 관리", description = "변경 전 로그인 상태와 동의를 확인합니다. 삭제는 /api/auth/privacy에서 해당 안내를 표시하고 확인받은 뒤 요청합니다.")
 class PrivacyController {
     private static final String CONFIRM = "X-Confirm-Deletion";

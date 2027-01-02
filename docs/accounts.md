@@ -1,6 +1,6 @@
 # 한투 실전계좌 연결과 읽기 전용 조회
 
-[최초 연결과 실패 복구·과거 거래 선택·삭제 확인](account-privacy.md)을 함께 적용한다. `local,google`에서 계좌 해제와 앱키 삭제는 같은 동작이다.
+[최초 연결과 실패 복구·과거 거래 선택·삭제 확인](account-privacy.md)을 함께 적용한다. `local,google`과 `prod,google`에서 계좌 해제와 앱키 삭제는 같은 동작이다.
 
 [12월 26일 설계 변경](https://app.notion.com/p/441c061d385081d1a470f7933b9b00e1)에 따라 본인 실전계좌의 조회만 지원한다. 계좌 API, 인증 클라이언트와 갱신 작업은 로컬과 [운영 프로필](production-runtime.md)에서 사용한다.
 
@@ -39,7 +39,7 @@ java scripts/SetupKisKeys.java
 
 ## 로그인 연동 조건
 
-[구글 로그인](google-login.md)에 성공하면 새 서버 세션에 `AccountSession`이 생성된다. `local,google`과 `prod,google`에서는 가입 완료 회원만 계좌 경로를 사용할 수 있다. 로그인 직후와 새로고침 시 `GET /api/auth/me`로 `data.csrfToken`을 받는다. `POST /api/auth/signup`으로 로컬 가입을 완료하면 세션 ID와 CSRF 토큰이 바뀌므로 내 상태를 다시 조회한 뒤 계좌 연결과 로그아웃에 사용한다. 계좌 연결만으로 실전 주문 권한이 생기지 않는다.
+[구글 로그인](google-login.md)에 성공하면 새 서버 세션에 `AccountSession`이 생성된다. `local,google`과 `prod,google`에서는 가입 완료 회원만 계좌 경로를 사용할 수 있다. 로그인 직후와 새로고침 시 `GET /api/auth/me`로 `data.csrfToken`을 받는다. `POST /api/auth/signup`으로 가입을 완료하면 세션 ID와 CSRF 토큰이 바뀌므로 내 상태를 다시 조회한 뒤 계좌 연결과 로그아웃에 사용한다. 계좌 연결만으로 실전 주문 권한이 생기지 않는다.
 
 브라우저는 세션 쿠키를 전송한다. 계좌 경로에서 GET·HEAD·OPTIONS를 제외한 모든 메서드는 `X-CSRF-TOKEN`도 필요하다. 사용자 ID는 요청에서 받지 않는다. 계좌 경로의 MVC 인터셉터에서 거부한 401·403은 [공통 오류](runtime.md) 본문이 있다. 계좌 응답은 `Cache-Control: no-store`를 사용한다.
 
@@ -389,7 +389,7 @@ sequenceDiagram
 
 ### 장중 관측
 
-- [환경 변수](runtime.md) `LOSS_LIMIT_OBSERVATION_ENABLED`의 기본값은 `false`다. 과거 매매 이력 수집과 별개로 동작한다. `local`에서 명시적으로 켜고 `prod`, `demo`, `order-mock`, `mock-orders`가 모두 꺼져 있어야 한다.
+- [환경 변수](runtime.md) `LOSS_LIMIT_OBSERVATION_ENABLED`의 기본값은 `false`다. 과거 매매 이력 수집과 별개로 동작한다. `local` 또는 `prod,google`에서 명시적으로 켜야 한다. 시연·모의 프로필이나 운영과 로컬을 함께 켜면 실행하지 않는다.
 - [등록한 정규장 시간표](../src/main/resources/krx-regular-sessions.properties)에 있는 날만 개장부터 폐장 5분 뒤까지 5분 간격으로 확인한다. 시간표에 없는 날짜에는 동작하지 않는다. 유효한 한도가 있는 활성 실전계좌마다 개인 인증으로 당일 주문과 매매손익을 조회한다. 페이지가 여러 개면 추가 호출이 발생한다.
 - 조회 중 날짜 또는 적용 버전이 바뀌거나 계좌가 해제되면 해당 관측을 저장하지 않는다. 조회 실패나 자료 불일치는 다음 주기에 재시도한다. 한 계좌의 실패로 다른 계좌의 수집을 중단하지 않는다. 누락된 시각의 기록을 사후에 생성하지 않는다.
 

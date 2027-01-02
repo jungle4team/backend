@@ -3,6 +3,7 @@ package com.stock.api.account;
 import com.stock.api.auth.KisAccountResolver;
 import com.stock.api.kis.KisCredentials;
 import com.stock.api.kis.KisPeriodProfit.ProfitTotals;
+import com.stock.api.kis.KisProfiles;
 import com.stock.api.market.quote.KrxSessions;
 import com.stock.api.order.TradingHistoryStore;
 import com.stock.api.order.TradingHistoryStore.DailyActivity;
@@ -26,7 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
-@Profile("local & !prod & !demo")
+@Profile(KisProfiles.ACCOUNT)
 public class AssetChangeReader {
     record AssetChanges(long accountId, String environment, LocalDate from, LocalDate to,
                         List<DailyAssetChange> changes) {}
