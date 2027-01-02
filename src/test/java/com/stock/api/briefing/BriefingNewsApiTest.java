@@ -23,6 +23,8 @@ import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentMatchers;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -362,6 +364,16 @@ class BriefingNewsApiTest {
         db.execute("DROP TABLE watchlists");
 
         mvc.perform(get(LIST).param("scope", "관심").session(session)).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"sector,반도체", "scope,관심", "kind,전체"})
+    void aFailedStockLookupIsUnavailable(String name, String value) throws Exception {
+        sectorNews();
+        db.execute("DROP TABLE etf_profiles CASCADE");
+
+        mvc.perform(get(LIST).param(name, value).session(session)).andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"));
     }
 

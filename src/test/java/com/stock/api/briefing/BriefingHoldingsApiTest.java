@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -156,6 +157,18 @@ class BriefingHoldingsApiTest {
                     .andExpect(jsonPath("$.code").value("NOT_FOUND"));
         }
         verify(balances, never()).fetch(anyLong(), anyLong());
+    }
+
+    @Test void readsTheBalanceAgainForTheNextPage() throws Exception {
+        holds(account, "005930", "000660");
+        String first = body(holdings(account).param("limit", "1"));
+        String cursor = JsonPath.read(first, "$.data.nextCursor");
+
+        // 두 페이지 사이에 팔고 산 결과가 다음 페이지에 반영된다.
+        holds(account, "035420");
+
+        assertEquals(List.of("PUBLISHER:2"), ids(holdings(account).param("limit", "1").param("cursor", cursor)));
+        verify(balances, times(2)).fetch(owner, account);
     }
 
     @Test void rejectsACursorFromAnotherAccount() throws Exception {

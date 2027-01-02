@@ -125,7 +125,8 @@ class BriefingNewsService {
             case "관심" -> lookup("watchlist", () -> watchlists.symbols(userId));
             default -> null;
         };
-        var sectorSymbols = sectorName == null ? null : catalog.findUnambiguousActiveSymbolsBySector(sectorName);
+        var sectorSymbols = sectorName == null ? null
+                : lookup("sector", () -> catalog.findUnambiguousActiveSymbolsBySector(sectorName));
         var criteria = new BriefingDocuments.Criteria(documentType, from, to, scopeSymbols, sectorSymbols);
         // 보유·관심이 비어도 전체 목록으로 넓히지 않는다.
         List<String> warnings = scopeSymbols != null && scopeSymbols.isEmpty() ? List.of(emptyWarning) : List.of();
@@ -137,8 +138,9 @@ class BriefingNewsService {
         if (more) rows = rows.subList(0, limit);
         var items = rows.stream().map(BriefingNewsService::news).toList();
         String nextCursor = more ? cursor(filter, rows.getLast()) : null;
-        return new BriefingFeed(now(), warnings, items, stocks(items), sectors(found.symbols()), found.total(),
-                nextCursor);
+        var stocks = lookup("stock", () -> stocks(items));
+        var sectors = lookup("sector", () -> sectors(found.symbols()));
+        return new BriefingFeed(now(), warnings, items, stocks, sectors, found.total(), nextCursor);
     }
 
     // 조회하지 못한 것을 보유 없음으로 보이지 않게 한다.
@@ -153,7 +155,7 @@ class BriefingNewsService {
                 .map(KisBalanceClient.Holding::symbol).distinct().toList());
     }
 
-    // 한투 인증 실패나 응답 오류도 상태 코드를 그대로 넘기지 않고 조회 실패로 알린다.
+    // 조회 실패는 원인과 상관없이 503으로 알린다. 한투 인증 실패나 응답 오류의 상태 코드도 그대로 넘기지 않는다.
     private static <T> T lookup(String target, Supplier<T> query) {
         try {
             return query.get();

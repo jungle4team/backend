@@ -116,16 +116,19 @@ class BriefingDocuments {
             where.append(" AND published_date <= :to");
             params.addValue("to", criteria.to());
         }
-        overlap(where, params, "scopeSymbols", criteria.scopeSymbols());
-        overlap(where, params, "sectorSymbols", criteria.sectorSymbols());
+        // 둘 다 겹침 조건이라 여러 종목에 걸린 문서도 한 번만 나온다. 드라이버가 String[]을 varchar[]로 보내 형변환이 필요하다.
+        if (criteria.scopeSymbols() != null) {
+            // 보유·관심은 종목이 적다. symbols에 GIN 색인이 생기면 이 형태가 색인을 쓴다.
+            where.append(" AND symbols && CAST(:scopeSymbols AS text[])");
+            params.addValue("scopeSymbols", criteria.scopeSymbols().toArray(String[]::new));
+        }
+        if (criteria.sectorSymbols() != null) {
+            // 한 업종은 수백 종목이다. &&는 문서마다 모든 조합을 비교해 느려서, 해시로 찾는 = ANY를 쓴다. 색인은 쓰지 못한다.
+            where.append(" AND EXISTS (SELECT 1 FROM unnest(symbols) AS code"
+                    + " WHERE code = ANY(CAST(:sectorSymbols AS text[])))");
+            params.addValue("sectorSymbols", criteria.sectorSymbols().toArray(String[]::new));
+        }
         return where.toString();
-    }
-
-    // 겹침 조건이라 여러 종목에 걸린 문서도 한 번만 나온다. 드라이버가 String[]을 varchar[]로 보내 형변환이 필요하다.
-    private static void overlap(StringBuilder where, MapSqlParameterSource params, String name, List<String> codes) {
-        if (codes == null) return;
-        where.append(" AND symbols && CAST(:").append(name).append(" AS text[])");
-        params.addValue(name, codes.toArray(String[]::new));
     }
 
     private static String after(Position last, boolean ascending, MapSqlParameterSource params) {
